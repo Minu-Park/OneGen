@@ -224,6 +224,22 @@ public:
     }
   }
 
+  DeviceConnectionResult requestDeviceTargets(
+      DeviceTargetCatalogMode, IDeviceConnectionControl::TargetsCompletion completion) override
+  {
+    if (!completion) return {DeviceConnectionError::InvalidArgument, "Completion is required."};
+    const auto producer_coordinator = coordinator();
+    if (!producer_coordinator) return {DeviceConnectionError::Unavailable, "GenICam is shutting down."};
+    std::vector<onegen::DeviceInfo> devices;
+    { std::lock_guard lock(mutex_); devices = discovered_devices_; }
+    std::vector<onegen::InterfaceInfo> interfaces;
+    try { interfaces = producer_coordinator->interfaces(); } catch (...) {}
+    try {
+      completion(OneGenSourceController::catalogTargets(devices, interfaces));
+    } catch (...) {}
+    return {};
+  }
+
   std::unique_ptr<IDevicePluginSession> createSession(
       const QVariantMap& sessionOptions, QString* error) override
   {

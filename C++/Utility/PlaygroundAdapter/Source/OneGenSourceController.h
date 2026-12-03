@@ -127,6 +127,9 @@ public:
   DeviceConnectionCapabilities connectionCapabilities() const override;
   /** @brief Copies the cached producer/interface/device targets without refreshing them. */
   DeviceConnectionResult requestConnectionTargets(TargetsCompletion completion) override;
+  /** @brief Copies one discovered device and Interface inventory as the typed target catalog. */
+  static DeviceConnectionTargets catalogTargets(const std::vector<onegen::DeviceInfo>& devices,
+      const std::vector<onegen::InterfaceInfo>& interfaces);
   /** @brief Observes the primary connection and converted-frame count. */
   DeviceConnectionResult requestConnectionState(IDeviceConnectionControl::Completion completion) override;
   /** @brief Observes the Interface and every camera connection with per-connection state. */

@@ -1609,6 +1609,11 @@ DeviceConnectionCapabilities OneGenSourceController::connectionCapabilities() co
   return capabilities;
 }
 
+DeviceConnectionTargets OneGenSourceController::catalogTargets(const std::vector<onegen::DeviceInfo>& devices,
+    const std::vector<onegen::InterfaceInfo>& interfaces) {
+  return copiedTargets(devices, interfaces);
+}
+
 DeviceConnectionResult OneGenSourceController::requestConnectionTargets(TargetsCompletion completion) {
   Q_ASSERT(QThread::currentThread() == thread());
   if (!completion) return refused(DeviceConnectionError::InvalidArgument, "Completion is required.");
