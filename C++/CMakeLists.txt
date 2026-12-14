@@ -249,7 +249,9 @@ if(ONEGEN_BUILD_PLAYGROUND_PLUGIN)
   set_target_properties(OneGenPlugin PROPERTIES
     PREFIX "" OUTPUT_NAME OneGenPlugin AUTOMOC ON
     PLAYGROUND_PLUGIN_PACKAGE
-      "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Package/Package.cmake")
+      "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Package/Package.cmake"
+    PLAYGROUND_PLUGIN_PACKAGE_PAYLOAD_DIR
+      "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Package/Payload")
   target_include_directories(OneGenPlugin PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Source"

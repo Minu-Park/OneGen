@@ -313,3 +313,9 @@ value data and its source controller. Favorites live in the Host panel's default
 `Plugins/<packageId>/Favorites` store; the retired OneGen node list has no
 migration. Feature search, favorites, connection controls, parameter editing and
 acquisition actions come from the common panel and the controller's declared tools.
+The package ships contract-2 full-panel QML
+(`Utility/PlaygroundAdapter/Package/Payload/ui/DevicePanel.qml`) composed from
+the Host `Playground.DevicePanel` Hierarchical panel, with a package stream bar
+that invokes the declared `onegen.*` actions through the bridge; aggregate
+start/stop uses the session `source.start`/`source.stop` route, which starts
+and stops every connected camera stream.

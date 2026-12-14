@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Ship the contract-2 full-panel QML (`ui/DevicePanel.qml`) composed from the Host `Playground.DevicePanel` Hierarchical panel, with the package stream bar invoking the declared `onegen.*` actions through the bridge: Interface/Camera inventory selection, per-connection lifecycle glyphs, aggregate start/stop over every streaming camera (the session `source.start`/`source.stop` route), declared actions and the counter status bar. Prompts, faults, failures and active operations stay in the Host safety frame; the native panel remains the fallback.
+
 - Implement `IDeviceRuntime::requestDeviceTargets` from the retained camera discovery and the coordinator's Interface list, so reading the catalog no longer creates a session. Requires Core with the session-free catalog read in `IDeviceRuntime/8.0`.
 
 - Fit device data into the GraphicsEngine format and publish it instead of rejecting it for validation: unknown PFNC maps to the nearest format or raw Mono8, short buffers are zero-filled at the declared size, stride mismatches are rewritten row by row, an incomplete buffer keeps its declared height with a zero-filled tail, a bad or uncalibrated part never removes another part, transport descriptors outside the delivered data are repaired, and every fit is counted in a fixed per-frame anomaly record reported through the existing sinks and a rate-limited warning; a refused Single already completes at once with the refusal reason and is now pinned by a test.
