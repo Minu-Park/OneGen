@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Ship the contract-2 full-panel QML (`ui/DevicePanel.qml`) composed from the Host `Playground.DevicePanel` Hierarchical panel, with the package stream bar invoking the declared `onegen.*` actions through the bridge: Interface/Camera inventory selection, per-connection lifecycle glyphs, aggregate start/stop over every streaming camera (the session `source.start`/`source.stop` route), declared actions and the counter status bar. Prompts, faults, failures and active operations stay in the Host safety frame; the native panel remains the fallback.
+- Ship the contract-2 full-panel QML (`ui/DevicePanel.qml`) composed from the Host `Playground.DevicePanel` Hierarchical panel, with the declared `onegen.*` actions rendering in the Host header declared-actions row and invoking through the bridge: Interface/Camera inventory selection, per-connection lifecycle glyphs, aggregate start/stop over every streaming camera (the session `source.start`/`source.stop` route), declared actions and the counter status bar. Prompts, faults, failures and active operations stay in the Host safety frame; the native panel remains the fallback.
 
 - Implement `IDeviceRuntime::requestDeviceTargets` from the retained camera discovery and the coordinator's Interface list, so reading the catalog no longer creates a session. Requires Core with the session-free catalog read in `IDeviceRuntime/8.0`.
 
