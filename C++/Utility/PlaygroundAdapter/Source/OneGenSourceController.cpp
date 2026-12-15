@@ -1725,11 +1725,6 @@ void OneGenSourceController::closeIdleInterface() {
   if (interface_ && interface_->connectionId == connectionId) interface_.reset();
 }
 
-void OneGenSourceController::setDiscoveryError(std::string message) {
-  std::lock_guard lock(mutex_);
-  discovery_error_ = std::move(message);
-}
-
 void OneGenSourceController::annotateDiscovery(
     const std::vector<onegen::DeviceInfo>& discovered, bool interfacePresent) {
   const std::string interfaceMarker = "The Interface was not discovered.";
@@ -1820,16 +1815,17 @@ DeviceConnectionResult OneGenSourceController::admitLifecycle(Lifecycle operatio
       interfaceOperation = true;
     } else {
       selected = resolved->device;
+      const auto selectedKey = deviceKey(selected);
       {
         std::lock_guard lock(mutex_);
-        if (children_.count(deviceKey(selected)))
+        if (children_.count(selectedKey))
           return refused(DeviceConnectionError::Conflict, "The camera is already connected.");
         if (interface_ && (interface_->info.cti_path != resolved->interfaceInfo.cti_path
                 || interface_->info.id != resolved->interfaceInfo.id))
           return refused(DeviceConnectionError::Conflict, "The session already owns another Interface.");
       }
-      emit presentDevice(QString::fromStdString("Device|" + deviceKey(selected)));
-      target = cameraController(deviceKey(selected), selected.display_name.empty() ? selected.id : selected.display_name);
+      emit presentDevice(QString::fromStdString("Device|" + selectedKey));
+      target = cameraController(selectedKey, selected.display_name.empty() ? selected.id : selected.display_name);
     }
   } else {
     {
@@ -1922,7 +1918,8 @@ DeviceConnectionResult OneGenSourceController::admitLifecycle(Lifecycle operatio
             QUuid::createUuid().toString(QUuid::WithoutBraces), false, 0, {}};
         connectionId = interface_->connectionId.toStdString();
       } else if (operation == Lifecycle::Connect) {
-        OneGenSourceController* camera = cameraController(deviceKey(selected),
+        const auto selectedKey = deviceKey(selected);
+        OneGenSourceController* camera = cameraController(selectedKey,
             selected.display_name.empty() ? selected.id : selected.display_name);
         try {
           ensureCameraInterface(selected);
@@ -1930,7 +1927,7 @@ DeviceConnectionResult OneGenSourceController::admitLifecycle(Lifecycle operatio
         } catch (...) {
           {
             std::lock_guard lock(mutex_);
-            const auto found = children_.find(deviceKey(selected));
+            const auto found = children_.find(selectedKey);
             if (found != children_.end()) {
               retired_.push_back(std::move(found->second.controller));
               children_.erase(found);

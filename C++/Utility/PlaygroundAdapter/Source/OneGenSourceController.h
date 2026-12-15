@@ -285,7 +285,6 @@ private:
   std::string discovery_error_;
   std::vector<SourceOperationFailure> operation_failures_;
   void handleLeaseError(std::string message);
-  void setDiscoveryError(std::string message);
   /** @brief Copies the primary connection: the Interface, else the first camera by index. */
   DeviceConnectionState connectionState() const;
   /** @brief Copies one connection by id, including its per-connection capabilities. */
