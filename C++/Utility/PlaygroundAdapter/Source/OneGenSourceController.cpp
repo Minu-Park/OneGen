@@ -1461,6 +1461,15 @@ DeviceConnectionTargets copiedTargets(const std::vector<onegen::DeviceInfo>& inv
 DeviceConnectionResult refused(DeviceConnectionError error, const char* message) { return {error, message}; }
 }
 
+std::vector<const OneGenSourceController::CameraEntry*> OneGenSourceController::orderedCameraEntriesLocked() const {
+  std::vector<const CameraEntry*> cameras;
+  cameras.reserve(children_.size());
+  for (const auto& entry : children_) cameras.push_back(&entry);
+  std::sort(cameras.begin(), cameras.end(),
+      [](const auto* left, const auto* right) { return left->second.index < right->second.index; });
+  return cameras;
+}
+
 DeviceConnectionState OneGenSourceController::connectionState() const {
   std::lock_guard lock(mutex_);
   if (interface_) return interfaceStateLocked();
@@ -1483,15 +1492,8 @@ DeviceConnectionState OneGenSourceController::connectionState() const {
     state.capabilities = capabilities;
     return state;
   }
-  std::vector<const Child*> cameras;
-  for (const auto& [id, child] : children_) cameras.push_back(&child);
-  std::sort(cameras.begin(), cameras.end(),
-      [](const Child* left, const Child* right) { return left->index < right->index; });
-  for (const auto* child : cameras) {
-    const auto iterator = std::find_if(children_.begin(), children_.end(),
-        [child](const auto& entry) { return &entry.second == child; });
-    if (iterator == children_.end()) continue;
-    auto state = cameraStateLocked(iterator->first, *child);
+  for (const auto* camera : orderedCameraEntriesLocked()) {
+    auto state = cameraStateLocked(camera->first, camera->second);
     if (state.connected) return state;
   }
   return {false, false, {}, {}, {}, delivered_frames_.load()};
@@ -1561,15 +1563,8 @@ std::vector<DeviceConnectionState> OneGenSourceController::connectionStates() co
   std::lock_guard lock(mutex_);
   std::vector<DeviceConnectionState> result;
   if (interface_) result.push_back(interfaceStateLocked());
-  std::vector<const Child*> cameras;
-  for (const auto& [id, child] : children_) cameras.push_back(&child);
-  std::sort(cameras.begin(), cameras.end(),
-      [](const Child* left, const Child* right) { return left->index < right->index; });
-  for (const auto* child : cameras) {
-    const auto iterator = std::find_if(children_.begin(), children_.end(),
-        [child](const auto& entry) { return &entry.second == child; });
-    if (iterator == children_.end()) continue;
-    auto state = cameraStateLocked(iterator->first, *child);
+  for (const auto* camera : orderedCameraEntriesLocked()) {
+    auto state = cameraStateLocked(camera->first, camera->second);
     if (state.connected) result.push_back(std::move(state));
   }
   return result;

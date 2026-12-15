@@ -222,6 +222,9 @@ private:
   std::mutex direct_lease_mutex_;
   struct Child { unsigned int index; std::string label; std::unique_ptr<OneGenSourceController> controller; };
   std::map<std::string, Child> children_;
+  using CameraEntry = decltype(children_)::value_type;
+  /** @brief Borrow camera entries in source-index order only while holding mutex_. */
+  std::vector<const CameraEntry*> orderedCameraEntriesLocked() const;
   unsigned int next_source_index_ = 0;
   onegen::producer::Lease* lease_ = nullptr;
   std::unique_ptr<GraphicsFrameCallbackGate> callback_gate_;

@@ -573,14 +573,11 @@ DeviceParameterResult OneGenSourceController::requestParameters(InventoryComplet
   {
     std::lock_guard lock(mutex_);
     if (interface_) connections.push_back(interface_->connectionId.toStdString());
-    std::vector<const Child*> cameras;
-    for (const auto& [id, child] : children_) cameras.push_back(&child);
-    std::sort(cameras.begin(), cameras.end(),
-        [](const Child* left, const Child* right) { return left->index < right->index; });
-    for (const auto* child : cameras) {
-      std::lock_guard cameraLock(child->controller->mutex_);
-      if (child->controller->owned_lease_ && child->controller->owned_lease_->alive())
-        connections.push_back(child->controller->connection_id_.toStdString());
+    for (const auto* camera : orderedCameraEntriesLocked()) {
+      const auto& controller = *camera->second.controller;
+      std::lock_guard cameraLock(controller.mutex_);
+      if (controller.owned_lease_ && controller.owned_lease_->alive())
+        connections.push_back(controller.connection_id_.toStdString());
     }
     if (owned_lease_ && owned_lease_->alive())
       connections.push_back(connection_id_.toStdString());

@@ -804,8 +804,9 @@ void OneGenSourceControllerTests::severalCamerasShareOneInterface()
     const auto targets = fixture.discover();
     QCOMPARE(targets.result.error, DeviceConnectionError::None);
     const auto* interfaceTarget = targetOfKind(targets, DeviceConnectionTargetKind::Interface, 0);
-    const auto* firstCameraTarget = targetOfKind(targets, DeviceConnectionTargetKind::Device, 0);
-    const auto* secondCameraTarget = targetOfKind(targets, DeviceConnectionTargetKind::Device, 1);
+    // Connect in reverse discovery order so key order cannot stand in for source-index order.
+    const auto* firstCameraTarget = targetOfKind(targets, DeviceConnectionTargetKind::Device, 1);
+    const auto* secondCameraTarget = targetOfKind(targets, DeviceConnectionTargetKind::Device, 0);
     QVERIFY(interfaceTarget && firstCameraTarget && secondCameraTarget);
     QCOMPARE(QString::fromStdString(firstCameraTarget->parentTargetId),
         QString::fromStdString(interfaceTarget->targetId));
@@ -833,6 +834,17 @@ void OneGenSourceControllerTests::severalCamerasShareOneInterface()
     const auto interfaceConnection = states.front().connectionId;
     QCOMPARE(states.at(1).parentConnectionId, interfaceConnection);
     QCOMPARE(states.at(2).parentConnectionId, interfaceConnection);
+    QCOMPARE(states.at(1).targetId, firstCameraTarget->targetId);
+    QCOMPARE(states.at(2).targetId, secondCameraTarget->targetId);
+    const auto descriptors = fixture._controller->sourceDescriptors();
+    QCOMPARE(descriptors.size(), std::size_t(2));
+    for (std::size_t i = 1; i < states.size(); ++i) {
+        QCOMPARE(states.at(i).sources.size(), std::size_t(1));
+        const auto& source = states.at(i).sources.front();
+        QVERIFY(std::any_of(descriptors.begin(), descriptors.end(), [&](const auto& descriptor) {
+            return descriptor.index == source.sourceIndex && descriptor.id == source.sourceId;
+        }));
+    }
     QCOMPARE(states.at(1).sources.at(0).sourceIndex + 1, states.at(2).sources.at(0).sourceIndex);
     const auto firstIndex = states.at(1).sources.at(0).sourceIndex;
     const auto secondIndex = states.at(2).sources.at(0).sourceIndex;

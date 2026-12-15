@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve camera keys while ordering connection snapshots by source index, avoiding repeated reverse lookups.
+
 - Reuse the device key within each camera connection phase and remove an unused discovery error setter. Connection and recovery behavior is unchanged.
 
 - Ship the contract-2 full-panel QML (`ui/DevicePanel.qml`) composed from the Host `Playground.DevicePanel` Hierarchical panel, with the declared `onegen.*` actions rendering in the Host header declared-actions row and invoking through the bridge: Interface/Camera inventory selection, per-connection lifecycle glyphs, aggregate start/stop over every streaming camera (the session `source.start`/`source.stop` route), declared actions and the counter status bar. Prompts, faults, failures and active operations stay in the Host safety frame; the native panel remains the fallback.
