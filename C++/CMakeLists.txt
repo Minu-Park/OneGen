@@ -292,9 +292,11 @@ if(ONEGEN_BUILD_PLAYGROUND_PLUGIN)
       ONEGEN_TEST_PLUGIN="$<TARGET_FILE:OneGenPlugin>"
       ONEGEN_TEST_PRODUCER="$<TARGET_FILE:SyntheticGenTL>")
     add_dependencies(test_plugin_discovery OneGenPlugin SyntheticGenTL)
-    add_test(NAME test_plugin_discovery COMMAND test_plugin_discovery)
+    # QtTest on a Windows runner without a console otherwise sends even -o -,txt
+    # to the debugger. Keep the active slot visible if CTest has to kill a hung process.
+    add_test(NAME test_plugin_discovery COMMAND test_plugin_discovery -o -,txt -v1)
     set_tests_properties(test_plugin_discovery PROPERTIES TIMEOUT 30
-      ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+      ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1"
       ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${_onegen_core_runtime_dir}")
     qt_add_executable(onegen_source_controller_test
       Utility/PlaygroundAdapter/Tests/SourceControllerTest.cpp

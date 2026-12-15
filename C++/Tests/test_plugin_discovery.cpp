@@ -2,7 +2,7 @@
 #include "DeviceRuntime/Contract/DeviceConnectionControl.h"
 #include "DeviceRuntime/Contract/DeviceRuntime.h"
 #include "DeviceRuntime/Contract/DevicePluginSession.h"
-#include <QElapsedTimer>
+#include <QDeadlineTimer>
 #include <QFile>
 #include <QHash>
 #include <QMutex>
@@ -13,6 +13,7 @@
 #include <QScopeGuard>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <future>
 #include <memory>
@@ -70,6 +71,15 @@ private:
   QHash<QString, int> held_;
 };
 
+// A failed assertion must not leave a loaded instance (or its claims pointer)
+// for the next case. Sessions are declared after this guard and drain first.
+auto cleanupOnFailure(IDeviceRuntime& plugin, QPluginLoader& loader) {
+  return qScopeGuard([&] {
+    plugin.shutdown();
+    loader.unload();
+  });
+}
+
 QMutex log_mutex;
 QList<QPair<QtMsgType, QString>> logs;
 void capture(QtMsgType type, const QMessageLogContext&, const QString& text) {
@@ -86,6 +96,27 @@ bool hasInfo(const QString& text) {
 
 class PluginDiscoveryTests : public QObject {
   Q_OBJECT
+  // One process shares CTest's 30 s watchdog. Reserve the last 5 s for reporting
+  // and cleanup; a later observation must not restart the full wait budget.
+  QDeadlineTimer deadline_{25000, Qt::PreciseTimer};
+  int waitMs(int limit = 30000) const {
+    return static_cast<int>(std::min<qint64>(limit, deadline_.remainingTime()));
+  }
+
+  DeviceConnectionTargets requestTargets(IDeviceConnectionControl& connection) const {
+    // A completion may outlive a timed-out observation, including during a rescan.
+    auto promise = std::make_shared<std::promise<DeviceConnectionTargets>>();
+    auto future = promise->get_future();
+    const auto admitted = connection.requestConnectionTargets([promise](DeviceConnectionTargets value) {
+      promise->set_value(std::move(value));
+    });
+    if (admitted.error != DeviceConnectionError::None)
+      return {{admitted.error, admitted.message}, {}};
+    if (future.wait_for(std::chrono::milliseconds(waitMs(10000))) != std::future_status::ready)
+      return {{DeviceConnectionError::Timeout, "Target observation timed out."}, {}};
+    return future.get();
+  }
+
 private slots:
   void shutdownReleasesProducerBeforeReopen() {
     QTemporaryDir temporary;
@@ -146,7 +177,9 @@ private slots:
     const auto previous = qInstallMessageHandler(capture);
     const auto restoreHandler = qScopeGuard([previous] { qInstallMessageHandler(previous); });
     QVERIFY2(plugin->discoverDevices(&error), qPrintable(error));
-    QTRY_COMPARE_WITH_TIMEOUT(discovery->discoveryStatus().phase, GenTLDiscoveryPhase::Partial, 10000);
+    QVERIFY2(QTest::qWaitFor([&] {
+      return discovery->discoveryStatus().phase == GenTLDiscoveryPhase::Partial;
+    }, waitMs(10000)), "Partial discovery did not complete for Fast.cti + Broken.cti.");
     QVERIFY(hasInfo("camera search completed:"));
     QVERIFY(hasInfo("producer search failed:"));
     QVERIFY(hasInfo("Broken.cti"));
@@ -188,6 +221,7 @@ private slots:
     QVERIFY(plugin && discovery && receiver);
     TestResourceClaims claims;
     receiver->setResourceClaims(&claims);
+    auto cleanup = cleanupOnFailure(*plugin, loader);
     QString error;
     QVERIFY2(discovery->setDiscoverySources({cti}, &error), qPrintable(error));
     QVERIFY2(plugin->discoverDevices(&error), qPrintable(error));
@@ -196,18 +230,6 @@ private slots:
     auto* connection = dynamic_cast<IDeviceConnectionControl*>(session->sourceController());
     QVERIFY(connection);
 
-    const auto requestTargets = [&]() -> DeviceConnectionTargets {
-      auto promise = std::make_shared<std::promise<DeviceConnectionTargets>>();
-      auto future = promise->get_future();
-      const auto admitted = connection->requestConnectionTargets([promise](DeviceConnectionTargets value) {
-        promise->set_value(std::move(value));
-      });
-      if (admitted.error != DeviceConnectionError::None)
-        return {{admitted.error, admitted.message}, {}};
-      if (future.wait_for(std::chrono::seconds(10)) != std::future_status::ready)
-        return {{DeviceConnectionError::Timeout, "Target observation timed out."}, {}};
-      return future.get();
-    };
     const auto connect = [&](const std::string& target) {
       auto promise = std::make_shared<std::promise<DeviceConnectionResult>>();
       auto future = promise->get_future();
@@ -215,12 +237,13 @@ private slots:
         promise->set_value(std::move(value));
       });
       if (admitted.error != DeviceConnectionError::None) return admitted;
-      if (future.wait_for(std::chrono::seconds(30)) != std::future_status::ready)
+      if (future.wait_for(std::chrono::milliseconds(waitMs())) != std::future_status::ready)
         return DeviceConnectionResult{DeviceConnectionError::Timeout, "Connect timed out."};
       return future.get();
     };
 
-    const auto targets = requestTargets();
+    const auto targets = requestTargets(*connection);
+    QVERIFY2(targets.result.error == DeviceConnectionError::None, targets.result.message.c_str());
     const auto camera = std::find_if(targets.targets.begin(), targets.targets.end(),
         [](const auto& target) { return target.kind == DeviceConnectionTargetKind::Device; });
     QVERIFY(camera != targets.targets.end());
@@ -237,6 +260,7 @@ private slots:
     QVERIFY(accepted.state && accepted.state->connected);
 
     session.reset();
+    cleanup.dismiss();
     plugin->shutdown();
     QVERIFY(loader.unload());
   }
@@ -263,6 +287,7 @@ private slots:
     QVERIFY(plugin && discovery && claimsReceiver);
     TestResourceClaims claims;
     claimsReceiver->setResourceClaims(&claims);
+    auto cleanup = cleanupOnFailure(*plugin, loader);
     QString error;
     QVERIFY2(discovery->setDiscoverySources({cti}, &error), qPrintable(error));
     QVERIFY2(plugin->discoverDevices(&error), qPrintable(error));
@@ -271,21 +296,25 @@ private slots:
     auto* connection = dynamic_cast<IDeviceConnectionControl*>(session->sourceController());
     QVERIFY(connection);
 
-    const auto targets = [&]() -> DeviceConnectionTargets {
-      DeviceConnectionTargets value;
-      const auto admitted = connection->requestConnectionTargets(
-          [&value](DeviceConnectionTargets result) { value = std::move(result); });
-      if (admitted.error != DeviceConnectionError::None)
-        return {{admitted.error, admitted.message}, {}};
-      return value;
-    };
-    const auto deviceCount = [&]() {
-      const auto discovered = targets();
-      return std::count_if(discovered.targets.cbegin(), discovered.targets.cend(),
+    DeviceConnectionTargets discovered;
+    qsizetype count = 0;
+    QString blocked;
+    const auto observe = [&] {
+      discovered = requestTargets(*connection);
+      count = std::count_if(discovered.targets.cbegin(), discovered.targets.cend(),
           [](const auto& target) { return target.kind == DeviceConnectionTargetKind::Device; });
+      blocked = discovery->discoveryChangeBlockReason();
+      return discovered.result.error == DeviceConnectionError::None;
     };
-    QVERIFY(deviceCount() > 0);
-    QVERIFY(QTest::qWaitFor([&] { return discovery->discoveryChangeBlockReason().isEmpty(); }, 10000));
+    const auto details = [&](const char* step) {
+      return QStringLiteral("%1: devices=%2, blocked='%3', target error='%4'")
+          .arg(QString::fromLatin1(step)).arg(count).arg(blocked, QString::fromStdString(discovered.result.message));
+    };
+    QVERIFY2(observe() && count > 0, qPrintable(details("initial discovery")));
+    QVERIFY2(QTest::qWaitFor([&] {
+      blocked = discovery->discoveryChangeBlockReason();
+      return blocked.isEmpty();
+    }, waitMs(10000)), qPrintable(details("initial scan completion")));
 
     // No widget is registered; the host order must reach the live session through its controller.
     qputenv("ONEGEN_SYNTHETIC_HIDDEN_DEVICES", "0");
@@ -293,14 +322,13 @@ private slots:
     QVERIFY2(discovery->setDiscoverySources({cti}, &error), qPrintable(error));
     QVERIFY2(discovery->startDiscovery(&error), qPrintable(error));
     discovery->rescanDiscovery();
-    QVERIFY(QTest::qWaitFor([&] { return deviceCount() == 1
-        && discovery->discoveryChangeBlockReason().isEmpty(); }, 30000));
+    QVERIFY2(QTest::qWaitFor([&] { return observe() && count == 1 && blocked.isEmpty(); },
+        waitMs()), qPrintable(details("rescan after hiding camera 0: expected exactly one device")));
     qunsetenv("ONEGEN_SYNTHETIC_HIDDEN_DEVICES");
     QVERIFY2(discovery->retryDiscovery(&error), qPrintable(error));
-    QVERIFY(QTest::qWaitFor([&] { return deviceCount() > 1
-        && discovery->discoveryChangeBlockReason().isEmpty(); }, 30000));
+    QVERIFY2(QTest::qWaitFor([&] { return observe() && count > 1 && blocked.isEmpty(); },
+        waitMs()), qPrintable(details("retry after restoring camera 0: expected multiple devices")));
 
-    const auto discovered = targets();
     const auto camera = std::find_if(discovered.targets.cbegin(), discovered.targets.cend(),
         [](const auto& target) { return target.kind == DeviceConnectionTargetKind::Device; });
     QVERIFY(camera != discovered.targets.cend());
@@ -309,7 +337,8 @@ private slots:
     const auto admitted = connection->requestConnect(camera->targetId,
         [promise](DeviceConnectionResult result) { promise->set_value(std::move(result)); });
     QVERIFY2(admitted.error == DeviceConnectionError::None, admitted.message.c_str());
-    QCOMPARE(future.wait_for(std::chrono::seconds(30)), std::future_status::ready);
+    QVERIFY2(future.wait_for(std::chrono::milliseconds(waitMs())) == std::future_status::ready,
+        "Connect completion timed out after restoring camera 0.");
     const auto connected = future.get();
     QVERIFY2(connected.error == DeviceConnectionError::None, connected.message.c_str());
     const auto reason = discovery->discoveryChangeBlockReason();
@@ -318,6 +347,7 @@ private slots:
     QCOMPARE(error, reason);
 
     session.reset();
+    cleanup.dismiss();
     plugin->shutdown();
     QVERIFY(loader.unload());
   }
