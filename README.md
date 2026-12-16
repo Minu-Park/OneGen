@@ -297,7 +297,7 @@ sources in `C++/`, internals in `C++/Internal/`, and the Playground plugin under
 
 Playground composes the optional `OneGen::PlaygroundAdapter` and `OneGenPlugin`
 targets while OneGen keeps its implementation and package identity independent.
-The plugin package stages no Qt Widgets, Resources widget or dialog library, and
+The plugin package stages no Qt Widgets, `Playground::UI` (DesignSystem) library, and
 no OpenGL dependency.
 
 The current worker-only Playground session state is described under
