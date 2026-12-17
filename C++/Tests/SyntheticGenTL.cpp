@@ -212,6 +212,9 @@ struct StreamData {
 struct DeviceData {
   bool open = false;
   StreamData stream;
+  std::uint32_t width = 64;
+  std::uint32_t height = 4;
+  std::uint32_t pixel_format = static_cast<std::uint32_t>(mono8);
   std::uint32_t component_selector = 0;
   std::uint32_t acquisition_mode = 0;
 };
@@ -454,6 +457,7 @@ std::string makeXml() {
     <Length>4</Length>
     <AccessMode>RW</AccessMode>
     <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
     <Sign>Unsigned</Sign>
     <Endianess>LittleEndian</Endianess>
   </IntReg>
@@ -469,6 +473,7 @@ std::string makeXml() {
     <Length>4</Length>
     <AccessMode>RW</AccessMode>
     <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
     <Sign>Unsigned</Sign>
     <Endianess>LittleEndian</Endianess>
   </IntReg>
@@ -483,6 +488,7 @@ std::string makeXml() {
     <Length>4</Length>
     <AccessMode>RW</AccessMode>
     <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
     <Sign>Unsigned</Sign>
     <Endianess>LittleEndian</Endianess>
   </IntReg>
@@ -497,6 +503,7 @@ std::string makeXml() {
     <Length>4</Length>
     <AccessMode>RW</AccessMode>
     <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
     <Sign>Unsigned</Sign>
     <Endianess>LittleEndian</Endianess>
   </IntReg>
@@ -518,6 +525,7 @@ std::string makeXml() {
     <Length>4</Length>
     <AccessMode>RO</AccessMode>
     <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
     <Sign>Signed</Sign>
     <Endianess>LittleEndian</Endianess>
   </IntReg>
@@ -529,6 +537,7 @@ std::string makeXml() {
     <Length>4</Length>
     <AccessMode>RW</AccessMode>
     <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
     <Sign>Unsigned</Sign>
     <Endianess>LittleEndian</Endianess>
   </IntReg>
@@ -541,6 +550,7 @@ std::string makeXml() {
     <Length>4</Length>
     <AccessMode>RW</AccessMode>
     <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
     <Sign>Unsigned</Sign>
     <Endianess>LittleEndian</Endianess>
   </IntReg>
@@ -553,6 +563,7 @@ std::string makeXml() {
     <Length>4</Length>
     <AccessMode>RW</AccessMode>
     <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
     <Sign>Unsigned</Sign>
     <Endianess>LittleEndian</Endianess>
   </IntReg>
@@ -567,6 +578,7 @@ std::string makeXml() {
   out << (g_scenario == Scenario::M15 ? "RO" : "RW");
   out << R"XML(</AccessMode>
     <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
     <Sign>Unsigned</Sign>
     <Endianess>LittleEndian</Endianess>
   </IntReg>
@@ -950,9 +962,9 @@ GC_ERROR readRegister(const std::string& device, std::uint64_t address, void* bu
   auto& state = deviceData(device);
   std::uint32_t value = 0;
   switch (address) {
-    case width_register: value = 64; break;
-    case height_register: value = 4; break;
-    case pixel_format_register: value = static_cast<std::uint32_t>(mono8); break;
+    case width_register: value = state.width; break;
+    case height_register: value = state.height; break;
+    case pixel_format_register: value = state.pixel_format; break;
     case component_selector_register: value = state.component_selector; break;
     case component_id_register:
       value = state.component_selector == 0 ? 7 : (state.component_selector == 1 ? 9 : 11);
@@ -1001,8 +1013,13 @@ GC_ERROR writeRegister(const std::string& device, std::uint64_t address, const v
       state.acquisition_mode = value;
       return GC_ERR_SUCCESS;
     case width_register:
+      state.width = value;
+      return GC_ERR_SUCCESS;
     case height_register:
+      state.height = value;
+      return GC_ERR_SUCCESS;
     case pixel_format_register:
+      state.pixel_format = value;
       return GC_ERR_SUCCESS;
     default:
       return GC_ERR_INVALID_ADDRESS;

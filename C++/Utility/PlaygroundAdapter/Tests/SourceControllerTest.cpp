@@ -1431,19 +1431,18 @@ void OneGenSourceControllerTests::parameterInventoryReadsEachNodeOnce()
     // Handle tags: 4 RemoteDevice, 3 DataStream, 2 Device. Each node's value register is read once.
     const std::vector<std::uint32_t> tags{4, 3, 2};
     const std::vector<std::uint64_t> addresses{4096, 4100, 4104, 4352, 4112, 4116, 4364};
+    const std::vector<std::uint64_t> typedValueAddresses{4096, 4100, 4104, 4112, 4116, 4364};
     for (const auto tag : tags) {
         for (const auto address : addresses) {
             QVERIFY2(controls->readCount(tag, address) <= 1,
                 qPrintable(QStringLiteral("tag %1 address %2 was read %3 times")
                     .arg(tag).arg(address).arg(controls->readCount(tag, address))));
         }
+        for (const auto address : typedValueAddresses)
+            QCOMPARE(controls->readCount(tag, address), std::uint64_t(1));
+        QVERIFY(controls->totalReads(tag) >= typedValueAddresses.size());
         QVERIFY(controls->totalReads(tag) <= addresses.size());
     }
-    QCOMPARE(controls->readCount(4, 4096), std::uint64_t(1));
-    QCOMPARE(controls->readCount(4, 4112), std::uint64_t(1));
-    QCOMPARE(controls->readCount(4, 4116), std::uint64_t(1));
-    QCOMPARE(controls->readCount(3, 4096), std::uint64_t(1));
-    QCOMPARE(controls->readCount(2, 4096), std::uint64_t(1));
     QCOMPARE(controls->totalReads(1), std::uint64_t(0));
     QCOMPARE(controls->totalReads(0), std::uint64_t(0));
 
