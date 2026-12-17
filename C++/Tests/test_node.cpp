@@ -413,7 +413,14 @@ int main(int argc, char** argv) try {
 #endif
   port.fail_read = true;
   connected.invalidate("Raw");
-  assert(throws([&] { raw.read_register(); }));
+  std::string read_failure;
+  try { raw.read_register(); } catch (const std::exception& error) { read_failure = error.what(); }
+  assert(read_failure.find("IPort::Read failed") != std::string::npos);
+  assert(read_failure.find("rc=-1006") != std::string::npos);
+  assert(read_failure.find("addr=4096") != std::string::npos);
+  assert(read_failure.find("requested=4 returned=4") != std::string::npos);
+  assert(read_failure.find("producer_error_code=-1006") != std::string::npos);
+  assert(read_failure.find("producer_error=\"synthetic invalid handle\"") != std::string::npos);
   assert(last_error_calls == 1);
   port.fail_read = false;
   port.empty_read = true;
@@ -435,6 +442,10 @@ int main(int argc, char** argv) try {
   while (const auto count = std::fread(chunk, 1, sizeof(chunk), diagnostic_file))
     log.append(chunk, count);
   std::fclose(diagnostic_file);
+  assert(log.find("[GenICAM] [DEBUG] CPort::Read failed") != std::string::npos);
+  assert(log.find("[GenICAM] [WARN]") == std::string::npos);
+  assert(log.find("elapsed_ms=") != std::string::npos);
+  assert(log.find("last_error_rc=") != std::string::npos);
   assert(log.find("read_seq=2 since_last_success_ms=") != std::string::npos);
   assert(log.find("producer_error=\"synthetic invalid handle\"") != std::string::npos);
   assert(log.find("read_seq=3 since_last_success_ms=") != std::string::npos);

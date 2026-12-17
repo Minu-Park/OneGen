@@ -30,6 +30,23 @@
 namespace onegen {
 namespace {
 
+/** Keeps exception diagnostics one line and within a fixed bound. */
+std::string single_line_bounded(std::string_view text, std::size_t limit) {
+  std::string out;
+  out.reserve(text.size() < limit ? text.size() : limit);
+  bool truncated = false;
+  for (const char c : text) {
+    if (out.size() >= limit) {
+      truncated = true;
+      break;
+    }
+    const auto byte = static_cast<unsigned char>(c);
+    out.push_back(byte < 0x20 || byte == 0x7f ? ' ' : c);
+  }
+  if (truncated && limit >= 3) out.replace(limit - 3, 3, "...");
+  return out;
+}
+
 class CPort final : public GenApi::IPort {
 public:
   Gentl* g = nullptr;
@@ -67,7 +84,7 @@ public:
       if (rc != GenTL::GC_ERR_SUCCESS && g->GCGetLastError)
         last_error_rc = g->GCGetLastError(
             &producer_error_code, producer_error, &producer_error_size);
-      stage_log_warning("CPort::Read failed rc=%d port=%p addr=%lld requested=%lld returned=%zu"
+      stage_log_debug("CPort::Read failed rc=%d port=%p addr=%lld requested=%lld returned=%zu"
                 " elapsed_ms=%lld read_seq=%llu since_last_success_ms=%lld"
                 " last_error_rc=%d producer_error_code=%d producer_error=\"%s\""
                 " (genuine producer read failure or empty transfer)",
@@ -76,7 +93,13 @@ public:
                 static_cast<long long>(elapsed_ms), static_cast<unsigned long long>(sequence),
                 static_cast<long long>(since_last_success_ms), static_cast<int>(last_error_rc),
                 static_cast<int>(producer_error_code), producer_error);
-      throw GENERIC_EXCEPTION("IPort::Read failed");
+      const auto producer_detail = single_line_bounded(producer_error, 512);
+      throw GENERIC_EXCEPTION(
+          "IPort::Read failed rc=%d addr=%lld requested=%lld returned=%zu"
+          " producer_error_code=%d producer_error=\"%s\"",
+          static_cast<int>(rc), static_cast<long long>(addr),
+          static_cast<long long>(length), size,
+          static_cast<int>(producer_error_code), producer_detail.c_str());
     }
     if (size < requested)
       std::memset(static_cast<unsigned char*>(buffer) + size, 0, requested - size);

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Move failed GenTL port-read diagnostics from warning to debug and carry the read code, address, transfer sizes and producer error detail in the thrown exception, so optional feature probes around Live start/stop no longer flood System Logs while real read failures keep the cause.
+
 - Preserve camera keys while ordering connection snapshots by source index, avoiding repeated reverse lookups.
 
 - Reuse the device key within each camera connection phase and remove an unused discovery error setter. Connection and recovery behavior is unchanged.

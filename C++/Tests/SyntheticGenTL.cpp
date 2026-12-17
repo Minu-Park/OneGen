@@ -133,6 +133,7 @@ constexpr std::uint64_t trigger_register = 0x1100;
 constexpr std::uint64_t acquisition_start_register = 0x1104;
 constexpr std::uint64_t acquisition_stop_register = 0x1108;
 constexpr std::uint64_t acquisition_mode_register = 0x110C;
+constexpr std::uint64_t unimplemented_read_register = 4884;
 
 struct ChunkData {
   std::uint64_t id = 0;
@@ -541,6 +542,17 @@ std::string makeXml() {
     <EnumEntry Name="SingleFrame"><Value>1</Value></EnumEntry>
     <pValue>AcquisitionModeReg</pValue>
   </Enumeration>
+  <IntReg Name="UnimplementedReadReg">
+    <Address>4884</Address>
+    <Length>4</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>LittleEndian</Endianess>
+  </IntReg>
+  <Integer Name="UnimplementedRead">
+    <pValue>UnimplementedReadReg</pValue>
+  </Integer>
   <Port Name="Device"/>
 </RegisterDescription>
 )XML";
@@ -920,6 +932,10 @@ GC_ERROR readRegister(const std::string& device, std::uint64_t address, void* bu
     case acquisition_mode_register:
       value = state.acquisition_mode;
       break;
+    case unimplemented_read_register:
+      setLastError(GC_ERR_ERROR,
+          "Register at Address 4884 is not implemented or has no read permission.");
+      return GC_ERR_ERROR;
     default:
       return GC_ERR_INVALID_ADDRESS;
   }

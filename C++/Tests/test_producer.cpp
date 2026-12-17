@@ -3,6 +3,7 @@
 // close/reopen and idle reset. Usage: test_producer <SyntheticGenTL.cti> <FailingInitProducer.cti>
 #include "ProducerCoordinator.h"
 #include "ProducerMessages.h"
+#include "OneGenLog.h"
 
 #include <atomic>
 #include <cassert>
@@ -12,7 +13,10 @@
 #include <filesystem>
 #include <iostream>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 using namespace std::chrono_literals;
 using onegen::producer::Coordinator;
@@ -30,6 +34,14 @@ bool waitFor(Predicate predicate, std::chrono::milliseconds timeout = 10s) {
     std::this_thread::sleep_for(5ms);
   }
   return true;
+}
+
+std::vector<std::pair<onegen::LogLevel, std::string>> capturedLogs;
+void captureLog(onegen::LogLevel level, std::string_view message) noexcept {
+  try {
+    capturedLogs.emplace_back(level, std::string(message));
+  } catch (...) {
+  }
 }
 
 }  // namespace
@@ -94,6 +106,35 @@ int main(int argc, char** argv) {
   assert(modules.size() == 5 && modules.front().first == "Remote Device");
   assert(lease->read_node(0, "Width").int_value > 0);
   assert(lease->payload_size() > 0);
+
+  // A readable node whose register the producer rejects reports the producer detail
+  // without emitting a warning-level stage record.
+  capturedLogs.clear();
+  onegen::set_log_sink(&captureLog);
+  const auto unreadable = lease->read_node(0, "UnimplementedRead");
+  onegen::set_log_sink(nullptr);
+  assert(unreadable.readable);
+  assert(unreadable.observation_error.find("IPort::Read failed") != std::string::npos);
+  assert(unreadable.observation_error.find("addr=4884") != std::string::npos);
+  assert(unreadable.observation_error.find("requested=4 returned=4") != std::string::npos);
+  assert(unreadable.observation_error.find("producer_error_code=-1001") != std::string::npos);
+  assert(unreadable.observation_error.find(
+      "producer_error=\"Register at Address 4884 is not implemented or has no read permission.\"")
+      != std::string::npos);
+  bool debugRecord = false;
+  for (const auto& [level, message] : capturedLogs) {
+    assert(level != onegen::LogLevel::Warning);
+    if (level == onegen::LogLevel::Debug && message.find("CPort::Read failed") != std::string::npos) {
+      debugRecord = true;
+      assert(message.find("addr=4884") != std::string::npos);
+      assert(message.find("elapsed_ms=") != std::string::npos);
+      assert(message.find("producer_error_code=-1001") != std::string::npos);
+      assert(message.find(
+          "producer_error=\"Register at Address 4884 is not implemented or has no read permission.\"")
+          != std::string::npos);
+    }
+  }
+  assert(debugRecord);
 
   // Checked writes refuse a stale observation before the SDK setter.
   auto observed = lease->observe_node(0, "Width");
