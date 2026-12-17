@@ -124,7 +124,8 @@ int main(int argc, char** argv) {
   bool debugRecord = false;
   for (const auto& [level, message] : capturedLogs) {
     assert(level != onegen::LogLevel::Warning);
-    if (level == onegen::LogLevel::Debug && message.find("CPort::Read failed") != std::string::npos) {
+    if (message.find("CPort::Read failed") != std::string::npos) {
+      assert(level == onegen::LogLevel::Debug);
       debugRecord = true;
       assert(message.find("addr=4884") != std::string::npos);
       assert(message.find("elapsed_ms=") != std::string::npos);
