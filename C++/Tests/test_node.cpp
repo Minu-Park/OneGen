@@ -442,15 +442,15 @@ int main(int argc, char** argv) try {
   while (const auto count = std::fread(chunk, 1, sizeof(chunk), diagnostic_file))
     log.append(chunk, count);
   std::fclose(diagnostic_file);
-  const std::string debug_read_failure = "[GenICam] [DEBUG] CPort::Read failed";
+  const std::string debug_prefix = "[GenICam] [DEBUG] ";
+  const std::string debug_read_failure = debug_prefix + "CPort::Read failed";
   assert(log.find(debug_read_failure) != std::string::npos);
   assert(log.find("[GenICam] [WARN]") == std::string::npos);
   std::size_t read_failures = 0;
   for (std::size_t at = log.find("CPort::Read failed"); at != std::string::npos;
        at = log.find("CPort::Read failed", at + 1)) {
-    assert(at >= debug_read_failure.size()
-        && log.compare(at - debug_read_failure.size(), debug_read_failure.size(),
-                       debug_read_failure) == 0);
+    assert(at >= debug_prefix.size()
+        && log.compare(at - debug_prefix.size(), debug_prefix.size(), debug_prefix) == 0);
     ++read_failures;
   }
   assert(read_failures == 2);
