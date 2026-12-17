@@ -257,6 +257,40 @@ std::vector<EventData*> g_events;
 GC_ERROR g_last_error = GC_ERR_SUCCESS;
 std::string g_last_error_text;
 
+std::mutex g_test_mutex;
+std::condition_variable g_test_condition;
+std::map<std::pair<std::uint32_t, std::uint64_t>, std::uint64_t> g_test_read_counts;
+std::map<std::uint32_t, std::uint64_t> g_test_tag_totals;
+std::uint32_t g_test_block_tag = 0;
+std::uint64_t g_test_block_address = 0;
+bool g_test_block_armed = false;
+bool g_test_block_entered = false;
+bool g_test_block_release = true;
+
+void resetTestStateLocked() {
+  g_test_read_counts.clear();
+  g_test_tag_totals.clear();
+  g_test_block_tag = 0;
+  g_test_block_address = 0;
+  g_test_block_armed = false;
+  g_test_block_entered = false;
+  g_test_block_release = true;
+}
+
+void testReadBegin(const HandleBase& handle, const std::uint64_t address) {
+  if (address == 0) return;
+  const auto tag = static_cast<std::uint32_t>(handle.tag);
+  std::unique_lock lock(g_test_mutex);
+  ++g_test_read_counts[{tag, address}];
+  ++g_test_tag_totals[tag];
+  if (g_test_block_armed && g_test_block_tag == tag && g_test_block_address == address) {
+    g_test_block_armed = false;
+    g_test_block_entered = true;
+    g_test_condition.notify_all();
+    g_test_condition.wait(lock, [] { return g_test_block_release; });
+  }
+}
+
 void setLastError(GC_ERROR code, std::string_view text) {
   g_last_error = code;
   g_last_error_text.assign(text);
@@ -1084,6 +1118,11 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE GCInitLib(void) {
   resetDevices();
   g_last_error = GC_ERR_SUCCESS;
   g_last_error_text.clear();
+  {
+    std::lock_guard testLock(g_test_mutex);
+    resetTestStateLocked();
+  }
+  g_test_condition.notify_all();
   return GC_ERR_SUCCESS;
 }
 
@@ -1095,6 +1134,11 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE GCCloseLib(void) {
   g_xml.clear();
   g_interface_xml.clear();
   g_system_xml.clear();
+  {
+    std::lock_guard testLock(g_test_mutex);
+    resetTestStateLocked();
+  }
+  g_test_condition.notify_all();
   return GC_ERR_SUCCESS;
 }
 
@@ -1103,6 +1147,7 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE GCReadPort(PORT_HANDLE port, std::uint64_t addr
   std::lock_guard lock(g_mutex);
   if (!valid(port)) return GC_ERR_INVALID_HANDLE;
   auto& handle = *static_cast<HandleBase*>(port);
+  testReadBegin(handle, address);
   if (address == 0) {
     const auto& xml = moduleXml(handle.module);
     if (xml.empty()) return GC_ERR_INVALID_HANDLE;
@@ -1766,6 +1811,49 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE DSGetBufferPartInfo(DS_HANDLE stream, BUFFER_HA
     case BUFFER_PART_INFO_DATA_PURPOSE_ID: return give(type, out, size, INFO_DATATYPE_UINT64, part.purpose_id);
     default: return GC_ERR_INVALID_PARAMETER;
   }
+}
+
+TEST_EXPORT void onegen_synthetic_test_reset(void) {
+  std::lock_guard lock(g_test_mutex);
+  resetTestStateLocked();
+  g_test_block_release = true;
+  g_test_condition.notify_all();
+}
+
+TEST_EXPORT void onegen_synthetic_test_block(std::uint32_t port_tag, std::uint64_t address) {
+  std::lock_guard lock(g_test_mutex);
+  g_test_block_tag = port_tag;
+  g_test_block_address = address;
+  g_test_block_armed = true;
+  g_test_block_entered = false;
+  g_test_block_release = false;
+}
+
+TEST_EXPORT int onegen_synthetic_test_wait_blocked(std::uint32_t timeout_ms) {
+  std::unique_lock lock(g_test_mutex);
+  return g_test_condition.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+      [] { return g_test_block_entered; }) ? 1 : 0;
+}
+
+TEST_EXPORT void onegen_synthetic_test_release(void) {
+  {
+    std::lock_guard lock(g_test_mutex);
+    g_test_block_release = true;
+  }
+  g_test_condition.notify_all();
+}
+
+TEST_EXPORT std::uint64_t onegen_synthetic_test_read_count(std::uint32_t port_tag,
+                                                           std::uint64_t address) {
+  std::lock_guard lock(g_test_mutex);
+  const auto found = g_test_read_counts.find({port_tag, address});
+  return found == g_test_read_counts.end() ? 0 : found->second;
+}
+
+TEST_EXPORT std::uint64_t onegen_synthetic_test_total_reads(std::uint32_t port_tag) {
+  std::lock_guard lock(g_test_mutex);
+  const auto found = g_test_tag_totals.find(port_tag);
+  return found == g_test_tag_totals.end() ? 0 : found->second;
 }
 
 }  // extern "C"

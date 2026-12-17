@@ -827,8 +827,8 @@ void Node::set(bool v) {
   set_bool(v);
 }
 
-/** @brief Copies scalar metadata and optionally expands category/selector relations once. */
-static FeatureNode snapshotNode(const Node& node, bool relations)
+/** @brief Copies scalar metadata and observed constraints without selector/child relations. */
+static FeatureNode snapshotScalar(const Node& node)
 {
   FeatureNode out;
   if (!node.valid()) return out;
@@ -880,6 +880,14 @@ static FeatureNode snapshotNode(const Node& node, bool relations)
   } catch (...) {
     out.observation_error = "Feature value or constraint observation failed.";
   }
+  return out;
+}
+
+/** @brief Copies scalar metadata and optionally expands category/selector relations once. */
+static FeatureNode snapshotNode(const Node& node, bool relations)
+{
+  FeatureNode out = snapshotScalar(node);
+  if (!node.valid()) return out;
   if (relations) {
     if (out.kind == NodeKind::Category) {
       for (const auto& child : node.children()) out.children.push_back(snapshotNode(child, true));
@@ -888,6 +896,92 @@ static FeatureNode snapshotNode(const Node& node, bool relations)
       out.selecting_features.push_back(snapshotNode(selector, false));
   }
   return out;
+}
+
+namespace {
+
+struct SnapshotPass {
+  const std::function<bool()>& cancelled;
+  std::map<std::string, FeatureNode> scalars;
+  bool aborted = false;
+};
+
+bool checkCancelled(SnapshotPass& pass) {
+  if (pass.aborted) return true;
+  if (pass.cancelled && pass.cancelled()) {
+    pass.aborted = true;
+    return true;
+  }
+  return false;
+}
+
+FeatureNode cachedScalar(const Node& node, SnapshotPass& pass) {
+  if (!node.valid()) return {};
+  const auto name = node.name();
+  if (const auto found = pass.scalars.find(name); found != pass.scalars.end())
+    return found->second;
+  if (checkCancelled(pass)) return {};
+  auto value = snapshotScalar(node);
+  // A cancellation requested while this node was observed stops before the next node read.
+  if (checkCancelled(pass)) return {};
+  pass.scalars.emplace(name, value);
+  return value;
+}
+
+FeatureNode materialize(const Node& node, bool relations, SnapshotPass& pass) {
+  if (!node.valid() || checkCancelled(pass)) return {};
+  FeatureNode out = cachedScalar(node, pass);
+  if (pass.aborted) return {};
+  if (relations) {
+    if (out.kind == NodeKind::Category) {
+      for (const auto& child : node.children()) {
+        auto value = materialize(child, true, pass);
+        if (pass.aborted) return {};
+        out.children.push_back(std::move(value));
+      }
+    }
+    for (const auto& selector : node.selecting_features()) {
+      auto value = materialize(selector, false, pass);
+      if (pass.aborted) return {};
+      out.selecting_features.push_back(std::move(value));
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+NodeSnapshotSet snapshot_nodes(const NodeMap& map,
+    const std::function<bool()>& cancelled, bool collectNodes) {
+  NodeSnapshotSet result;
+  SnapshotPass pass{cancelled, {}, false};
+  const auto root = map.root();
+  result.root = materialize(root, true, pass);
+  if (!pass.aborted && collectNodes && root.valid()) {
+    std::set<std::string> visited;
+    std::function<void(const Node&, bool)> visit = [&](const Node& node, bool includeSelf) -> void {
+      if (!node.valid() || checkCancelled(pass)) return;
+      const auto name = node.name();
+      if (name.empty() || !visited.insert(name).second) return;
+      const bool category = node.kind() == NodeKind::Category;
+      if (includeSelf && !category) {
+        auto direct = materialize(node, true, pass);
+        if (pass.aborted) return;
+        result.nodes.emplace(name, std::move(direct));
+      }
+      if (category) {
+        for (const auto& child : node.children()) visit(child, true);
+      }
+      for (const auto& selector : node.selecting_features()) visit(selector, true);
+    };
+    if (root.kind() == NodeKind::Category) visit(root, false);
+    else visit(root, true);
+  }
+  if (checkCancelled(pass) || pass.aborted) {
+    result = {};
+    result.cancelled = true;
+  }
+  return result;
 }
 
 FeatureNode snapshot(const Node& node) { return snapshotNode(node, true); }

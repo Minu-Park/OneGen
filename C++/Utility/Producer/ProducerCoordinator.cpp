@@ -3,6 +3,7 @@
 #include "ProducerMessages.h"
 
 #include "Internal/ConnectTiming.h"
+#include "Internal/NodeMap.h"
 #include "Internal/PinnedAcquisition.h"
 #include "Internal/StageLog.h"
 
@@ -226,11 +227,42 @@ std::vector<std::pair<std::string, FeatureNode>> Lease::describe_features() cons
     const auto index = moduleIndex(module);
     // Interface and System maps are shared by every device of an interface session.
     auto features = shared_interface_ && sharedModule(index)
-        ? FeatureNode{} : snapshot(opened.features(module).root());
+        ? FeatureNode{} : snapshot_nodes(opened.features(module), {}, false).root;
     modules.emplace_back(moduleLabel(index), std::move(features));
     timing.mark(moduleLabel(index));
   }
   return modules;
+}
+
+ParameterFeatureSnapshot Lease::parameter_features(const std::function<bool()>& cancelled) const {
+  ParameterFeatureSnapshot result;
+  std::lock_guard lock(producer_->mutex);
+  auto& opened = camera();
+  result.stream_index = opened.selected_data_stream();
+  result.stream_generation = stream_generation_;
+  result.modules.reserve(3);
+  for (int module = 0; module < 3; ++module) {
+    if (cancelled && cancelled()) {
+      result.cancelled = true;
+      result.modules.clear();
+      return result;
+    }
+    auto snapshot = snapshot_nodes(opened.features(moduleFromIndex(module)), cancelled, true);
+    if (snapshot.cancelled) {
+      result.cancelled = true;
+      result.modules.clear();
+      return result;
+    }
+    ParameterModuleSnapshot entry;
+    entry.root = std::move(snapshot.root);
+    entry.nodes = std::move(snapshot.nodes);
+    result.modules.push_back(std::move(entry));
+  }
+  if (cancelled && cancelled()) {
+    result.cancelled = true;
+    result.modules.clear();
+  }
+  return result;
 }
 
 FeatureNode Lease::module_features(int module) const {
@@ -601,7 +633,17 @@ std::vector<InterfaceInfo> Coordinator::interfaces() {
 FeatureNode Coordinator::interface_features(const InterfaceInfo& info) {
   auto found = loaded(info);
   std::lock_guard lock(found->mutex);
-  return snapshot(found->system->interface_features(InterfaceInfo{info.id, found->key}).root());
+  return snapshot_nodes(found->system->interface_features(InterfaceInfo{info.id, found->key}), {}, false).root;
+}
+bool Coordinator::snapshot_interface_features(const InterfaceInfo& info,
+    const std::function<bool()>& cancelled, FeatureNode& root) {
+  auto found = loaded(info);
+  std::lock_guard lock(found->mutex);
+  auto snapshot = snapshot_nodes(
+      found->system->interface_features(InterfaceInfo{info.id, found->key}), cancelled, false);
+  if (snapshot.cancelled) return false;
+  root = std::move(snapshot.root);
+  return true;
 }
 
 FeatureNode Coordinator::read_interface(const InterfaceInfo& info, std::string_view name) {
@@ -631,7 +673,17 @@ FeatureNode Coordinator::write_interface(const InterfaceInfo& info, std::string_
 FeatureNode Coordinator::system_features(const InterfaceInfo& info) {
   auto found = loaded(info);
   std::lock_guard lock(found->mutex);
-  return snapshot(found->system->system_features(InterfaceInfo{info.id, found->key}).root());
+  return snapshot_nodes(found->system->system_features(InterfaceInfo{info.id, found->key}), {}, false).root;
+}
+bool Coordinator::snapshot_system_features(const InterfaceInfo& info,
+    const std::function<bool()>& cancelled, FeatureNode& root) {
+  auto found = loaded(info);
+  std::lock_guard lock(found->mutex);
+  auto snapshot = snapshot_nodes(
+      found->system->system_features(InterfaceInfo{info.id, found->key}), cancelled, false);
+  if (snapshot.cancelled) return false;
+  root = std::move(snapshot.root);
+  return true;
 }
 
 FeatureNode Coordinator::read_system(const InterfaceInfo& info, std::string_view name) {

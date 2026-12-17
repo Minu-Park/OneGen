@@ -67,6 +67,8 @@ public:
   std::vector<DataStreamInfo> data_streams() const;
   void select_data_stream(std::uint32_t index);
   std::vector<std::pair<std::string, FeatureNode>> describe_features() const;
+  /** @brief Snapshots the camera parameter modules with one observation per node and cancellation between reads. */
+  ParameterFeatureSnapshot parameter_features(const std::function<bool()>& cancelled = {}) const;
   /** @brief Snapshots one module's complete feature tree. */
   FeatureNode module_features(int module) const;
   FeatureNode read_node(int module, std::string_view name) const;
@@ -158,6 +160,9 @@ public:
   std::vector<InterfaceInfo> interfaces();
   /** Reads an interface's complete feature tree with no device open. */
   FeatureNode interface_features(const InterfaceInfo& info);
+  /** Snapshots interface features, returning false when cancelled between node reads. */
+  bool snapshot_interface_features(const InterfaceInfo& info, const std::function<bool()>& cancelled,
+      FeatureNode& root);
   /** Reads a selected interface feature. */
   FeatureNode read_interface(const InterfaceInfo& info, std::string_view name);
   /** Writes while the selected Interface has no active Device leases. */
@@ -165,6 +170,9 @@ public:
                               std::string_view operation, std::string_view value);
   /** Reads the producer-global System/TL feature tree shared by every interface. */
   FeatureNode system_features(const InterfaceInfo& info);
+  /** Snapshots System/TL features, returning false when cancelled between node reads. */
+  bool snapshot_system_features(const InterfaceInfo& info, const std::function<bool()>& cancelled,
+      FeatureNode& root);
   /** Reads one producer-global System/TL feature. */
   FeatureNode read_system(const InterfaceInfo& info, std::string_view name);
   /** Writes one producer-global System/TL feature under the producer lock. */

@@ -4,6 +4,8 @@
 
 - Move failed GenTL port-read diagnostics from warning to debug and carry the read code, address, transfer sizes and producer error detail in the thrown exception, so optional feature probes around Live start/stop no longer flood System Logs while real read failures keep the cause.
 
+- Snapshot each parameter-inventory node once with cached selector context, reuse the module 1 observation instead of a second per-node observe, replace the per-node DataStream observation erase scan with one pass, and make the initial change-subscription inventory cancellable between node reads so releasing a subscription stops stale work without waiting for the full inventory or leaving admission busy.
+
 - Preserve camera keys while ordering connection snapshots by source index, avoiding repeated reverse lookups.
 
 - Reuse the device key within each camera connection phase and remove an unused discovery error setter. Connection and recovery behavior is unchanged.

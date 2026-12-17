@@ -5,8 +5,10 @@
 #include "OneGenNode.h"
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace onegen::producer {
 
@@ -15,6 +17,20 @@ struct NodeObservation {
   FeatureNode node;
   std::uint32_t stream_index = 0;
   std::uint64_t stream_generation = 0;
+};
+
+/** @brief One module's cached parameter snapshot; each scalar node is observed once. */
+struct ParameterModuleSnapshot {
+  FeatureNode root;
+  std::map<std::string, FeatureNode> nodes;
+};
+
+/** @brief Cached snapshot of the three camera parameter modules for one inventory pass. */
+struct ParameterFeatureSnapshot {
+  std::vector<ParameterModuleSnapshot> modules;
+  std::uint32_t stream_index = 0;
+  std::uint64_t stream_generation = 0;
+  bool cancelled = false;
 };
 
 /** @brief Distinguishes pre-effect refusal from failed observation or uncertain mutation. */

@@ -15,6 +15,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QLibrary>
 #include <QScopeGuard>
 #include <QTest>
 #include <QThread>
@@ -23,6 +24,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -260,6 +262,55 @@ private:
     bool _hadValue = false;
 };
 
+struct SyntheticTestControls {
+    SyntheticTestControls() : library(QString::fromUtf8(ONEGEN_TEST_PRODUCER))
+    {
+        if (!library.load()) return;
+        validValue = resolve(resetFn, "onegen_synthetic_test_reset")
+            && resolve(blockFn, "onegen_synthetic_test_block")
+            && resolve(waitBlockedFn, "onegen_synthetic_test_wait_blocked")
+            && resolve(releaseFn, "onegen_synthetic_test_release")
+            && resolve(readCountFn, "onegen_synthetic_test_read_count")
+            && resolve(totalReadsFn, "onegen_synthetic_test_total_reads");
+    }
+    template <class Fn>
+    bool resolve(Fn& fn, const char* name)
+    {
+        fn = reinterpret_cast<Fn>(library.resolve(name));
+        return fn != nullptr;
+    }
+    void reset() const { resetFn(); }
+    void block(const std::uint32_t tag, const std::uint64_t address) const
+    {
+        blockFn(tag, address);
+    }
+    bool waitBlocked(const std::uint32_t timeoutMs) const
+    {
+        return waitBlockedFn(timeoutMs) != 0;
+    }
+    void release() const { releaseFn(); }
+    std::uint64_t readCount(const std::uint32_t tag, const std::uint64_t address) const
+    {
+        return readCountFn(tag, address);
+    }
+    std::uint64_t totalReads(const std::uint32_t tag) const { return totalReadsFn(tag); }
+
+    QLibrary library;
+    void (*resetFn)() = nullptr;
+    void (*blockFn)(std::uint32_t, std::uint64_t) = nullptr;
+    int (*waitBlockedFn)(std::uint32_t) = nullptr;
+    void (*releaseFn)() = nullptr;
+    std::uint64_t (*readCountFn)(std::uint32_t, std::uint64_t) = nullptr;
+    std::uint64_t (*totalReadsFn)(std::uint32_t) = nullptr;
+    bool validValue = false;
+};
+
+const std::shared_ptr<SyntheticTestControls>& syntheticControls()
+{
+    static const auto controls = std::make_shared<SyntheticTestControls>();
+    return controls;
+}
+
 struct Fixture {
     Fixture(const std::function<std::shared_ptr<void>(const onegen::InterfaceInfo&)>& interfaceClaim = {},
         const std::function<std::shared_ptr<void>(const onegen::InterfaceInfo&, const onegen::DeviceInfo&)>&
@@ -417,6 +468,8 @@ private slots:
     void perConnectionAdmissionIsolation();
     void interfaceAndSystemParametersUseTheInterfaceConnection();
     void parameterTreeStructureAndRevisionFencing();
+    void parameterInventoryReadsEachNodeOnce();
+    void cancelledInventoryDoesNotPublishAndSelectionRecovers();
     void parameterChangeNotificationsResyncOnOverflow();
     void concurrentParameterRequestsAreRefused();
     void moduleActionsNotifySubscribers();
@@ -1346,6 +1399,221 @@ void OneGenSourceControllerTests::parameterTreeStructureAndRevisionFencing()
         current.descriptor->revision);
     QVERIFY2(fresh.error == DeviceParameterError::None, fresh.message.c_str());
     QCOMPARE(fresh.effect, DeviceParameterEffect::Applied);
+}
+
+void OneGenSourceControllerTests::parameterInventoryReadsEachNodeOnce()
+{
+    if (qEnvironmentVariableIsSet("ONEGEN_TEST_ACQ_MODE"))
+        QSKIP("The unwritable-mode run covers only its own refusal.");
+    EnvironmentVariable devices("ONEGEN_SYNTHETIC_DEVICES", "1");
+    EnvironmentVariable type("ONEGEN_SYNTHETIC_INTERFACE_TYPE", "CXP");
+    Fixture fixture;
+    const auto targets = fixture.discover();
+    QCOMPARE(targets.result.error, DeviceConnectionError::None);
+    const auto connected = fixture.connect(targetOfKind(targets, DeviceConnectionTargetKind::Device, 0)->targetId);
+    QVERIFY2(connected.error == DeviceConnectionError::None, connected.message.c_str());
+    const auto connection = connected.state->connectionId;
+    const auto controls = syntheticControls();
+    QVERIFY2(controls->validValue, "The synthetic producer test controls are unavailable.");
+    controls->reset();
+    std::promise<DeviceParameterChange> snapshotPromise;
+    auto snapshotFuture = snapshotPromise.get_future();
+    std::atomic<bool> delivered{false};
+    QCOMPARE(fixture._controller->requestParameterChanges(connection, "read-count-watch",
+        [&](DeviceParameterChange change) {
+            if (!delivered.exchange(true)) snapshotPromise.set_value(std::move(change));
+        }).error, DeviceParameterError::None);
+    QCOMPARE(snapshotFuture.wait_for(std::chrono::seconds(30)), std::future_status::ready);
+    const auto snapshot = snapshotFuture.get();
+    QCOMPARE(snapshot.kind, DeviceParameterChangeKind::Snapshot);
+    QVERIFY(!snapshot.resync);
+
+    // Handle tags: 4 RemoteDevice, 3 DataStream, 2 Device. Each node's value register is read once.
+    const std::vector<std::uint32_t> tags{4, 3, 2};
+    const std::vector<std::uint64_t> addresses{4096, 4100, 4104, 4352, 4112, 4116, 4364};
+    for (const auto tag : tags) {
+        for (const auto address : addresses) {
+            QVERIFY2(controls->readCount(tag, address) <= 1,
+                qPrintable(QStringLiteral("tag %1 address %2 was read %3 times")
+                    .arg(tag).arg(address).arg(controls->readCount(tag, address))));
+        }
+        QVERIFY(controls->totalReads(tag) <= addresses.size());
+    }
+    QCOMPARE(controls->readCount(4, 4096), std::uint64_t(1));
+    QCOMPARE(controls->readCount(4, 4112), std::uint64_t(1));
+    QCOMPARE(controls->readCount(4, 4116), std::uint64_t(1));
+    QCOMPARE(controls->readCount(3, 4096), std::uint64_t(1));
+    QCOMPARE(controls->readCount(2, 4096), std::uint64_t(1));
+    QCOMPARE(controls->totalReads(1), std::uint64_t(0));
+    QCOMPARE(controls->totalReads(0), std::uint64_t(0));
+
+    const std::vector<std::string> scopes{"RemoteDevice", "DataStream:0:1", "Device"};
+    const std::vector<std::string> names{"Width", "Height", "PixelFormat", "TriggerSoftware",
+        "ComponentSelector", "ComponentIDValue", "AcquisitionMode"};
+    QCOMPARE(snapshot.descriptors.size(), scopes.size() * names.size());
+    std::size_t index = 0;
+    std::uint64_t previousRevision = 0;
+    for (const auto& scope : scopes) {
+        for (const auto& name : names) {
+            const auto& descriptor = snapshot.descriptors.at(index++);
+            QCOMPARE(descriptor.target.connectionId, connection);
+            QCOMPARE(descriptor.target.scope, scope);
+            QCOMPARE(descriptor.target.name, name);
+            QVERIFY(descriptor.revision > previousRevision);
+            previousRevision = descriptor.revision;
+            QVERIFY(descriptor.categoryPath == std::vector<std::string>({"Root"}));
+            QCOMPARE(descriptor.visibility, DeviceParameterVisibility::Primary);
+        }
+    }
+    const auto find = [&](const std::string& scope, const std::string& name)
+        -> const DeviceParameterDescriptor* {
+        for (const auto& candidate : snapshot.descriptors)
+            if (candidate.target.scope == scope && candidate.target.name == name) return &candidate;
+        return nullptr;
+    };
+    for (const auto& scope : scopes) {
+        const auto* width = find(scope, "Width");
+        QVERIFY(width);
+        QCOMPARE(width->kind, DeviceParameterKind::Integer);
+        QVERIFY(width->value && std::get<std::int64_t>(*width->value) == 64);
+        const auto* height = find(scope, "Height");
+        QVERIFY(height && height->value && std::get<std::int64_t>(*height->value) == 4);
+        const auto* pixelFormat = find(scope, "PixelFormat");
+        QVERIFY(pixelFormat && pixelFormat->value
+            && std::get<std::string>(*pixelFormat->value) == "Mono8");
+        const auto* trigger = find(scope, "TriggerSoftware");
+        QVERIFY(trigger);
+        QCOMPARE(trigger->kind, DeviceParameterKind::Command);
+        QVERIFY(!trigger->value);
+        const auto* selector = find(scope, "ComponentSelector");
+        QVERIFY(selector && selector->value
+            && std::get<std::string>(*selector->value) == "Intensity");
+        QVERIFY((selector->selectorRelations == std::vector<DeviceParameterSelectorRelation>{
+            {"ComponentIDValue", DeviceParameterSelectorRole::Selects}}));
+        const auto* componentId = find(scope, "ComponentIDValue");
+        QVERIFY(componentId && componentId->value
+            && std::get<std::int64_t>(*componentId->value) == 7);
+        QVERIFY((componentId->target.selectors == std::vector<DeviceParameterSelector>{
+            {"ComponentSelector", std::string("Intensity")}}));
+        QVERIFY((componentId->selectorRelations == std::vector<DeviceParameterSelectorRelation>{
+            {"ComponentSelector", DeviceParameterSelectorRole::SelectedBy}}));
+        const auto* mode = find(scope, "AcquisitionMode");
+        QVERIFY(mode && mode->value && std::get<std::string>(*mode->value) == "Continuous");
+    }
+    std::promise<DeviceParameterResult> released;
+    auto releasedFuture = released.get_future();
+    QCOMPARE(fixture._controller->releaseParameterChanges(connection, "read-count-watch",
+        [&](DeviceParameterResult result) { released.set_value(std::move(result)); }).error,
+        DeviceParameterError::None);
+    QCOMPARE(releasedFuture.wait_for(std::chrono::seconds(30)), std::future_status::ready);
+}
+
+void OneGenSourceControllerTests::cancelledInventoryDoesNotPublishAndSelectionRecovers()
+{
+    if (qEnvironmentVariableIsSet("ONEGEN_TEST_ACQ_MODE"))
+        QSKIP("The unwritable-mode run covers only its own refusal.");
+    EnvironmentVariable devices("ONEGEN_SYNTHETIC_DEVICES", "2");
+    EnvironmentVariable type("ONEGEN_SYNTHETIC_INTERFACE_TYPE", "CXP");
+    Fixture fixture;
+    const auto targets = fixture.discover();
+    QCOMPARE(targets.result.error, DeviceConnectionError::None);
+    const auto first = fixture.connect(targetOfKind(targets, DeviceConnectionTargetKind::Device, 0)->targetId);
+    QVERIFY2(first.error == DeviceConnectionError::None, first.message.c_str());
+    const auto second = fixture.connect(targetOfKind(targets, DeviceConnectionTargetKind::Device, 1)->targetId);
+    QVERIFY2(second.error == DeviceConnectionError::None, second.message.c_str());
+    const std::string firstConnection = first.state->connectionId;
+    const std::string secondConnection = second.state->connectionId;
+    const auto controls = syntheticControls();
+    QVERIFY2(controls->validValue, "The synthetic producer test controls are unavailable.");
+    controls->reset();
+    controls->block(4, 4096);
+
+    std::mutex firstMutex;
+    std::vector<DeviceParameterChange> firstChanges;
+    QCOMPARE(fixture._controller->requestParameterChanges(firstConnection, "cancel-watch",
+        [&](DeviceParameterChange change) {
+            std::lock_guard lock(firstMutex);
+            firstChanges.push_back(std::move(change));
+        }).error, DeviceParameterError::None);
+    QVERIFY(controls->waitBlocked(5000));
+
+    std::promise<DeviceParameterResult> releasePromise;
+    auto releaseFuture = releasePromise.get_future();
+    std::thread releaseThread([&] {
+        releasePromise.set_value(fixture._controller->releaseParameterChanges(
+            firstConnection, "cancel-watch", [](DeviceParameterResult) {}));
+    });
+    const auto cleanup = QScopeGuard([&] {
+        controls->release();
+        if (releaseThread.joinable()) releaseThread.join();
+        controls->reset();
+    });
+    bool removed = false;
+    {
+        std::unique_lock lock(fixture._controller->parameter_watch_mutex_);
+        removed = fixture._controller->parameter_watch_condition_.wait_for(lock, std::chrono::seconds(5),
+            [&] {
+                return fixture._controller->parameter_watches_.find(firstConnection + "/cancel-watch")
+                    == fixture._controller->parameter_watches_.end();
+            });
+    }
+    QVERIFY2(removed, "The cancellation request was not observed.");
+    controls->release();
+    releaseThread.join();
+    QCOMPARE(releaseFuture.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    QCOMPARE(releaseFuture.get().error, DeviceParameterError::None);
+
+    // Only the blocked node was read; no later node ran and the cancelled snapshot published nothing.
+    QCOMPARE(controls->totalReads(4), std::uint64_t(1));
+    QCOMPARE(controls->readCount(4, 4096), std::uint64_t(1));
+    QCOMPARE(controls->totalReads(3), std::uint64_t(0));
+    QCOMPARE(controls->totalReads(2), std::uint64_t(0));
+    {
+        std::lock_guard lock(firstMutex);
+        QVERIFY(firstChanges.empty());
+    }
+    QVERIFY(!fixture._controller->externalBusy());
+
+    std::mutex secondMutex;
+    std::condition_variable secondCondition;
+    DeviceParameterChange secondSnapshot;
+    bool haveSecondSnapshot = false;
+    QCOMPARE(fixture._controller->requestParameterChanges(secondConnection, "next-watch",
+        [&](DeviceParameterChange change) {
+            std::lock_guard lock(secondMutex);
+            if (change.kind != DeviceParameterChangeKind::Snapshot) return;
+            secondSnapshot = std::move(change);
+            haveSecondSnapshot = true;
+            secondCondition.notify_all();
+        }).error, DeviceParameterError::None);
+    {
+        std::unique_lock lock(secondMutex);
+        QVERIFY(secondCondition.wait_for(lock, std::chrono::seconds(30), [&] {
+            return haveSecondSnapshot;
+        }));
+    }
+    QCOMPARE(secondSnapshot.connectionId, secondConnection);
+    QVERIFY(!secondSnapshot.descriptors.empty());
+    bool foundWidth = false;
+    for (const auto& descriptor : secondSnapshot.descriptors) {
+        QCOMPARE(descriptor.target.connectionId, secondConnection);
+        if (descriptor.target.scope == "RemoteDevice" && descriptor.target.name == "Width") {
+            foundWidth = true;
+            QVERIFY(descriptor.value && std::get<std::int64_t>(*descriptor.value) == 64);
+        }
+    }
+    QVERIFY(foundWidth);
+    {
+        std::lock_guard lock(firstMutex);
+        QVERIFY(firstChanges.empty());
+    }
+    std::promise<DeviceParameterResult> secondRelease;
+    auto secondReleaseFuture = secondRelease.get_future();
+    QCOMPARE(fixture._controller->releaseParameterChanges(secondConnection, "next-watch",
+        [&](DeviceParameterResult result) { secondRelease.set_value(std::move(result)); }).error,
+        DeviceParameterError::None);
+    QCOMPARE(secondReleaseFuture.wait_for(std::chrono::seconds(30)), std::future_status::ready);
+    QCOMPARE(secondReleaseFuture.get().error, DeviceParameterError::None);
 }
 
 void OneGenSourceControllerTests::parameterChangeNotificationsResyncOnOverflow()

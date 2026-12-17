@@ -351,12 +351,23 @@ private:
   DeviceParameterDescriptor observeParameter(const std::shared_ptr<onegen::producer::Lease>& lease,
       const std::string& connection, int module, const onegen::FeatureNode& node,
       const onegen::FeatureNode* moduleRoot = nullptr,
-      bool completeContext = false, const std::string& scopeOverride = {});
+      bool completeContext = false, const std::string& scopeOverride = {},
+      const std::map<std::string, onegen::FeatureNode>* cachedNodes = nullptr,
+      bool record = true);
   DeviceParameterDescriptor observeCoordinatorParameter(const ParameterEndpoint& endpoint, int module,
       const onegen::FeatureNode& node, const onegen::FeatureNode* moduleRoot,
-      const std::string& scopeOverride = {});
+      const std::string& scopeOverride = {}, bool record = true);
   DeviceParameterDescriptor recordParameterObservation(DeviceParameterDescriptor descriptor);
-  DeviceParameterInventory connectionInventory(const std::string& connectionId, std::string* error);
+  void eraseOtherDataStreamObservations(const std::string& connection, const std::string& keepScope);
+  struct ConnectionInventoryResult {
+    DeviceParameterInventory inventory;
+    std::vector<DeviceParameterDescriptor> observations;
+    bool cancelled = false;
+  };
+  ConnectionInventoryResult connectionInventory(const std::string& connectionId, std::string* error,
+      const std::function<bool()>& cancelled = {});
+  void commitParameterObservations(const std::string& connectionId,
+      std::vector<DeviceParameterDescriptor>& descriptors);
   DeviceParameterResult requestParameter(DeviceParameterTarget target,
       std::optional<DeviceParameterValue> value, std::optional<std::uint64_t> revision,
       bool mutate, IDeviceParameterControl::Completion completion);
@@ -380,6 +391,7 @@ private:
   std::mutex parameter_mutex_;
   std::mutex parameter_write_mutex_;
   std::mutex parameter_watch_mutex_;
+  std::condition_variable parameter_watch_condition_;
   std::map<std::string, DeviceParameterDescriptor> parameter_observations_;
   std::map<std::string, std::shared_ptr<ParameterWatch>> parameter_watches_;
   std::uint64_t parameter_revision_ = 0;

@@ -140,8 +140,10 @@ and explicitly unavailable readback.
 Unreadable values are absent and incomplete selector observations refuse writes.
 `requestParameterChanges` serves one snapshot and revision-stamped deltas per
 connection through a bounded queue; overflow replaces pending deltas with an
-explicit resync snapshot. GUI operations and external requests share control
-admission; raw-register modal
+explicit resync snapshot. A pending initial inventory observes each node once,
+checks cancellation between node reads, and never publishes or records
+observations after its subscription is released. GUI operations and external
+requests share control admission; raw-register modal
 inspection also holds that admission. Writes never select a context or stop Live
 implicitly. TriggerSoftware retains the existing trigger/receive path.
 Revisions count observed changes; stream generations additionally fence selection
