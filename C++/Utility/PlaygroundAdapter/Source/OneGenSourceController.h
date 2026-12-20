@@ -47,7 +47,7 @@ public:
   using std::runtime_error::runtime_error;
 };
 
-/** Owns OneGen live acquisition and delivers SessionFrame values synchronously. */
+/** Owns OneGen live acquisition and delivers DeviceFrame values synchronously. */
 class OneGenSourceController final : public AbstractSourceController, public IDeviceConnectionControl, public IDeviceParameterControl,
                                      public IFrameContextClient, public IToolProvider {
   Q_OBJECT

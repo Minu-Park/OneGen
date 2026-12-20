@@ -323,7 +323,7 @@ struct Fixture {
         _controller = std::make_unique<OneGenSourceController>();
         _controller->configureControl(_coordinator, {});
         _controller->setFrameContextSource(std::make_shared<GraphicsLocalFrameContextSource>());
-        _controller->setFrameConsumer([this](SessionFrame&&, unsigned int index) {
+        _controller->setFrameConsumer([this](DeviceFrame&&, unsigned int index) {
             _frames.fetch_add(1);
             std::lock_guard lock(_framesMutex);
             ++_framesByIndex[index];
@@ -503,7 +503,7 @@ void OneGenSourceControllerTests::initTestCase()
     _controller = std::make_unique<OneGenSourceController>(nullptr, &rememberImageRejection, &rememberPlanarRejection);
     _controller->configureControl(_coordinator, {});
     _controller->setFrameContextSource(std::make_shared<GraphicsLocalFrameContextSource>());
-    _controller->setFrameConsumer([this](SessionFrame&&, unsigned) { _frames.fetch_add(1); });
+    _controller->setFrameConsumer([this](DeviceFrame&&, unsigned) { _frames.fetch_add(1); });
 }
 
 DeviceConnectionResult OneGenSourceControllerTests::invoke(
@@ -2027,7 +2027,7 @@ void OneGenSourceControllerTests::frameContextContractAndReadinessMappings()
     auto source = std::make_shared<ScriptedContextSource>();
     std::vector<const std::uint8_t*> deliveredPointers;
     std::mutex pointerMutex;
-    fixture._controller->setFrameConsumer([&](SessionFrame&& frame, unsigned int index) {
+    fixture._controller->setFrameConsumer([&](DeviceFrame&& frame, unsigned int index) {
         fixture._frames.fetch_add(1);
         {
             std::lock_guard lock(fixture._framesMutex);
@@ -2147,7 +2147,7 @@ void OneGenSourceControllerTests::staleDirectRunBindingIsRefusedAndCounted()
     std::vector<std::string> deliveredFrameIds;
     std::mutex deliveredMutex;
     std::atomic<int> deliveredCount{0};
-    fixture._controller->setFrameConsumer([&](SessionFrame&& frame, unsigned int index) {
+    fixture._controller->setFrameConsumer([&](DeviceFrame&& frame, unsigned int index) {
         deliveredCount.fetch_add(1, std::memory_order_relaxed);
         fixture._frames.fetch_add(1);
         {
@@ -2247,7 +2247,7 @@ void OneGenSourceControllerTests::stopBeforeDirectCompletionReleasesOnLiveLoopAn
     fixture._controller->setFrameContextSource(source);
 
     std::atomic<int> deliveredCount{0};
-    fixture._controller->setFrameConsumer([&](SessionFrame&&, unsigned int index) {
+    fixture._controller->setFrameConsumer([&](DeviceFrame&&, unsigned int index) {
         deliveredCount.fetch_add(1, std::memory_order_relaxed);
         fixture._frames.fetch_add(1);
         std::lock_guard lock(fixture._framesMutex);
@@ -2364,7 +2364,7 @@ void OneGenSourceControllerTests::lateCallbackAfterRearmIsIgnored()
     fixture._controller->setFrameContextSource(source);
 
     std::atomic<int> deliveredCount{0};
-    fixture._controller->setFrameConsumer([&](SessionFrame&&, unsigned int index) {
+    fixture._controller->setFrameConsumer([&](DeviceFrame&&, unsigned int index) {
         deliveredCount.fetch_add(1, std::memory_order_relaxed);
         fixture._frames.fetch_add(1);
         std::lock_guard lock(fixture._framesMutex);

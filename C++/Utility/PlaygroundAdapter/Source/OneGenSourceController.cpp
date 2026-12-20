@@ -3,7 +3,7 @@
 
 #include "ProducerCoordinator.h"
 #include "OneGenGraphicsFrameAdapter.h"
-#include "DeviceRuntime/Contract/SessionFrame.h"
+#include "DeviceRuntime/Contract/DeviceFrame.h"
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsWriteRegion.h"
 #include "Internal/FrameTrace.h"
@@ -457,7 +457,7 @@ OneGenSourceController* OneGenSourceController::cameraController(const std::stri
         Qt::DirectConnection);
     child->forwarded_by_parent_ = true;
     child->setFrameContextSource(context_source_ ? context_source_->source : nullptr);
-    child->setFrameConsumer([this, index, childPtr = child.get()](SessionFrame&& frame, unsigned int) {
+    child->setFrameConsumer([this, index, childPtr = child.get()](DeviceFrame&& frame, unsigned int) {
       FrameConsumer consumer;
       { std::lock_guard lock(mutex_); consumer = consumer_; }
       if (consumer) {
@@ -1265,7 +1265,7 @@ void OneGenSourceController::deliver(const onegen::Frame& source, const std::str
           << QString::fromStdString(sourceName) << "sequence=" << sequence
           << "frameId=" << source.frame_id << QString::fromStdString(rejectionReason);
     }
-    SessionFrame frame;
+    DeviceFrame frame;
     frame.payload = std::move(*payload);
     frame.frameSeq = sequence;
     FrameConsumer consumer;
@@ -1364,7 +1364,7 @@ void OneGenSourceController::deliverDirect(const onegen::producer::SharedFrame& 
             << "sequence=" << sequence << "frameId=" << source.frame_id << "anomalies=" << anomalies.total()
             << "fittedFrames=" << fitted;
     }
-    SessionFrame frame;
+    DeviceFrame frame;
     frame.payload = std::move(*payload);
     frame.frameSeq = sequence;
     FrameConsumer consumer;
