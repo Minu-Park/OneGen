@@ -170,13 +170,20 @@ and selector relations, plus an optional continuation bound to the exact filter,
 a nonzero coherent inventory revision and the next offset. The inventory revision
 advances when any observed descriptor changes, is added, removed or reordered
 (including a leaf below another leaf's maximum per-feature revision), when the
-observed DataStream scope's selection generation changes, and on reconnect; stale continuations
-and out-of-range offsets complete with a read-only `Conflict` page whose failed
-result carries no descriptors or continuation. Admission and callbacks use the
-existing parameter-control scheduling and drain policy; queries change no
-selector, connection, acquisition or stream selection and never call the public
-full-inventory operation. Optional parameter batch, event and structured-value
-capabilities are not implemented.
+observed DataStream scope's selection generation changes, and on reconnect; stale
+continuations and out-of-range offsets complete with a read-only `Conflict` page
+whose failed result carries no descriptors or continuation. Missing scopes and
+stale DataStream generations return a successful empty page without continuation
+and a `Conflict` page with one, without retaining per-scope state or duplicating
+descriptor payloads: storage keeps only ordered scope/name/revision keys for live
+supported scopes, retires obsolete DataStream generations, and never reuses a
+revision after counter exhaustion. A missing optional Interface or System/TL map
+is treated as absent without masking a real optional-map enumeration error, which
+fails the query instead of returning a partial wildcard success. Admission and
+callbacks use the existing parameter-control scheduling and drain policy; queries
+change no selector, connection, acquisition or stream selection and never call the
+public full-inventory operation. Optional parameter batch, event and
+structured-value capabilities are not implemented.
 
 GenTL 1.5 multipart buffers are retained without a vendor SDK. The Playground
 adapter assembles standard PFNC `Coord3D_ABC32f` and `Coord3D_C16` range data

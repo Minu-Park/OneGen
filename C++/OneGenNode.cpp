@@ -265,8 +265,12 @@ Node NodeMap::find(std::string_view name) const {
 
 void NodeMap::attach(void*, void*) {}
 
+struct OptionalNodeMapAbsent : std::runtime_error {
+  explicit OptionalNodeMapAbsent(std::string message) : std::runtime_error(std::move(message)) {}
+};
+
 struct NodeMapAccess {
-  static void load(NodeMap& map, Gentl& g, GenTL::PORT_HANDLE port);
+  static void load(NodeMap& map, Gentl& g, GenTL::PORT_HANDLE port, bool optional = false);
   static void load_string(NodeMap& map, const char* xml);
 };
 
@@ -274,7 +278,7 @@ void load_remote_nodemap(NodeMap& map, Gentl& g, GenTL::PORT_HANDLE port,
                          std::string_view module,
                          std::function<void(std::string_view)> diagnostic) {
   try {
-    NodeMapAccess::load(map, g, port);
+    NodeMapAccess::load(map, g, port, false);
   } catch (const std::exception& error) {
     if (diagnostic) {
       const auto message = std::string(module) + " XML/node map loading failed: " + error.what();
@@ -290,18 +294,49 @@ void load_remote_nodemap(NodeMap& map, Gentl& g, GenTL::PORT_HANDLE port,
   }
 }
 
+bool load_optional_nodemap(NodeMap& map, Gentl& g, GenTL::PORT_HANDLE port,
+                           std::string_view module,
+                           std::function<void(std::string_view)> diagnostic) {
+  try {
+    NodeMapAccess::load(map, g, port, true);
+    return true;
+  } catch (const OptionalNodeMapAbsent&) {
+    return false;
+  } catch (const std::exception& error) {
+    const auto message = std::string(module) + " XML/node map loading failed: " + error.what();
+    if (diagnostic) {
+      try { diagnostic(message); } catch (...) { /* Diagnostics must not replace the load failure. */ }
+    }
+    throw Error(message);
+  } catch (...) {
+    const auto message = std::string(module) + " XML/node map loading failed: unknown exception";
+    if (diagnostic) {
+      try { diagnostic(message); } catch (...) { /* Diagnostics must not replace the load failure. */ }
+    }
+    throw Error(message);
+  }
+}
+
 void load_string_nodemap(NodeMap& map, const char* xml) {
   NodeMapAccess::load_string(map, xml);
 }
 
-void NodeMapAccess::load(NodeMap& map, Gentl& g, GenTL::PORT_HANDLE port) {
+void NodeMapAccess::load(NodeMap& map, Gentl& g, GenTL::PORT_HANDLE port, bool optional) {
   map.detach();
   std::lock_guard<std::recursive_mutex> lk(map.impl_->mu);
   try {
 
   uint32_t nurl = 0;
-  g.check(g.GCGetNumPortURLs(port, &nurl), "GCGetNumPortURLs");
-  if (nurl == 0) throw Error("device port has no XML URL");
+  const auto count_result = g.GCGetNumPortURLs(port, &nurl);
+  if (count_result != GenTL::GC_ERR_SUCCESS) {
+    if (optional && count_result == GenTL::GC_ERR_NOT_IMPLEMENTED)
+      throw OptionalNodeMapAbsent("optional port exposes no XML URL interface");
+    g.check(count_result, "GCGetNumPortURLs");
+  }
+  if (nurl == 0) {
+    if (optional) throw OptionalNodeMapAbsent("optional port has no XML URL");
+    throw Error("device port has no XML URL");
+  }
   if (nurl > 16) throw Error("device port exposes more than 16 XML URLs");
 
   std::unique_ptr<GenApi::CNodeMapRef> nm;

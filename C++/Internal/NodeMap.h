@@ -21,6 +21,10 @@ struct NodeSnapshotSet {
 void load_remote_nodemap(NodeMap& map, Gentl& g, GenTL::PORT_HANDLE port,
                          std::string_view module = {},
                          std::function<void(std::string_view)> diagnostic = {});
+/** @brief Loads an optional module map, returning false only when its port exposes no XML URLs; real load failures throw. */
+bool load_optional_nodemap(NodeMap& map, Gentl& g, GenTL::PORT_HANDLE port,
+                           std::string_view module = {},
+                           std::function<void(std::string_view)> diagnostic = {});
 void load_string_nodemap(NodeMap& map, const char* xml);
 
 /**

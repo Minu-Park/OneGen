@@ -661,6 +661,36 @@ bool Coordinator::snapshot_interface_features(const InterfaceInfo& info,
   return true;
 }
 
+Coordinator::FeatureScopeObservation Coordinator::observe_interface_features(
+    const InterfaceInfo& info, const std::function<bool()>& cancelled) {
+  FeatureScopeObservation result;
+  try {
+    auto found = loaded(info);
+    std::lock_guard lock(found->mutex);
+    auto* map = found->system->optional_interface_features(InterfaceInfo{info.id, found->key});
+    if (!map) {
+      result.state = FeatureScopeState::Absent;
+      return result;
+    }
+    auto snapshot = snapshot_nodes(*map, cancelled, false);
+    if (snapshot.cancelled) {
+      result.state = FeatureScopeState::Cancelled;
+      return result;
+    }
+    result.state = FeatureScopeState::Present;
+    result.root = std::move(snapshot.root);
+    return result;
+  } catch (const std::exception& error) {
+    result.state = FeatureScopeState::Failed;
+    result.error = error.what();
+    return result;
+  } catch (...) {
+    result.state = FeatureScopeState::Failed;
+    result.error = "Unexpected Interface feature enumeration failure.";
+    return result;
+  }
+}
+
 FeatureNode Coordinator::read_interface(const InterfaceInfo& info, std::string_view name) {
   auto found = loaded(info);
   std::lock_guard lock(found->mutex);
@@ -699,6 +729,36 @@ bool Coordinator::snapshot_system_features(const InterfaceInfo& info,
   if (snapshot.cancelled) return false;
   root = std::move(snapshot.root);
   return true;
+}
+
+Coordinator::FeatureScopeObservation Coordinator::observe_system_features(
+    const InterfaceInfo& info, const std::function<bool()>& cancelled) {
+  FeatureScopeObservation result;
+  try {
+    auto found = loaded(info);
+    std::lock_guard lock(found->mutex);
+    auto* map = found->system->optional_system_features(InterfaceInfo{info.id, found->key});
+    if (!map) {
+      result.state = FeatureScopeState::Absent;
+      return result;
+    }
+    auto snapshot = snapshot_nodes(*map, cancelled, false);
+    if (snapshot.cancelled) {
+      result.state = FeatureScopeState::Cancelled;
+      return result;
+    }
+    result.state = FeatureScopeState::Present;
+    result.root = std::move(snapshot.root);
+    return result;
+  } catch (const std::exception& error) {
+    result.state = FeatureScopeState::Failed;
+    result.error = error.what();
+    return result;
+  } catch (...) {
+    result.state = FeatureScopeState::Failed;
+    result.error = "Unexpected System/TL feature enumeration failure.";
+    return result;
+  }
 }
 
 FeatureNode Coordinator::read_system(const InterfaceInfo& info, std::string_view name) {

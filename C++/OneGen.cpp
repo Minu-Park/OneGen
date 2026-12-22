@@ -442,6 +442,26 @@ NodeMap& OneGen::interface_features(const InterfaceInfo& info) {
   return *map;
 }
 
+NodeMap* OneGen::optional_interface_features(const InterfaceInfo& info) {
+  std::lock_guard<std::recursive_mutex> lk(impl_->mu);
+  auto& producer = producer_for(impl_->producers, info);
+  const auto handle = producer.interfaces.find(info.id);
+  if (handle == producer.interfaces.end()) throw Error("Interface is unavailable: " + info.id);
+  auto& map = producer.interface_maps[info.id];
+  if (!map) {
+    auto loaded = std::make_unique<NodeMap>();
+    GenTL::PORT_HANDLE port = handle->second;
+    GenTL::PORT_HANDLE interfacePort = nullptr;
+    if (producer.api.IFGetPort
+        && producer.api.IFGetPort(handle->second, &interfacePort) == GenTL::GC_ERR_SUCCESS
+        && interfacePort)
+      port = interfacePort;
+    if (!load_optional_nodemap(*loaded, producer.api, port, "Interface")) return nullptr;
+    map = std::move(loaded);
+  }
+  return map.get();
+}
+
 NodeMap& OneGen::system_features(const InterfaceInfo& info) {
   std::lock_guard<std::recursive_mutex> lk(impl_->mu);
   auto& producer = producer_for(impl_->producers, info);
@@ -452,6 +472,19 @@ NodeMap& OneGen::system_features(const InterfaceInfo& info) {
     map = std::move(loaded);
   }
   return *map;
+}
+
+NodeMap* OneGen::optional_system_features(const InterfaceInfo& info) {
+  std::lock_guard<std::recursive_mutex> lk(impl_->mu);
+  auto& producer = producer_for(impl_->producers, info);
+  auto& map = producer.system_map;
+  if (!map) {
+    auto loaded = std::make_unique<NodeMap>();
+    if (!load_optional_nodemap(*loaded, producer.api, producer.api.tl, "System/TL"))
+      return nullptr;
+    map = std::move(loaded);
+  }
+  return map.get();
 }
 
 void OneGen::release_interfaces() {

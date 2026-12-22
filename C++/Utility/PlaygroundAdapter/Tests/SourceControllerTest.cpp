@@ -33,6 +33,7 @@
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -584,6 +585,8 @@ private slots:
     void parameterQueryMultipleCamerasAndInterface();
     void parameterQueryPaginationAndStaleLowRevision();
     void parameterQueryDataStreamGeneration();
+    void parameterQueryStorageBoundsAndRevisionOverflow();
+    void parameterQueryAbsentAndFailedOptionalModules();
     void parameterQueryCallbackAndTeardown();
     void moduleActionsNotifySubscribers();
     void declaredModuleActions();
@@ -2414,6 +2417,287 @@ void OneGenSourceControllerTests::parameterQueryDataStreamGeneration()
     const auto staleOldAgain = fixture.queryPage(oldScopeFilter, oldContinuation);
     QCOMPARE(staleOldAgain.result.error, Error::Conflict);
     QCOMPARE(fixture.frames(), 0);
+}
+
+void OneGenSourceControllerTests::parameterQueryStorageBoundsAndRevisionOverflow()
+{
+    if (qEnvironmentVariableIsSet("ONEGEN_TEST_ACQ_MODE"))
+        QSKIP("The unwritable-mode run covers only its own refusal.");
+    using Error = DeviceParameterError;
+    using Effect = DeviceParameterEffect;
+    EnvironmentVariable devices("ONEGEN_SYNTHETIC_DEVICES", "1");
+    EnvironmentVariable type("ONEGEN_SYNTHETIC_INTERFACE_TYPE", "CXP");
+    EnvironmentVariable streams("ONEGEN_SYNTHETIC_STREAMS", "2");
+    Fixture fixture;
+    const auto targets = fixture.discover();
+    QCOMPARE(targets.result.error, DeviceConnectionError::None);
+    const auto connected = fixture.connect(
+        targetOfKind(targets, DeviceConnectionTargetKind::Device, 0)->targetId);
+    QVERIFY2(connected.error == DeviceConnectionError::None, connected.message.c_str());
+    const auto connection = connected.state->connectionId;
+    auto& controller = *fixture._controller;
+
+    std::uint64_t emptyRevision = 0;
+    for (int index = 0; index < 24; ++index) {
+        const auto scope = std::string(index % 3 == 0 ? "remotedevice" : "UnknownScope")
+            + std::to_string(index) + (index % 2 ? "*" : "");
+        const auto page = fixture.queryPage({connection, scope, ""});
+        QCOMPARE(page.result.error, Error::None);
+        QCOMPARE(page.result.effect, Effect::None);
+        QVERIFY(!page.result.descriptor);
+        QVERIFY(page.parameters.empty());
+        QVERIFY(!page.continuation);
+        QCOMPARE(page.connectionId, connection);
+        QVERIFY(page.revision > 0);
+        if (!emptyRevision) emptyRevision = page.revision;
+        else QCOMPARE(page.revision, emptyRevision);
+        DeviceParameterQueryContinuation stale{
+            DeviceParameterQueryFilter{connection, scope, ""}, page.revision, 1};
+        const auto refused = fixture.queryPage({connection, scope, ""}, stale);
+        QCOMPARE(refused.result.error, Error::Conflict);
+        QCOMPARE(refused.result.effect, Effect::None);
+        QVERIFY(refused.parameters.empty());
+        QVERIFY(!refused.continuation);
+    }
+    {
+        std::lock_guard lock(controller.parameter_mutex_);
+        const auto found = controller.query_inventories_.find(connection);
+        QVERIFY(found != controller.query_inventories_.end());
+        QCOMPARE(found->second.emptyRevision, emptyRevision);
+        QVERIFY(found->second.scopes.empty());
+    }
+
+    const auto remote = fixture.queryPage({connection, "RemoteDevice", ""});
+    const auto device = fixture.queryPage({connection, "Device", ""});
+    const auto dataStream = fixture.queryPage({connection, "DataStream:0:1", ""});
+    QCOMPARE(remote.result.error, Error::None);
+    QCOMPARE(device.result.error, Error::None);
+    QCOMPARE(dataStream.result.error, Error::None);
+    QCOMPARE(remote.parameters.size(), std::size_t{7});
+    QCOMPARE(device.parameters.size(), std::size_t{7});
+    QCOMPARE(dataStream.parameters.size(), std::size_t{7});
+    {
+        std::lock_guard lock(controller.parameter_mutex_);
+        const auto& scopes = controller.query_inventories_.at(connection).scopes;
+        QCOMPARE(scopes.size(), std::size_t{3});
+        QVERIFY(scopes.contains("RemoteDevice"));
+        QVERIFY(scopes.contains("Device"));
+        QVERIFY(scopes.contains("DataStream:0:1"));
+        QCOMPARE(scopes.at("RemoteDevice").leaves.size(), std::size_t{7});
+        QCOMPARE(scopes.at("Device").leaves.size(), std::size_t{7});
+        QCOMPARE(scopes.at("DataStream:0:1").leaves.size(), std::size_t{7});
+    }
+
+    const auto selectStream = [&](const char* stream) {
+        std::optional<ApiResult<QJsonValue>> result;
+        const auto admitted = controller.requestTool(QStringLiteral("onegen.stream-select"), 1,
+            QJsonObject{{QStringLiteral("connectionId"), QString::fromStdString(connection)},
+                {QStringLiteral("stream"), QString::fromLatin1(stream)}},
+            [&](ApiResult<QJsonValue> value) { result = std::move(value); });
+        if (!admitted.succeeded()) return false;
+        if (!waitFor([&] { return result.has_value(); }, 30000)) return false;
+        return result->succeeded();
+    };
+    std::string previousScope = "DataStream:0:1";
+    std::uint64_t previousRevision = dataStream.revision;
+    int streamIndex = 0;
+    std::uint64_t generation = 1;
+    for (int step = 0; step < 6; ++step) {
+        const int nextIndex = 1 - streamIndex;
+        QVERIFY2(selectStream(nextIndex == 0 ? "0" : "1"), "Stream generation change failed.");
+        ++generation;
+        streamIndex = nextIndex;
+        const std::string currentScope = "DataStream:" + std::to_string(streamIndex) + ":"
+            + std::to_string(generation);
+        const auto current = fixture.queryPage({connection, currentScope, ""});
+        QCOMPARE(current.result.error, Error::None);
+        QCOMPARE(current.parameters.size(), std::size_t{7});
+        for (const auto& parameter : current.parameters)
+            QCOMPARE(parameter.target.scope, currentScope);
+        QVERIFY(current.revision > 0);
+
+        const auto staleEmpty = fixture.queryPage({connection, previousScope, ""});
+        QCOMPARE(staleEmpty.result.error, Error::None);
+        QVERIFY(staleEmpty.parameters.empty());
+        QVERIFY(!staleEmpty.continuation);
+        QVERIFY(staleEmpty.revision > 0);
+        DeviceParameterQueryContinuation stale{
+            DeviceParameterQueryFilter{connection, previousScope, ""}, previousRevision, 1};
+        const auto staleContinuation = fixture.queryPage(
+            {connection, previousScope, ""}, stale);
+        QCOMPARE(staleContinuation.result.error, Error::Conflict);
+        QCOMPARE(staleContinuation.result.effect, Effect::None);
+        QVERIFY(staleContinuation.parameters.empty());
+        QVERIFY(!staleContinuation.continuation);
+
+        std::lock_guard lock(controller.parameter_mutex_);
+        const auto& scopes = controller.query_inventories_.at(connection).scopes;
+        std::size_t dataStreamScopes = 0;
+        for (const auto& [key, state] : scopes) {
+            Q_UNUSED(state);
+            if (key.starts_with("DataStream:")) ++dataStreamScopes;
+        }
+        QCOMPARE(dataStreamScopes, std::size_t{1});
+        QVERIFY(scopes.contains(currentScope));
+        QVERIFY(!scopes.contains(previousScope));
+        QCOMPARE(scopes.at(currentScope).leaves.size(), std::size_t{7});
+        QVERIFY(scopes.size() <= 3);
+        previousScope = currentScope;
+        previousRevision = current.revision;
+    }
+
+    const auto remoteBeforeOverflow = fixture.queryPage({connection, "RemoteDevice", ""});
+    QCOMPARE(remoteBeforeOverflow.result.error, Error::None);
+    const auto overflow = std::numeric_limits<std::uint64_t>::max();
+    {
+        std::lock_guard lock(controller.parameter_mutex_);
+        controller.query_revision_ = overflow;
+        controller.query_inventories_.at(connection).emptyRevision = 0;
+    }
+    const auto unchanged = fixture.queryPage({connection, "RemoteDevice", ""});
+    QCOMPARE(unchanged.result.error, Error::None);
+    QCOMPARE(unchanged.revision, remoteBeforeOverflow.revision);
+    const auto emptyOverflow = fixture.queryPage({connection, "UnknownOverflow", ""});
+    QCOMPARE(emptyOverflow.result.error, Error::BackendFailure);
+    QCOMPARE(emptyOverflow.result.effect, Effect::None);
+    QVERIFY(emptyOverflow.parameters.empty());
+    QVERIFY(!emptyOverflow.continuation);
+    const auto newScopeOverflow = fixture.queryPage({connection, "", ""});
+    QCOMPARE(newScopeOverflow.result.error, Error::BackendFailure);
+    QVERIFY(newScopeOverflow.parameters.empty());
+    QVERIFY(!newScopeOverflow.continuation);
+    const auto* width = findDescriptor(remoteBeforeOverflow.parameters, "RemoteDevice", "Width");
+    QVERIFY(width != nullptr);
+    const auto written = fixture.writeParameter(width->target, std::int64_t{222}, std::nullopt);
+    QVERIFY2(written.error == Error::None, written.message.c_str());
+    const auto changedOverflow = fixture.queryPage({connection, "RemoteDevice", ""});
+    QCOMPARE(changedOverflow.result.error, Error::BackendFailure);
+    QVERIFY(changedOverflow.parameters.empty());
+    QVERIFY(!changedOverflow.continuation);
+    {
+        std::lock_guard lock(controller.parameter_mutex_);
+        QCOMPARE(controller.query_revision_, overflow);
+        const auto& scopes = controller.query_inventories_.at(connection).scopes;
+        QVERIFY(!scopes.contains(""));
+        QVERIFY(!scopes.contains("UnknownOverflow"));
+        QCOMPARE(controller.query_inventories_.at(connection).emptyRevision,
+            std::uint64_t{0});
+        QVERIFY(scopes.size() <= 3);
+    }
+}
+
+void OneGenSourceControllerTests::parameterQueryAbsentAndFailedOptionalModules()
+{
+    if (qEnvironmentVariableIsSet("ONEGEN_TEST_ACQ_MODE"))
+        QSKIP("The unwritable-mode run covers only its own refusal.");
+    using Error = DeviceParameterError;
+    using Effect = DeviceParameterEffect;
+    EnvironmentVariable devices("ONEGEN_SYNTHETIC_DEVICES", "1");
+    EnvironmentVariable type("ONEGEN_SYNTHETIC_INTERFACE_TYPE", "CXP");
+    {
+        EnvironmentVariable absent("ONEGEN_SYNTHETIC_NO_SYSTEM_XML", "1");
+        Fixture fixture;
+        const auto targets = fixture.discover();
+        QCOMPARE(targets.result.error, DeviceConnectionError::None);
+        const auto connected = fixture.connect(
+            targetOfKind(targets, DeviceConnectionTargetKind::Interface, 0)->targetId);
+        QVERIFY2(connected.error == DeviceConnectionError::None, connected.message.c_str());
+        const auto connection = connected.state->connectionId;
+        const auto all = fixture.queryPage({connection, "", ""});
+        QCOMPARE(all.result.error, Error::None);
+        QCOMPARE(all.parameters.size(), std::size_t{2});
+        for (const auto& parameter : all.parameters)
+            QCOMPARE(parameter.target.scope, std::string("Interface"));
+        QVERIFY(!all.continuation);
+        const auto absentSystem = fixture.queryPage({connection, "System/TL", ""});
+        QCOMPARE(absentSystem.result.error, Error::None);
+        QVERIFY(absentSystem.parameters.empty());
+        QVERIFY(!absentSystem.continuation);
+        QVERIFY(absentSystem.revision > 0);
+        DeviceParameterQueryContinuation stale{
+            DeviceParameterQueryFilter{connection, "System/TL", ""}, absentSystem.revision, 1};
+        const auto stalePage = fixture.queryPage({connection, "System/TL", ""}, stale);
+        QCOMPARE(stalePage.result.error, Error::Conflict);
+        QCOMPARE(stalePage.result.effect, Effect::None);
+        QVERIFY(stalePage.parameters.empty());
+        QVERIFY(!stalePage.continuation);
+
+        const auto interfaceOnly = fixture.queryPage({connection, "Interface", "InterfaceSpeed"});
+        QCOMPARE(interfaceOnly.result.error, Error::None);
+        QCOMPARE(interfaceOnly.parameters.size(), std::size_t{1});
+        QCOMPARE(interfaceOnly.parameters.front().target.scope, std::string("Interface"));
+    }
+    {
+        EnvironmentVariable absent("ONEGEN_SYNTHETIC_NO_INTERFACE_XML", "1");
+        Fixture fixture;
+        const auto targets = fixture.discover();
+        QCOMPARE(targets.result.error, DeviceConnectionError::None);
+        const auto connected = fixture.connect(
+            targetOfKind(targets, DeviceConnectionTargetKind::Interface, 0)->targetId);
+        QVERIFY2(connected.error == DeviceConnectionError::None, connected.message.c_str());
+        const auto connection = connected.state->connectionId;
+        const auto all = fixture.queryPage({connection, "", ""});
+        QCOMPARE(all.result.error, Error::None);
+        QCOMPARE(all.parameters.size(), std::size_t{2});
+        for (const auto& parameter : all.parameters) {
+            QCOMPARE(parameter.target.scope, std::string("System/TL"));
+            QVERIFY(parameter.producerShared);
+        }
+        QVERIFY(!all.continuation);
+        const auto absentInterface = fixture.queryPage({connection, "Interface", ""});
+        QCOMPARE(absentInterface.result.error, Error::None);
+        QVERIFY(absentInterface.parameters.empty());
+        QVERIFY(!absentInterface.continuation);
+        QVERIFY(absentInterface.revision > 0);
+    }
+    {
+        EnvironmentVariable failed("ONEGEN_SYNTHETIC_FAIL_SYSTEM_XML", "1");
+        Fixture fixture;
+        const auto targets = fixture.discover();
+        QCOMPARE(targets.result.error, DeviceConnectionError::None);
+        const auto connected = fixture.connect(
+            targetOfKind(targets, DeviceConnectionTargetKind::Interface, 0)->targetId);
+        QVERIFY2(connected.error == DeviceConnectionError::None, connected.message.c_str());
+        const auto connection = connected.state->connectionId;
+        const auto all = fixture.queryPage({connection, "", ""});
+        QCOMPARE(all.result.error, Error::BackendFailure);
+        QCOMPARE(all.result.effect, Effect::None);
+        QVERIFY(!all.result.descriptor);
+        QCOMPARE(all.connectionId, connection);
+        QVERIFY(all.parameters.empty());
+        QVERIFY(!all.continuation);
+        const auto exactSystem = fixture.queryPage({connection, "System/TL", ""});
+        QCOMPARE(exactSystem.result.error, Error::BackendFailure);
+        QVERIFY(exactSystem.parameters.empty());
+        QVERIFY(!exactSystem.continuation);
+        const auto interfaceOnly = fixture.queryPage({connection, "Interface", ""});
+        QCOMPARE(interfaceOnly.result.error, Error::None);
+        QCOMPARE(interfaceOnly.parameters.size(), std::size_t{2});
+        QVERIFY(!interfaceOnly.continuation);
+    }
+    {
+        EnvironmentVariable failed("ONEGEN_SYNTHETIC_FAIL_INTERFACE_XML", "1");
+        Fixture fixture;
+        const auto targets = fixture.discover();
+        QCOMPARE(targets.result.error, DeviceConnectionError::None);
+        const auto connected = fixture.connect(
+            targetOfKind(targets, DeviceConnectionTargetKind::Interface, 0)->targetId);
+        QVERIFY2(connected.error == DeviceConnectionError::None, connected.message.c_str());
+        const auto connection = connected.state->connectionId;
+        const auto all = fixture.queryPage({connection, "", ""});
+        QCOMPARE(all.result.error, Error::BackendFailure);
+        QCOMPARE(all.result.effect, Effect::None);
+        QVERIFY(all.parameters.empty());
+        QVERIFY(!all.continuation);
+        const auto exactInterface = fixture.queryPage({connection, "Interface", ""});
+        QCOMPARE(exactInterface.result.error, Error::BackendFailure);
+        QVERIFY(exactInterface.parameters.empty());
+        QVERIFY(!exactInterface.continuation);
+        const auto systemOnly = fixture.queryPage({connection, "System/TL", ""});
+        QCOMPARE(systemOnly.result.error, Error::None);
+        QCOMPARE(systemOnly.parameters.size(), std::size_t{2});
+        QVERIFY(!systemOnly.continuation);
+    }
 }
 
 void OneGenSourceControllerTests::parameterQueryCallbackAndTeardown()

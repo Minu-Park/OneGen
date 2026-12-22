@@ -1306,6 +1306,16 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE GCGetPortInfo(PORT_HANDLE port, PORT_INFO_CMD c
 TEST_EXPORT GC_ERROR GC_CALLTYPE GCGetNumPortURLs(PORT_HANDLE port, std::uint32_t* count) {
   std::lock_guard lock(g_mutex);
   if (!valid(port) || !count) return GC_ERR_INVALID_PARAMETER;
+  const auto& handle = *static_cast<HandleBase*>(port);
+  const char* absentInterface = std::getenv("ONEGEN_SYNTHETIC_NO_INTERFACE_XML");
+  const char* absentSystem = std::getenv("ONEGEN_SYNTHETIC_NO_SYSTEM_XML");
+  if ((handle.module == "Interface" && absentInterface && *absentInterface
+          && std::string_view(absentInterface) != "0")
+      || (handle.module == "System/TL" && absentSystem && *absentSystem
+          && std::string_view(absentSystem) != "0")) {
+    *count = 0;
+    return GC_ERR_SUCCESS;
+  }
   *count = 1;
   return GC_ERR_SUCCESS;
 }
@@ -1316,6 +1326,13 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE GCGetPortURLInfo(PORT_HANDLE port, std::uint32_
   std::lock_guard lock(g_mutex);
   if (!valid(port)) return GC_ERR_INVALID_HANDLE;
   const auto& handle = *static_cast<HandleBase*>(port);
+  const char* failInterface = std::getenv("ONEGEN_SYNTHETIC_FAIL_INTERFACE_XML");
+  const char* failSystem = std::getenv("ONEGEN_SYNTHETIC_FAIL_SYSTEM_XML");
+  if ((handle.module == "Interface" && failInterface && *failInterface
+          && std::string_view(failInterface) != "0")
+      || (handle.module == "System/TL" && failSystem && *failSystem
+          && std::string_view(failSystem) != "0"))
+    return GC_ERR_ERROR;
   if (index != 0) return GC_ERR_INVALID_INDEX;
   if (command != URL_INFO_URL) return GC_ERR_INVALID_PARAMETER;
   return giveString(type, buffer, size, portUrl(handle.module));

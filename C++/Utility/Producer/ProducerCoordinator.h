@@ -167,6 +167,17 @@ public:
   /** Snapshots interface features, returning false when cancelled between node reads. */
   bool snapshot_interface_features(const InterfaceInfo& info, const std::function<bool()>& cancelled,
       FeatureNode& root);
+  /** Optional Interface snapshot distinct from an absent producer module and real enumeration failure. */
+  enum class FeatureScopeState { Present, Absent, Cancelled, Failed };
+  struct FeatureScopeObservation {
+    FeatureScopeState state = FeatureScopeState::Failed;
+    FeatureNode root;
+    std::string error;
+  };
+  FeatureScopeObservation observe_interface_features(const InterfaceInfo& info,
+      const std::function<bool()>& cancelled);
+  FeatureScopeObservation observe_system_features(const InterfaceInfo& info,
+      const std::function<bool()>& cancelled);
   /** Reads a selected interface feature. */
   FeatureNode read_interface(const InterfaceInfo& info, std::string_view name);
   /** Writes while the selected Interface has no active Device leases. */

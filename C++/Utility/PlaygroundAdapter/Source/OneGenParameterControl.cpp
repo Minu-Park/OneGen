@@ -93,17 +93,6 @@ bool sameObservation(const DeviceParameterDescriptor& a, const DeviceParameterDe
   };
   return fields(a) == fields(b);
 }
-bool sameInventorySnapshot(const std::vector<DeviceParameterDescriptor>& a,
-                           const std::vector<DeviceParameterDescriptor>& b) {
-  if (a.size() != b.size()) return false;
-  for (std::size_t index = 0; index < a.size(); ++index) {
-    if (a[index].target.scope != b[index].target.scope
-        || a[index].target.name != b[index].target.name) return false;
-    if (a[index].revision != b[index].revision) return false;
-    if (!sameObservation(a[index], b[index])) return false;
-  }
-  return true;
-}
 std::pair<std::string, std::string> setter(Kind type, const DeviceParameterValue& value) {
   switch (type) {
     case Kind::Integer: return {"int", std::to_string(std::get<std::int64_t>(value))};
@@ -758,16 +747,40 @@ void OneGenSourceController::commitParameterObservations(const std::string& conn
   }
 }
 
-std::uint64_t OneGenSourceController::nextQueryRevisionLocked() {
+std::optional<std::uint64_t> OneGenSourceController::nextQueryRevisionLocked() {
   if (query_revision_ == (std::numeric_limits<std::uint64_t>::max)())
-    query_revision_ = 1;
-  else
-    ++query_revision_;
-  return query_revision_;
+    return std::nullopt;
+  return ++query_revision_;
 }
 
-std::uint64_t OneGenSourceController::commitQueryInventory(const std::string& connectionId,
-    const std::string& scope, std::vector<DeviceParameterDescriptor>& descriptors) {
+void OneGenSourceController::retireObsoleteDataStreamScopes(const std::string& connectionId,
+    const std::string& currentStreamScope) {
+  std::lock_guard lock(parameter_mutex_);
+  const auto connection = query_inventories_.find(connectionId);
+  if (connection == query_inventories_.end()) return;
+  auto& scopes = connection->second.scopes;
+  std::erase_if(scopes, [&](const auto& item) {
+    return item.first.starts_with("DataStream:") && item.first != currentStreamScope;
+  });
+  if (scopes.empty() && connection->second.emptyRevision == 0)
+    query_inventories_.erase(connection);
+}
+
+std::optional<std::uint64_t> OneGenSourceController::emptyQueryRevision(
+    const std::string& connectionId) {
+  std::lock_guard lock(parameter_mutex_);
+  const auto found = query_inventories_.find(connectionId);
+  if (found != query_inventories_.end() && found->second.emptyRevision != 0)
+    return found->second.emptyRevision;
+  const auto revision = nextQueryRevisionLocked();
+  if (!revision) return std::nullopt;
+  query_inventories_[connectionId].emptyRevision = *revision;
+  return revision;
+}
+
+std::optional<std::uint64_t> OneGenSourceController::commitQueryInventory(
+    const std::string& connectionId, const std::string& scope,
+    std::vector<DeviceParameterDescriptor>& descriptors) {
   std::lock_guard lock(parameter_mutex_);
   bool resetStreamScope = false;
   for (auto& descriptor : descriptors) {
@@ -777,21 +790,36 @@ std::uint64_t OneGenSourceController::commitQueryInventory(const std::string& co
     }
     descriptor = recordParameterObservationLocked(std::move(descriptor));
   }
-  auto& scopes = query_inventories_[connectionId];
-  const auto found = scopes.find(scope);
-  if (found == scopes.end()) {
-    QueryInventoryState state;
-    state.revision = nextQueryRevisionLocked();
-    state.descriptors = descriptors;
-    const auto revision = state.revision;
-    scopes.emplace(scope, std::move(state));
-    return revision;
+  QueryScopeState* existing = nullptr;
+  if (const auto connection = query_inventories_.find(connectionId);
+      connection != query_inventories_.end()) {
+    if (const auto scopeState = connection->second.scopes.find(scope);
+        scopeState != connection->second.scopes.end())
+      existing = &scopeState->second;
   }
-  if (!sameInventorySnapshot(found->second.descriptors, descriptors)) {
-    found->second.revision = nextQueryRevisionLocked();
-    found->second.descriptors = descriptors;
+  bool sameLeaves = existing && existing->leaves.size() == descriptors.size();
+  if (sameLeaves) {
+    for (std::size_t index = 0; index < descriptors.size(); ++index) {
+      const auto& leaf = existing->leaves[index];
+      const auto& descriptor = descriptors[index];
+      if (leaf.scope != descriptor.target.scope || leaf.name != descriptor.target.name
+          || leaf.revision != descriptor.revision) {
+        sameLeaves = false;
+        break;
+      }
+    }
   }
-  return found->second.revision;
+  if (sameLeaves) return existing->revision;
+  const auto revision = nextQueryRevisionLocked();
+  if (!revision) return std::nullopt;
+  auto& state = query_inventories_[connectionId].scopes[scope];
+  state.revision = *revision;
+  state.leaves.clear();
+  state.leaves.reserve(descriptors.size());
+  for (const auto& descriptor : descriptors)
+    state.leaves.push_back({descriptor.target.scope, descriptor.target.name,
+        descriptor.revision});
+  return revision;
 }
 
 DeviceParameterResult OneGenSourceController::requestParameters(InventoryCompletion completion) {
@@ -875,29 +903,31 @@ DeviceParameterResult OneGenSourceController::requestParameterPage(
       const ParameterEndpoint& target = *endpoint;
       const auto cancelled = [] { return false; };
       std::vector<DeviceParameterDescriptor> observed;
+      bool cacheSupported = false;
       if (target.isInterface) {
         if (!coordinator_) throw std::runtime_error("Device control has no coordinator.");
         std::vector<int> modules;
         if (filter.scope.empty()) modules = {3, 4};
         else if (filter.scope == "Interface") modules = {3};
         else if (filter.scope == "System/TL") modules = {4};
-        std::string partialError;
-        for (const int module : modules) try {
-          onegen::FeatureNode root;
-          const auto captured = module == 3
-              ? coordinator_->snapshot_interface_features(target.info, cancelled, root)
-              : coordinator_->snapshot_system_features(target.info, cancelled, root);
-          if (!captured) throw std::runtime_error("The Interface feature snapshot was cancelled.");
-          if (!appendParameterScopeDescriptors(target, filter.connectionId, module, root, &root,
-                  nullptr, {}, cancelled, observed)) {
-            throw std::runtime_error("The Interface feature snapshot was cancelled.");
+        cacheSupported = filter.scope.empty() || filter.scope == "Interface"
+            || filter.scope == "System/TL";
+        for (const int module : modules) {
+          const auto scope = module == 3
+              ? coordinator_->observe_interface_features(target.info, cancelled)
+              : coordinator_->observe_system_features(target.info, cancelled);
+          if (scope.state == onegen::producer::Coordinator::FeatureScopeState::Cancelled)
+            throw std::logic_error("The Interface feature snapshot was cancelled.");
+          if (scope.state == onegen::producer::Coordinator::FeatureScopeState::Failed)
+            throw std::runtime_error(scope.error.empty()
+                ? "Interface or System/TL feature enumeration failed." : scope.error);
+          if (scope.state == onegen::producer::Coordinator::FeatureScopeState::Absent)
+            continue;
+          if (!appendParameterScopeDescriptors(target, filter.connectionId, module, scope.root,
+                  &scope.root, nullptr, {}, cancelled, observed)) {
+            throw std::logic_error("The Interface feature snapshot was cancelled.");
           }
-        } catch (const std::exception& exception) {
-          if (!partialError.empty()) partialError += "; ";
-          partialError += exception.what();
         }
-        if (observed.empty() && !partialError.empty())
-          throw std::runtime_error(partialError);
       } else {
         if (!target.lease || !target.lease->alive())
           throw std::logic_error("The device lease is closed.");
@@ -914,65 +944,90 @@ DeviceParameterResult OneGenSourceController::requestParameterPage(
             expectedStream = onegen::producer::StreamSelection{streamIndex, streamGeneration};
           }
         }
-        if (!modules.empty()) {
-          auto snapshot = target.lease->parameter_scopes(modules, cancelled, expectedStream);
-          if (snapshot.cancelled)
-            throw std::logic_error("The device feature observation was cancelled.");
-          if (snapshot.streamMatched) {
-            const std::string streamScope = "DataStream:"
-                + std::to_string(snapshot.stream.index) + ":"
-                + std::to_string(snapshot.stream.generation);
-            for (std::size_t index = 0; index < modules.size()
-                    && index < snapshot.modules.size(); ++index) {
-              const auto& entry = snapshot.modules[index];
-              if (!appendParameterScopeDescriptors(target, filter.connectionId, modules[index],
-                      entry.root, &entry.root, &entry.nodes, streamScope, cancelled, observed)) {
-                throw std::logic_error("The device feature observation was cancelled.");
-              }
+        const auto snapshot = target.lease->parameter_scopes(modules, cancelled, expectedStream);
+        if (snapshot.cancelled)
+          throw std::logic_error("The device feature observation was cancelled.");
+        const std::string currentStreamScope = "DataStream:"
+            + std::to_string(snapshot.stream.index) + ":"
+            + std::to_string(snapshot.stream.generation);
+        retireObsoleteDataStreamScopes(filter.connectionId, currentStreamScope);
+        cacheSupported = filter.scope.empty() || filter.scope == "RemoteDevice"
+            || filter.scope == "Device" || filter.scope == currentStreamScope;
+        if (snapshot.streamMatched) {
+          for (std::size_t index = 0; index < modules.size()
+                  && index < snapshot.modules.size(); ++index) {
+            const auto& entry = snapshot.modules[index];
+            if (!appendParameterScopeDescriptors(target, filter.connectionId, modules[index],
+                    entry.root, &entry.root, &entry.nodes, currentStreamScope, cancelled,
+                    observed)) {
+              throw std::logic_error("The device feature observation was cancelled.");
             }
           }
         }
       }
 
-      const auto revision = commitQueryInventory(filter.connectionId, filter.scope, observed);
-      if (continuation && continuation->revision != revision) {
-        page = failedQueryPage(filter, Error::Conflict,
-            "The query continuation revision is stale.");
-      } else {
-        std::vector<DeviceParameterDescriptor> matches;
-        matches.reserve(observed.size());
-        for (auto& descriptor : observed) {
-          if (!filter.scope.empty() && descriptor.target.scope != filter.scope) continue;
-          if (!filter.name.empty() && descriptor.target.name != filter.name) continue;
-          matches.push_back(std::move(descriptor));
-        }
-        const auto offset = continuation ? continuation->nextOffset : std::uint64_t{0};
-        if (continuation && offset >= static_cast<std::uint64_t>(matches.size())) {
+      if (!cacheSupported) {
+        if (continuation) {
           page = failedQueryPage(filter, Error::Conflict,
-              "The query continuation offset is outside the inventory.");
+              "The query continuation revision is stale.");
         } else {
-          page.result = {};
-          page.connectionId = filter.connectionId;
-          page.revision = revision;
-          page.offset = offset;
-          const auto start = static_cast<std::size_t>(offset);
-          const auto count = std::min(deviceParameterQueryPageLimit, matches.size() - start);
-          page.parameters.reserve(count);
-          for (std::size_t index = 0; index < count; ++index)
-            page.parameters.push_back(std::move(matches[start + index]));
-          const auto nextOffset = offset + static_cast<std::uint64_t>(page.parameters.size());
-          if (nextOffset < static_cast<std::uint64_t>(matches.size())) {
-            DeviceParameterQueryContinuation next;
-            next.filter = filter;
-            next.revision = revision;
-            next.nextOffset = nextOffset;
-            page.continuation = std::move(next);
-          }
-          std::string pageReason;
-          if (!deviceParameterQueryPageValid(filter, continuation, page, &pageReason)) {
+          const auto revision = emptyQueryRevision(filter.connectionId);
+          if (!revision) {
             page = failedQueryPage(filter, Error::BackendFailure,
-                "The OneGen produced an invalid parameter query page: " + pageReason);
+                "The query inventory revision is exhausted.");
+          } else {
+            page.result = {};
+            page.connectionId = filter.connectionId;
+            page.revision = *revision;
+            page.offset = 0;
           }
+        }
+      } else {
+        const auto revision = commitQueryInventory(filter.connectionId, filter.scope, observed);
+        if (!revision) {
+          page = failedQueryPage(filter, Error::BackendFailure,
+              "The query inventory revision is exhausted.");
+        } else if (continuation && continuation->revision != *revision) {
+          page = failedQueryPage(filter, Error::Conflict,
+              "The query continuation revision is stale.");
+        } else {
+          std::vector<DeviceParameterDescriptor> matches;
+          matches.reserve(observed.size());
+          for (auto& descriptor : observed) {
+            if (!filter.scope.empty() && descriptor.target.scope != filter.scope) continue;
+            if (!filter.name.empty() && descriptor.target.name != filter.name) continue;
+            matches.push_back(std::move(descriptor));
+          }
+          const auto offset = continuation ? continuation->nextOffset : std::uint64_t{0};
+          if (continuation && offset >= static_cast<std::uint64_t>(matches.size())) {
+            page = failedQueryPage(filter, Error::Conflict,
+                "The query continuation offset is outside the inventory.");
+          } else {
+            page.result = {};
+            page.connectionId = filter.connectionId;
+            page.revision = *revision;
+            page.offset = offset;
+            const auto start = static_cast<std::size_t>(offset);
+            const auto count = std::min(deviceParameterQueryPageLimit, matches.size() - start);
+            page.parameters.reserve(count);
+            for (std::size_t index = 0; index < count; ++index)
+              page.parameters.push_back(std::move(matches[start + index]));
+            const auto nextOffset = offset + static_cast<std::uint64_t>(page.parameters.size());
+            if (nextOffset < static_cast<std::uint64_t>(matches.size())) {
+              DeviceParameterQueryContinuation next;
+              next.filter = filter;
+              next.revision = *revision;
+              next.nextOffset = nextOffset;
+              page.continuation = std::move(next);
+            }
+          }
+        }
+      }
+      if (page.result.error == Error::None) {
+        std::string pageReason;
+        if (!deviceParameterQueryPageValid(filter, continuation, page, &pageReason)) {
+          page = failedQueryPage(filter, Error::BackendFailure,
+              "The OneGen produced an invalid parameter query page: " + pageReason);
         }
       }
     } catch (const std::logic_error& error) {

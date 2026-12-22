@@ -374,13 +374,28 @@ private:
       const std::map<std::string, onegen::FeatureNode>* cachedNodes,
       const std::string& streamScope, const std::function<bool()>& cancelled,
       std::vector<DeviceParameterDescriptor>& out);
-  /** @brief Tracks a query scope's observed descriptors and returns its nonzero coherent revision. */
-  std::uint64_t commitQueryInventory(const std::string& connectionId, const std::string& scope,
-      std::vector<DeviceParameterDescriptor>& descriptors);
-  std::uint64_t nextQueryRevisionLocked();
-  struct QueryInventoryState {
+  /** @brief Stores only live supported scopes as ordered leaf keys/revisions and returns its coherent revision. */
+  std::optional<std::uint64_t> commitQueryInventory(const std::string& connectionId,
+      const std::string& scope, std::vector<DeviceParameterDescriptor>& descriptors);
+  /** @brief Retires DataStream generations other than @p currentStreamScope for one live connection. */
+  void retireObsoleteDataStreamScopes(const std::string& connectionId,
+      const std::string& currentStreamScope);
+  /** @brief Returns the bounded per-connection empty-inventory revision for missing scopes. */
+  std::optional<std::uint64_t> emptyQueryRevision(const std::string& connectionId);
+  /** @brief Allocates a fresh nonzero revision without wrapping or reusing an old value. */
+  std::optional<std::uint64_t> nextQueryRevisionLocked();
+  struct QueryLeafRevision {
+    std::string scope;
+    std::string name;
     std::uint64_t revision = 0;
-    std::vector<DeviceParameterDescriptor> descriptors;
+  };
+  struct QueryScopeState {
+    std::uint64_t revision = 0;
+    std::vector<QueryLeafRevision> leaves;
+  };
+  struct QueryConnectionState {
+    std::uint64_t emptyRevision = 0;
+    std::map<std::string, QueryScopeState> scopes;
   };
   struct ConnectionInventoryResult {
     DeviceParameterInventory inventory;
@@ -416,7 +431,7 @@ private:
   std::mutex parameter_watch_mutex_;
   std::condition_variable parameter_watch_condition_;
   std::map<std::string, DeviceParameterDescriptor> parameter_observations_;
-  std::map<std::string, std::map<std::string, QueryInventoryState>> query_inventories_;
+  std::map<std::string, QueryConnectionState> query_inventories_;
   std::map<std::string, std::shared_ptr<ParameterWatch>> parameter_watches_;
   std::uint64_t parameter_revision_ = 0;
   std::uint64_t query_revision_ = 0;
