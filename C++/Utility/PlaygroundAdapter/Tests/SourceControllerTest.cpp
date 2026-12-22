@@ -583,7 +583,7 @@ private slots:
     void parameterQueryCapabilityAndAdmission();
     void parameterQueryScopesSelectorsAndNoEffects();
     void parameterQueryMultipleCamerasAndInterface();
-    void parameterQueryPaginationAndStaleLowRevision();
+    void parameterQueryPaginationValueAndSelectorChanges();
     void parameterQueryDataStreamGeneration();
     void parameterQueryStorageBoundsAndRevisionOverflow();
     void parameterQueryAbsentAndFailedOptionalModules();
@@ -2204,7 +2204,7 @@ void OneGenSourceControllerTests::parameterQueryMultipleCamerasAndInterface()
     QVERIFY(fresh.revision > 0);
 }
 
-void OneGenSourceControllerTests::parameterQueryPaginationAndStaleLowRevision()
+void OneGenSourceControllerTests::parameterQueryPaginationValueAndSelectorChanges()
 {
     if (qEnvironmentVariableIsSet("ONEGEN_TEST_ACQ_MODE"))
         QSKIP("The unwritable-mode run covers only its own refusal.");
@@ -2277,7 +2277,8 @@ void OneGenSourceControllerTests::parameterQueryPaginationAndStaleLowRevision()
     QCOMPARE(fresh.continuation->nextOffset, std::uint64_t{128});
 
     // Raise one leaf's per-feature revision so a subsequent change to another leaf stays below
-    // that maximum. The coherent inventory revision must still advance.
+    // that maximum. A leaf revision alone is not inventory identity: the coherent
+    // inventory revision must not advance.
     {
         std::lock_guard lock(fixture._controller->parameter_mutex_);
         const auto key = connection + "/RemoteDevice/Width";
@@ -2287,7 +2288,7 @@ void OneGenSourceControllerTests::parameterQueryPaginationAndStaleLowRevision()
     }
     const auto raised = fixture.queryPage(remoteFilter);
     QCOMPARE(raised.result.error, Error::None);
-    QVERIFY(raised.revision > fresh.revision);
+    QCOMPARE(raised.revision, fresh.revision);
     QVERIFY(raised.continuation);
     const auto* raisedWidth = findDescriptor(raised.parameters, "RemoteDevice", "Width");
     const auto* raisedHeight = findDescriptor(raised.parameters, "RemoteDevice", "Height");
@@ -2299,17 +2300,25 @@ void OneGenSourceControllerTests::parameterQueryPaginationAndStaleLowRevision()
     QVERIFY2(changedHeight.error == Error::None, changedHeight.message.c_str());
     QCOMPARE(changedHeight.effect, Effect::Applied);
 
-    const auto stale = fixture.queryPage(remoteFilter, raisedContinuation);
-    QCOMPARE(stale.result.error, Error::Conflict);
-    QCOMPARE(stale.result.effect, Effect::None);
-    QVERIFY(!stale.result.descriptor);
-    QCOMPARE(stale.connectionId, connection);
-    QVERIFY(stale.parameters.empty());
-    QVERIFY(!stale.continuation);
+    // The Height write advances only its descriptor revision: the continuation
+    // stays valid and page 2 follows with no gap or duplicate.
+    const auto continued = fixture.queryPage(remoteFilter, raisedContinuation);
+    QCOMPARE(continued.result.error, Error::None);
+    QCOMPARE(continued.result.effect, Effect::None);
+    QVERIFY(!continued.result.descriptor);
+    QCOMPARE(continued.connectionId, connection);
+    QCOMPARE(continued.revision, raised.revision);
+    QCOMPARE(continued.offset, std::uint64_t{128});
+    QCOMPARE(continued.parameters.size(), std::size_t{19});
+    QVERIFY(!continued.continuation);
+    for (std::size_t index = 0; index < continued.parameters.size(); ++index) {
+        QCOMPARE(continued.parameters[index].target.name, expected[128 + index].target.name);
+        QCOMPARE(continued.parameters[index].revision, expected[128 + index].revision);
+    }
 
     const auto changed = fixture.queryPage(remoteFilter);
     QCOMPARE(changed.result.error, Error::None);
-    QVERIFY(changed.revision > raised.revision);
+    QCOMPARE(changed.revision, raised.revision);
     QVERIFY(changed.continuation);
     const auto* changedWidth = findDescriptor(changed.parameters, "RemoteDevice", "Width");
     const auto* changedHeightDescriptor = findDescriptor(changed.parameters, "RemoteDevice",
@@ -2328,6 +2337,70 @@ void OneGenSourceControllerTests::parameterQueryPaginationAndStaleLowRevision()
     QCOMPARE(outsidePage.result.effect, Effect::None);
     QVERIFY(outsidePage.parameters.empty());
     QVERIFY(!outsidePage.continuation);
+
+    // Writing the selecting feature changes ComponentIDValue's exact target
+    // selectors, so the earlier continuation is refused with Conflict.
+    const auto* componentSelector = findDescriptor(changed.parameters, "RemoteDevice",
+        "ComponentSelector");
+    const auto* componentId = findDescriptor(changed.parameters, "RemoteDevice",
+        "ComponentIDValue");
+    QVERIFY2(componentSelector && componentId, "The synthetic selector pair is unavailable.");
+    QVERIFY(componentSelector->value && std::holds_alternative<std::string>(*componentSelector->value));
+    std::string otherEntry;
+    for (const auto& entry : componentSelector->enumEntries) {
+        if (entry != std::get<std::string>(*componentSelector->value)) otherEntry = entry;
+    }
+    QVERIFY2(!otherEntry.empty(), "ComponentSelector exposes no other enum entry.");
+    const auto selectorContinuation = *changed.continuation;
+    const auto selectorWrite = fixture.writeParameter(componentSelector->target, otherEntry,
+        std::nullopt);
+    QVERIFY2(selectorWrite.error == Error::None, selectorWrite.message.c_str());
+    QCOMPARE(selectorWrite.effect, Effect::Applied);
+    const auto selectorStale = fixture.queryPage(remoteFilter, selectorContinuation);
+    QCOMPARE(selectorStale.result.error, Error::Conflict);
+    QCOMPARE(selectorStale.result.effect, Effect::None);
+    QVERIFY(!selectorStale.result.descriptor);
+    QCOMPARE(selectorStale.connectionId, connection);
+    QVERIFY(selectorStale.parameters.empty());
+    QVERIFY(!selectorStale.continuation);
+    const auto selectorFresh = fixture.queryPage(remoteFilter);
+    QCOMPARE(selectorFresh.result.error, Error::None);
+    QVERIFY(selectorFresh.revision > changed.revision);
+    QVERIFY(selectorFresh.continuation);
+    const auto* changedComponent = findDescriptor(selectorFresh.parameters, "RemoteDevice",
+        "ComponentIDValue");
+    QVERIFY(changedComponent && !changedComponent->target.selectors.empty());
+    QCOMPARE(changedComponent->target.selectors.front().name, std::string("ComponentSelector"));
+    QVERIFY(changedComponent->target.selectors.front().value == DeviceParameterValue{otherEntry});
+    const auto selectorRevision = selectorFresh.revision;
+    const auto freshContinuation = *selectorFresh.continuation;
+
+    // A reconnect mints a new connection generation: queries carrying the old
+    // filter or the old revision are refused with Conflict.
+    QCOMPARE(fixture.disconnect(connection).error, DeviceConnectionError::None);
+    const auto reconnectTargets = fixture.discover();
+    QCOMPARE(reconnectTargets.result.error, DeviceConnectionError::None);
+    const auto reconnected = fixture.connect(
+        targetOfKind(reconnectTargets, DeviceConnectionTargetKind::Device, 0)->targetId);
+    QVERIFY2(reconnected.error == DeviceConnectionError::None, reconnected.message.c_str());
+    const auto reconnectedConnection = reconnected.state->connectionId;
+    QVERIFY(reconnectedConnection != connection);
+    const auto staleAfterReconnect = fixture.queryPage(remoteFilter, freshContinuation);
+    QCOMPARE(staleAfterReconnect.result.error, Error::Conflict);
+    QCOMPARE(staleAfterReconnect.result.effect, Effect::None);
+    QVERIFY(!staleAfterReconnect.result.descriptor);
+    QCOMPARE(staleAfterReconnect.connectionId, connection);
+    QVERIFY(staleAfterReconnect.parameters.empty());
+    QVERIFY(!staleAfterReconnect.continuation);
+    DeviceParameterQueryContinuation oldRevisionOnNewConnection = freshContinuation;
+    const DeviceParameterQueryFilter reconnectedFilter{reconnectedConnection, "RemoteDevice", ""};
+    oldRevisionOnNewConnection.filter = reconnectedFilter;
+    const auto forgedRevision = fixture.queryPage(reconnectedFilter, oldRevisionOnNewConnection);
+    QCOMPARE(forgedRevision.result.error, Error::Conflict);
+    QCOMPARE(forgedRevision.result.effect, Effect::None);
+    QVERIFY(forgedRevision.parameters.empty());
+    QVERIFY(!forgedRevision.continuation);
+    QVERIFY(selectorRevision > 0);
 }
 
 void OneGenSourceControllerTests::parameterQueryDataStreamGeneration()
@@ -2570,10 +2643,16 @@ void OneGenSourceControllerTests::parameterQueryStorageBoundsAndRevisionOverflow
     QVERIFY(width != nullptr);
     const auto written = fixture.writeParameter(width->target, std::int64_t{222}, std::nullopt);
     QVERIFY2(written.error == Error::None, written.message.c_str());
+    // A value-only change needs no new inventory revision, so the exhausted
+    // counter is not consulted and the page succeeds with the same revision
+    // and the written descriptor's new leaf revision.
     const auto changedOverflow = fixture.queryPage({connection, "RemoteDevice", ""});
-    QCOMPARE(changedOverflow.result.error, Error::BackendFailure);
-    QVERIFY(changedOverflow.parameters.empty());
-    QVERIFY(!changedOverflow.continuation);
+    QCOMPARE(changedOverflow.result.error, Error::None);
+    QCOMPARE(changedOverflow.revision, remoteBeforeOverflow.revision);
+    const auto* changedWidth = findDescriptor(changedOverflow.parameters, "RemoteDevice", "Width");
+    QVERIFY(changedWidth != nullptr);
+    QVERIFY(changedWidth->revision > width->revision);
+    QVERIFY(changedWidth->value && std::get<std::int64_t>(*changedWidth->value) == 222);
     {
         std::lock_guard lock(controller.parameter_mutex_);
         QCOMPARE(controller.query_revision_, overflow);

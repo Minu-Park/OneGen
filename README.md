@@ -168,14 +168,16 @@ map and matches nothing. Pages copy at most 128 descriptors in stable owner
 order with preserved access, units, errors, values, revisions, selector context
 and selector relations, plus an optional continuation bound to the exact filter,
 a nonzero coherent inventory revision and the next offset. The inventory revision
-advances when any observed descriptor changes, is added, removed or reordered
-(including a leaf below another leaf's maximum per-feature revision), when the
-observed DataStream scope's selection generation changes, and on reconnect; stale
+advances only when the connection generation changes or the ordered exact
+targets change — an entry is added, removed or reordered, a target's selectors
+change, or the observed DataStream scope's selection generation changes; a
+value or other descriptor-field change advances only that leaf's revision and
+keeps a continuation valid. Stale
 continuations and out-of-range offsets complete with a read-only `Conflict` page
 whose failed result carries no descriptors or continuation. Missing scopes and
 stale DataStream generations return a successful empty page without continuation
 and a `Conflict` page with one, without retaining per-scope state or duplicating
-descriptor payloads: storage keeps only ordered scope/name/revision keys for live
+descriptor payloads: storage keeps only ordered scope/name/selector keys for live
 supported scopes, retires obsolete DataStream generations, and never reuses a
 revision after counter exhaustion. A missing optional Interface or System/TL map
 is treated as absent without masking a real optional-map enumeration error, which

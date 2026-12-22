@@ -374,7 +374,7 @@ private:
       const std::map<std::string, onegen::FeatureNode>* cachedNodes,
       const std::string& streamScope, const std::function<bool()>& cancelled,
       std::vector<DeviceParameterDescriptor>& out);
-  /** @brief Stores only live supported scopes as ordered leaf keys/revisions and returns its coherent revision. */
+  /** @brief Stores only live supported scopes as ordered exact leaf targets and returns its coherent revision. */
   std::optional<std::uint64_t> commitQueryInventory(const std::string& connectionId,
       const std::string& scope, std::vector<DeviceParameterDescriptor>& descriptors);
   /** @brief Retires DataStream generations other than @p currentStreamScope for one live connection. */
@@ -384,14 +384,14 @@ private:
   std::optional<std::uint64_t> emptyQueryRevision(const std::string& connectionId);
   /** @brief Allocates a fresh nonzero revision without wrapping or reusing an old value. */
   std::optional<std::uint64_t> nextQueryRevisionLocked();
-  struct QueryLeafRevision {
+  struct QueryLeafTarget {
     std::string scope;
     std::string name;
-    std::uint64_t revision = 0;
+    std::vector<DeviceParameterSelector> selectors;
   };
   struct QueryScopeState {
     std::uint64_t revision = 0;
-    std::vector<QueryLeafRevision> leaves;
+    std::vector<QueryLeafTarget> leaves;
   };
   struct QueryConnectionState {
     std::uint64_t emptyRevision = 0;

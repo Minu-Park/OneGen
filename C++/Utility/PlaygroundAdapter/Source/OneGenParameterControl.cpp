@@ -797,13 +797,15 @@ std::optional<std::uint64_t> OneGenSourceController::commitQueryInventory(
         scopeState != connection->second.scopes.end())
       existing = &scopeState->second;
   }
+  // Only the ordered exact targets are inventory identity. A descriptor revision
+  // change (value or any other field) keeps this scope's coherent revision.
   bool sameLeaves = existing && existing->leaves.size() == descriptors.size();
   if (sameLeaves) {
     for (std::size_t index = 0; index < descriptors.size(); ++index) {
       const auto& leaf = existing->leaves[index];
       const auto& descriptor = descriptors[index];
       if (leaf.scope != descriptor.target.scope || leaf.name != descriptor.target.name
-          || leaf.revision != descriptor.revision) {
+          || leaf.selectors != descriptor.target.selectors) {
         sameLeaves = false;
         break;
       }
@@ -818,7 +820,7 @@ std::optional<std::uint64_t> OneGenSourceController::commitQueryInventory(
   state.leaves.reserve(descriptors.size());
   for (const auto& descriptor : descriptors)
     state.leaves.push_back({descriptor.target.scope, descriptor.target.name,
-        descriptor.revision});
+        descriptor.target.selectors});
   return revision;
 }
 
