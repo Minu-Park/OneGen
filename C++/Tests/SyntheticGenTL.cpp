@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <iomanip>
 #include <limits>
 #include <map>
 #include <memory>
@@ -134,6 +135,11 @@ constexpr std::uint64_t acquisition_start_register = 0x1104;
 constexpr std::uint64_t acquisition_stop_register = 0x1108;
 constexpr std::uint64_t acquisition_mode_register = 0x110C;
 constexpr std::uint64_t unimplemented_read_register = 4884;
+constexpr std::uint64_t extra_feature_register_base = 0x2000;
+constexpr std::uint32_t maximum_synthetic_extra_features = 256;
+constexpr std::uint32_t maximum_synthetic_streams = 8;
+std::uint32_t g_extra_remote_features = 0;
+std::uint32_t g_stream_count = 1;
 
 struct ChunkData {
   std::uint64_t id = 0;
@@ -220,6 +226,7 @@ struct DeviceData {
   std::uint32_t pixel_format = static_cast<std::uint32_t>(mono8);
   std::uint32_t component_selector = 0;
   std::uint32_t acquisition_mode = 0;
+  std::map<std::uint32_t, std::uint32_t> extra_features;
 };
 
 /** @brief Every GenTL handle is also a port so module XML can load without IFGetPort. */
@@ -466,7 +473,12 @@ std::string makeXml() {
     <pFeature>ComponentSelector</pFeature>
     <pFeature>ComponentIDValue</pFeature>
     <pFeature>AcquisitionMode</pFeature>
-  </Category>
+)XML";
+  for (std::uint32_t index = 0; index < g_extra_remote_features; ++index) {
+    out << "    <pFeature>ExtraFeature" << std::setw(3) << std::setfill('0') << index
+        << "</pFeature>\n";
+  }
+  out << R"XML(  </Category>
   <IntReg Name="WidthReg">
     <Address>4096</Address>
     <Length>4</Length>
@@ -603,7 +615,19 @@ std::string makeXml() {
     <EnumEntry Name="SingleFrame"><Value>1</Value></EnumEntry>
     <pValue>AcquisitionModeReg</pValue>
   </Enumeration>
-  <IntReg Name="UnimplementedReadReg">
+)XML";
+  for (std::uint32_t index = 0; index < g_extra_remote_features; ++index) {
+    out << "  <IntReg Name=\"ExtraFeature" << std::setw(3) << std::setfill('0') << index
+        << "Reg\">\n    <Address>" << (extra_feature_register_base + index * 4)
+        << "</Address>\n    <Length>4</Length>\n    <AccessMode>RW</AccessMode>\n"
+           "    <pPort>Device</pPort>\n    <Cachable>NoCache</Cachable>\n"
+           "    <Sign>Unsigned</Sign>\n    <Endianess>LittleEndian</Endianess>\n  </IntReg>\n"
+           "  <Integer Name=\"ExtraFeature" << std::setw(3) << std::setfill('0') << index
+        << "\">\n    <pValue>ExtraFeature" << std::setw(3) << std::setfill('0') << index
+        << "Reg</pValue>\n    <Min>0</Min>\n    <Max>100000</Max>\n    <Inc>1</Inc>\n"
+           "  </Integer>\n";
+  }
+  out << R"XML(  <IntReg Name="UnimplementedReadReg">
     <Address>4884</Address>
     <Length>4</Length>
     <AccessMode>RO</AccessMode>
@@ -989,6 +1013,17 @@ GC_ERROR readRegister(const std::string& device, std::uint64_t address, void* bu
   }
   auto& state = deviceData(device);
   std::uint32_t value = 0;
+  if (address >= extra_feature_register_base
+      && address < extra_feature_register_base + g_extra_remote_features * 4U
+      && (address - extra_feature_register_base) % 4U == 0) {
+    const auto index = static_cast<std::uint32_t>((address - extra_feature_register_base) / 4U);
+    const auto& state = deviceData(device);
+    const auto found = state.extra_features.find(index);
+    value = found == state.extra_features.end() ? 0 : found->second;
+    std::memcpy(buffer, &value, sizeof(value));
+    *size = sizeof(value);
+    return GC_ERR_SUCCESS;
+  }
   switch (address) {
     case width_register: value = state.width; break;
     case height_register: value = state.height; break;
@@ -1024,6 +1059,13 @@ GC_ERROR writeRegister(const std::string& device, std::uint64_t address, const v
   std::uint32_t value = 0;
   std::memcpy(&value, buffer, sizeof(value));
   auto& state = deviceData(device);
+  if (address >= extra_feature_register_base
+      && address < extra_feature_register_base + g_extra_remote_features * 4U
+      && (address - extra_feature_register_base) % 4U == 0) {
+    const auto index = static_cast<std::uint32_t>((address - extra_feature_register_base) / 4U);
+    state.extra_features[index] = value;
+    return GC_ERR_SUCCESS;
+  }
   switch (address) {
     case component_selector_register:
       state.component_selector = value;
@@ -1153,6 +1195,12 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE GCInitLib(void) {
 #endif
   std::lock_guard lock(g_mutex);
   g_device_count = static_cast<int>(parseUnsigned(std::getenv("ONEGEN_SYNTHETIC_DEVICES"), 1));
+  g_extra_remote_features = static_cast<std::uint32_t>(std::min<std::uint64_t>(
+      parseUnsigned(std::getenv("ONEGEN_SYNTHETIC_EXTRA_FEATURES"), 0),
+      maximum_synthetic_extra_features));
+  g_stream_count = static_cast<std::uint32_t>(std::min<std::uint64_t>(
+      parseUnsigned(std::getenv("ONEGEN_SYNTHETIC_STREAMS"), 1), maximum_synthetic_streams));
+  if (!g_stream_count) g_stream_count = 1;
   const char* type = std::getenv("ONEGEN_SYNTHETIC_INTERFACE_TYPE");
   g_interface_type = type && *type ? type : "CXP";
   g_xml = makeXml();
@@ -1547,7 +1595,7 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE DevGetPort(DEV_HANDLE device, PORT_HANDLE* port
 TEST_EXPORT GC_ERROR GC_CALLTYPE DevGetNumDataStreams(DEV_HANDLE device, std::uint32_t* count) {
   std::lock_guard lock(g_mutex);
   if (!device || !count) return GC_ERR_INVALID_PARAMETER;
-  *count = 1;
+  *count = g_stream_count;
   return GC_ERR_SUCCESS;
 }
 
@@ -1555,17 +1603,25 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE DevGetDataStreamID(DEV_HANDLE device, std::uint
                                                      char* id, std::size_t* size) {
   std::lock_guard lock(g_mutex);
   if (!device) return GC_ERR_INVALID_HANDLE;
-  if (index != 0) return GC_ERR_INVALID_INDEX;
-  return giveString(nullptr, id, size, "stream0");
+  if (index >= g_stream_count) return GC_ERR_INVALID_INDEX;
+  return giveString(nullptr, id, size, "stream" + std::to_string(index));
 }
 
 TEST_EXPORT GC_ERROR GC_CALLTYPE DevOpenDataStream(DEV_HANDLE device, const char* id,
                                                     DS_HANDLE* stream) {
   std::lock_guard lock(g_mutex);
   if (!device || !stream) return GC_ERR_INVALID_PARAMETER;
-  if (!id || std::string_view(id) != "stream0") return GC_ERR_INVALID_ID;
+  if (!id) return GC_ERR_INVALID_ID;
+  const std::string_view requested(id);
+  if (!requested.starts_with("stream")) return GC_ERR_INVALID_ID;
+  const auto requestedIndex = requested.substr(6);
+  const auto index = parseUnsigned(std::string(requestedIndex).c_str(),
+      std::numeric_limits<std::uint64_t>::max());
+  if (index >= g_stream_count || std::to_string(index) != requestedIndex)
+    return GC_ERR_INVALID_ID;
   const auto deviceIdValue = static_cast<DevHandle*>(device)->id;
   deviceData(deviceIdValue).stream = StreamData{};
+  deviceData(deviceIdValue).stream.id = std::string(requested);
   *stream = new DsHandle{deviceIdValue};
   return GC_ERR_SUCCESS;
 }

@@ -4,6 +4,7 @@
 #include <GenTL/GenTL.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <cmath>
@@ -11,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <new>
 #include <optional>
 #include <span>
@@ -92,6 +94,13 @@ struct FakeBuffer {
   std::vector<Part> parts;
 };
 
+struct BufferInfoOverride {
+  GenTL::GC_ERROR result = GenTL::GC_ERR_SUCCESS;
+  GenTL::INFO_DATATYPE type = GenTL::INFO_DATATYPE_UNKNOWN;
+  std::size_t size = 0;
+  std::array<unsigned char, 16> bytes{};
+};
+
 struct FakeState {
   FakeBuffer buffer;
   GenTL::GC_ERROR queue_result = GenTL::GC_ERR_SUCCESS;
@@ -99,6 +108,7 @@ struct FakeState {
   bool timeout = false;
   bool abort = false;
   bool null_handle = false;
+  std::map<int, BufferInfoOverride> buffer_info_overrides;
   std::vector<std::string> log;
 };
 
@@ -172,6 +182,20 @@ GenTL::GC_ERROR GC_CALLTYPE fake_get_buffer_info(GenTL::DS_HANDLE, GenTL::BUFFER
                                                  GenTL::INFO_DATATYPE* type, void* value,
                                                  size_t* size) {
   const auto& buffer = g_state->buffer;
+  if (const auto found = g_state->buffer_info_overrides.find(static_cast<int>(command));
+      found != g_state->buffer_info_overrides.end()) {
+    const auto& override = found->second;
+    if (type) *type = override.type;
+    if (size) {
+      if (override.result == GenTL::GC_ERR_SUCCESS) {
+        const auto available = std::min(override.size, override.bytes.size());
+        const auto copied = std::min(*size, available);
+        if (value && copied) std::memcpy(value, override.bytes.data(), copied);
+        *size = override.size;
+      }
+    }
+    return override.result;
+  }
   const auto put_u64 = [&](std::uint64_t v, GenTL::INFO_DATATYPE out_type) {
     return give_value(type, value, size, out_type, &v, sizeof(v));
   };
@@ -344,6 +368,7 @@ void reset_fake(Fixture& fixture, FakeBuffer buffer) {
   fixture.state.timeout = false;
   fixture.state.abort = false;
   fixture.state.null_handle = false;
+  fixture.state.buffer_info_overrides.clear();
   fixture.state.log.clear();
 }
 
@@ -509,6 +534,73 @@ void capture_identity_presence_and_zero() {
   assert(directCopy.frame_id == 0 && directCopy.frame_id_present);
   assert(directCopy.timestamp == 555 && directCopy.timestamp_present);
   assert(directCopy.timestamp_ns == 777 && !directCopy.timestamp_ns_present);
+}
+
+void capture_metadata_requires_exact_numeric_facts() {
+  Fixture fixture;
+  const auto buffer = make_buffer(4, 3, 0, mono8);
+  const auto overrideInfo = [&](GenTL::BUFFER_INFO_CMD command,
+                                GenTL::GC_ERROR result, GenTL::INFO_DATATYPE type,
+                                std::size_t size, std::uint64_t bytes) {
+    BufferInfoOverride value;
+    value.result = result;
+    value.type = type;
+    value.size = size;
+    value.bytes[0] = static_cast<unsigned char>(bytes & 0xffU);
+    if (size >= 2) {
+      for (std::size_t index = 1; index < std::min(size, value.bytes.size()); ++index)
+        value.bytes[index] = static_cast<unsigned char>((bytes >> (index * 8U)) & 0xffU);
+    }
+    fixture.state.buffer_info_overrides[static_cast<int>(command)] = value;
+  };
+  const auto grab = [&] {
+    return onegen::detail::grab_owned(fixture.context, 100);
+  };
+  const std::array<GenTL::BUFFER_INFO_CMD, 3> commands{
+      GenTL::BUFFER_INFO_FRAMEID, GenTL::BUFFER_INFO_TIMESTAMP,
+      GenTL::BUFFER_INFO_TIMESTAMP_NS};
+  for (const auto command : commands) {
+    const auto present = [&](const onegen::Frame& frame) {
+      if (command == GenTL::BUFFER_INFO_FRAMEID) return frame.frame_id_present;
+      if (command == GenTL::BUFFER_INFO_TIMESTAMP) return frame.timestamp_present;
+      return frame.timestamp_ns_present;
+    };
+    const auto value = [&](const onegen::Frame& frame) {
+      if (command == GenTL::BUFFER_INFO_FRAMEID) return frame.frame_id;
+      if (command == GenTL::BUFFER_INFO_TIMESTAMP) return frame.timestamp;
+      return frame.timestamp_ns;
+    };
+    const auto checkInvalid = [&](const GenTL::INFO_DATATYPE type, const std::size_t size,
+                                  const std::uint64_t bytes) {
+      reset_fake(fixture, buffer);
+      overrideInfo(command, GenTL::GC_ERR_SUCCESS, type, size, bytes);
+      const auto frame = grab();
+      assert(!present(frame) && value(frame) == 0);
+      // Generic buffer observations stay available even when metadata is malformed.
+      assert(frame.width == 4 && frame.height == 3 && frame.payload.size() == 12);
+    };
+    checkInvalid(GenTL::INFO_DATATYPE_PTR, sizeof(std::uint64_t), 0x1122334455667788ULL);
+    checkInvalid(GenTL::INFO_DATATYPE_BOOL8, 1, 1);
+    checkInvalid(GenTL::INFO_DATATYPE_FLOAT64, sizeof(double), 0x3ff0000000000000ULL);
+    checkInvalid(GenTL::INFO_DATATYPE_UINT64, 0, 0);
+    checkInvalid(GenTL::INFO_DATATYPE_UINT64, 4, 99);
+    checkInvalid(GenTL::INFO_DATATYPE_UINT64, 16, 99);
+    checkInvalid(GenTL::INFO_DATATYPE_INT64, sizeof(std::int64_t), 0xffffffffffffffffULL);
+
+    // Valid GenTL integer types with their exact reported size remain facts.
+    reset_fake(fixture, buffer);
+    overrideInfo(command, GenTL::GC_ERR_SUCCESS, GenTL::INFO_DATATYPE_UINT32, 4, 42);
+    const auto unsigned32 = grab();
+    assert(present(unsigned32) && value(unsigned32) == 42);
+    reset_fake(fixture, buffer);
+    overrideInfo(command, GenTL::GC_ERR_SUCCESS, GenTL::INFO_DATATYPE_INT32, 4, 43);
+    const auto signed32 = grab();
+    assert(present(signed32) && value(signed32) == 43);
+    reset_fake(fixture, buffer);
+    overrideInfo(command, GenTL::GC_ERR_SUCCESS, GenTL::INFO_DATATYPE_UINT64, 8, 0);
+    const auto zero = grab();
+    assert(present(zero) && value(zero) == 0);
+  }
 }
 
 // T2
@@ -1761,6 +1853,7 @@ int main() {
   borrowed_copy_happens_while_pinned();
   owned_parity_mono8_bayer_padded();
   capture_identity_presence_and_zero();
+  capture_metadata_requires_exact_numeric_facts();
   owned_parity_parts_and_chunks();
   borrowed_matches_owned();
   view_not_retained();

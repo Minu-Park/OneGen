@@ -9,6 +9,7 @@
 #include <chrono>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <set>
 #include <tuple>
@@ -22,26 +23,43 @@ constexpr std::array<const char*, 5> scopes{
 std::string parameterScope(int module, const onegen::producer::NodeObservation& observed) {
   return module == 1 ? "DataStream:" + std::to_string(observed.stream_index) + ":" + std::to_string(observed.stream_generation) : scopes.at(module);
 }
+bool parseDataStreamScope(const std::string& scope, std::uint32_t* index,
+                          std::uint64_t* generation) {
+  if (!scope.starts_with("DataStream:")) return false;
+  const auto split = scope.find(':', 11);
+  if (split == std::string::npos) return false;
+  std::uint32_t parsedIndex = 0;
+  std::uint64_t parsedGeneration = 0;
+  const auto first = std::from_chars(scope.data() + 11, scope.data() + split, parsedIndex);
+  const auto second = std::from_chars(scope.data() + split + 1,
+      scope.data() + scope.size(), parsedGeneration);
+  if (first.ec != std::errc{} || first.ptr != scope.data() + split
+      || second.ec != std::errc{} || second.ptr != scope.data() + scope.size()
+      || !parsedGeneration
+      || scope != "DataStream:" + std::to_string(parsedIndex) + ":"
+          + std::to_string(parsedGeneration)) return false;
+  if (index) *index = parsedIndex;
+  if (generation) *generation = parsedGeneration;
+  return true;
+}
 int parameterModule(const std::string& scope) {
   if (scope == "RemoteDevice") return 0;
   if (scope == "Device") return 2;
   if (scope == "Interface") return 3;
   if (scope == "System/TL") return 4;
-  if (scope.starts_with("DataStream:")) {
-    const auto split = scope.find(':', 11);
-    if (split == std::string::npos) return -1;
-    std::uint32_t index; std::uint64_t generation;
-    const auto first = std::from_chars(scope.data()+11, scope.data()+split, index);
-    const auto second = std::from_chars(scope.data()+split+1, scope.data()+scope.size(), generation);
-    if (first.ec == std::errc{} && first.ptr == scope.data()+split && second.ec == std::errc{}
-        && second.ptr == scope.data()+scope.size() && generation
-        && scope == "DataStream:"+std::to_string(index)+":"+std::to_string(generation)) return 1;
-  }
+  if (parseDataStreamScope(scope, nullptr, nullptr)) return 1;
   return -1;
 }
 
 DeviceParameterResult failure(Error error, std::string message) {
   DeviceParameterResult result; result.error = error; result.message = std::move(message); return result;
+}
+DeviceParameterQueryPage failedQueryPage(const DeviceParameterQueryFilter& filter, Error error,
+                                         std::string message) {
+  DeviceParameterQueryPage page;
+  page.connectionId = filter.connectionId;
+  page.result = failure(error, std::move(message));
+  return page;
 }
 std::optional<Kind> kind(NodeKind value) {
   switch (value) {
@@ -74,6 +92,17 @@ bool sameObservation(const DeviceParameterDescriptor& a, const DeviceParameterDe
         d.representation, d.selectorRelations, d.producerShared);
   };
   return fields(a) == fields(b);
+}
+bool sameInventorySnapshot(const std::vector<DeviceParameterDescriptor>& a,
+                           const std::vector<DeviceParameterDescriptor>& b) {
+  if (a.size() != b.size()) return false;
+  for (std::size_t index = 0; index < a.size(); ++index) {
+    if (a[index].target.scope != b[index].target.scope
+        || a[index].target.name != b[index].target.name) return false;
+    if (a[index].revision != b[index].revision) return false;
+    if (!sameObservation(a[index], b[index])) return false;
+  }
+  return true;
 }
 std::pair<std::string, std::string> setter(Kind type, const DeviceParameterValue& value) {
   switch (type) {
@@ -467,12 +496,19 @@ DeviceParameterResult OneGenSourceController::parameterAdmission() {
     if (!connections.count(it->second.target.connectionId)) it = parameter_observations_.erase(it);
     else ++it;
   }
+  std::erase_if(query_inventories_, [&](const auto& item) {
+    return !connections.count(item.first);
+  });
   return {};
 }
 DeviceParameterDescriptor OneGenSourceController::recordParameterObservation(
     DeviceParameterDescriptor descriptor) {
-  const auto key = descriptor.target.connectionId + "/" + descriptor.target.scope + "/" + descriptor.target.name;
   std::lock_guard lock(parameter_mutex_);
+  return recordParameterObservationLocked(std::move(descriptor));
+}
+DeviceParameterDescriptor OneGenSourceController::recordParameterObservationLocked(
+    DeviceParameterDescriptor descriptor) {
+  const auto key = descriptor.target.connectionId + "/" + descriptor.target.scope + "/" + descriptor.target.name;
   const auto previous = parameter_observations_.find(key);
   descriptor.revision = previous != parameter_observations_.end() && sameObservation(previous->second, descriptor)
       ? previous->second.revision : ++parameter_revision_;
@@ -531,6 +567,10 @@ DeviceParameterDescriptor OneGenSourceController::observeParameter(
 void OneGenSourceController::eraseOtherDataStreamObservations(
     const std::string& connection, const std::string& keepScope) {
   std::lock_guard lock(parameter_mutex_);
+  eraseOtherDataStreamObservationsLocked(connection, keepScope);
+}
+void OneGenSourceController::eraseOtherDataStreamObservationsLocked(
+    const std::string& connection, const std::string& keepScope) {
   std::erase_if(parameter_observations_, [&](const auto& item) {
     return item.second.target.connectionId == connection
         && item.second.target.scope.starts_with("DataStream:")
@@ -592,6 +632,35 @@ OneGenSourceController::resolveParameterEndpoint(const std::string& connectionId
   }
   return std::nullopt;
 }
+bool OneGenSourceController::appendParameterScopeDescriptors(
+    const ParameterEndpoint& endpoint, const std::string& connectionId, int module,
+    const onegen::FeatureNode& root, const onegen::FeatureNode* moduleRoot,
+    const std::map<std::string, onegen::FeatureNode>* cachedNodes,
+    const std::string& streamScope, const std::function<bool()>& cancelled,
+    std::vector<DeviceParameterDescriptor>& out) {
+  if (cancelled && cancelled()) return false;
+  if (kind(root.kind)) {
+    DeviceParameterDescriptor descriptor;
+    if (endpoint.isInterface) {
+      descriptor = observeCoordinatorParameter(endpoint, module, root, moduleRoot, {}, false);
+    } else if (module == 1) {
+      const auto observed = cachedNodes
+          ? parameterObservation(*cachedNodes, root) : root;
+      descriptor = observeParameter(endpoint.lease, connectionId, module, observed,
+          moduleRoot, true, streamScope, nullptr, false);
+    } else {
+      descriptor = observeParameter(endpoint.lease, connectionId, module, root, moduleRoot,
+          false, {}, cachedNodes, false);
+    }
+    out.push_back(std::move(descriptor));
+  }
+  for (const auto& child : root.children) {
+    if (!appendParameterScopeDescriptors(endpoint, connectionId, module, child, moduleRoot,
+            cachedNodes, streamScope, cancelled, out)) return false;
+  }
+  return !(cancelled && cancelled());
+}
+
 OneGenSourceController::ConnectionInventoryResult OneGenSourceController::connectionInventory(
     const std::string& connectionId, std::string* error,
     const std::function<bool()>& cancelled) {
@@ -608,27 +677,13 @@ OneGenSourceController::ConnectionInventoryResult OneGenSourceController::connec
     const auto flatten = [&](int module, const onegen::FeatureNode& root,
                              const onegen::FeatureNode* moduleRoot,
                              const std::map<std::string, onegen::FeatureNode>* cachedNodes,
-                             const std::string& streamScope, auto& self) -> void {
-      if (cancelledNow()) { out.cancelled = true; return; }
-      if (kind(root.kind)) {
-        DeviceParameterDescriptor descriptor;
-        if (endpoint->isInterface) {
-          descriptor = observeCoordinatorParameter(*endpoint, module, root, moduleRoot, {}, false);
-        } else if (module == 1) {
-          const auto observed = cachedNodes
-              ? parameterObservation(*cachedNodes, root) : root;
-          descriptor = observeParameter(endpoint->lease, connectionId, module, observed,
-              moduleRoot, true, streamScope, nullptr, false);
-        } else {
-          descriptor = observeParameter(endpoint->lease, connectionId, module, root, moduleRoot,
-              false, {}, cachedNodes, false);
-        }
-        built.push_back(std::move(descriptor));
+                             const std::string& streamScope) -> bool {
+      if (!appendParameterScopeDescriptors(*endpoint, connectionId, module, root, moduleRoot,
+              cachedNodes, streamScope, cancelledNow, built)) {
+        out.cancelled = true;
+        return false;
       }
-      for (const auto& child : root.children) {
-        if (out.cancelled || cancelledNow()) { out.cancelled = true; return; }
-        self(module, child, moduleRoot, cachedNodes, streamScope, self);
-      }
+      return true;
     };
     if (endpoint->isInterface) {
       if (!coordinator_) throw std::runtime_error("Device control has no coordinator.");
@@ -639,8 +694,7 @@ OneGenSourceController::ConnectionInventoryResult OneGenSourceController::connec
           out.cancelled = true;
           return out;
         }
-        flatten(3, interfaceRoot, &interfaceRoot, nullptr, {}, flatten);
-        if (out.cancelled) return out;
+        if (!flatten(3, interfaceRoot, &interfaceRoot, nullptr, {})) return out;
       } catch (const std::exception& exception) {
         if (cancelledNow()) { out.cancelled = true; return out; }
         partialError = exception.what();
@@ -651,8 +705,7 @@ OneGenSourceController::ConnectionInventoryResult OneGenSourceController::connec
           out.cancelled = true;
           return out;
         }
-        flatten(4, systemRoot, &systemRoot, nullptr, {}, flatten);
-        if (out.cancelled) return out;
+        if (!flatten(4, systemRoot, &systemRoot, nullptr, {})) return out;
       } catch (const std::exception& exception) {
         if (cancelledNow()) { out.cancelled = true; return out; }
         if (!partialError.empty()) partialError += "; ";
@@ -669,8 +722,7 @@ OneGenSourceController::ConnectionInventoryResult OneGenSourceController::connec
           + ":" + std::to_string(snapshot.stream_generation);
       for (int module = 0; module < 3 && module < static_cast<int>(snapshot.modules.size()); ++module) {
         const auto& entry = snapshot.modules[module];
-        flatten(module, entry.root, &entry.root, &entry.nodes, streamScope, flatten);
-        if (out.cancelled) return out;
+        if (!flatten(module, entry.root, &entry.root, &entry.nodes, streamScope)) return out;
       }
     }
   } catch (const std::exception& exception) {
@@ -695,14 +747,51 @@ OneGenSourceController::ConnectionInventoryResult OneGenSourceController::connec
 
 void OneGenSourceController::commitParameterObservations(const std::string& connectionId,
     std::vector<DeviceParameterDescriptor>& descriptors) {
+  std::lock_guard lock(parameter_mutex_);
   bool resetStreamScope = false;
   for (auto& descriptor : descriptors) {
     if (descriptor.target.scope.starts_with("DataStream:") && !resetStreamScope) {
-      eraseOtherDataStreamObservations(connectionId, descriptor.target.scope);
+      eraseOtherDataStreamObservationsLocked(connectionId, descriptor.target.scope);
       resetStreamScope = true;
     }
-    descriptor = recordParameterObservation(std::move(descriptor));
+    descriptor = recordParameterObservationLocked(std::move(descriptor));
   }
+}
+
+std::uint64_t OneGenSourceController::nextQueryRevisionLocked() {
+  if (query_revision_ == (std::numeric_limits<std::uint64_t>::max)())
+    query_revision_ = 1;
+  else
+    ++query_revision_;
+  return query_revision_;
+}
+
+std::uint64_t OneGenSourceController::commitQueryInventory(const std::string& connectionId,
+    const std::string& scope, std::vector<DeviceParameterDescriptor>& descriptors) {
+  std::lock_guard lock(parameter_mutex_);
+  bool resetStreamScope = false;
+  for (auto& descriptor : descriptors) {
+    if (descriptor.target.scope.starts_with("DataStream:") && !resetStreamScope) {
+      eraseOtherDataStreamObservationsLocked(connectionId, descriptor.target.scope);
+      resetStreamScope = true;
+    }
+    descriptor = recordParameterObservationLocked(std::move(descriptor));
+  }
+  auto& scopes = query_inventories_[connectionId];
+  const auto found = scopes.find(scope);
+  if (found == scopes.end()) {
+    QueryInventoryState state;
+    state.revision = nextQueryRevisionLocked();
+    state.descriptors = descriptors;
+    const auto revision = state.revision;
+    scopes.emplace(scope, std::move(state));
+    return revision;
+  }
+  if (!sameInventorySnapshot(found->second.descriptors, descriptors)) {
+    found->second.revision = nextQueryRevisionLocked();
+    found->second.descriptors = descriptors;
+  }
+  return found->second.revision;
 }
 
 DeviceParameterResult OneGenSourceController::requestParameters(InventoryCompletion completion) {
@@ -754,6 +843,152 @@ DeviceParameterResult OneGenSourceController::requestParameters(InventoryComplet
   trackParameterWork(work);
   return {};
 }
+DeviceParameterResult OneGenSourceController::requestParameterPage(
+    DeviceParameterQueryFilter filter,
+    std::optional<DeviceParameterQueryContinuation> continuation,
+    IDeviceParameterQuery::PageCompletion completion) {
+  Q_ASSERT(QThread::currentThread() == thread());
+  if (!completion) return failure(Error::InvalidArgument, "A completion is required.");
+  std::string validationReason;
+  if (!deviceParameterQueryRequestValid(filter, continuation, &validationReason))
+    return failure(Error::InvalidArgument,
+        validationReason.empty() ? "The parameter query is invalid." : validationReason);
+  const auto admission = parameterAdmission();
+  if (admission.error != Error::None) return admission;
+  const auto endpoint = resolveParameterEndpoint(filter.connectionId);
+  if (!endpoint) {
+    bool connected = false;
+    {
+      std::lock_guard lock(mutex_);
+      connected = interface_ || owned_lease_ || !children_.empty();
+    }
+    return failure(connected ? Error::Conflict : Error::Disconnected,
+        "Connection generation is not active.");
+  }
+  auto* selected = endpoint->owner ? endpoint->owner : this;
+  admitParameterWork(selected);
+  auto work = QtConcurrent::run([this, selected, endpoint, filter = std::move(filter),
+                                  continuation = std::move(continuation),
+                                  completion = std::move(completion)] {
+    DeviceParameterQueryPage page;
+    try {
+      const ParameterEndpoint& target = *endpoint;
+      const auto cancelled = [] { return false; };
+      std::vector<DeviceParameterDescriptor> observed;
+      if (target.isInterface) {
+        if (!coordinator_) throw std::runtime_error("Device control has no coordinator.");
+        std::vector<int> modules;
+        if (filter.scope.empty()) modules = {3, 4};
+        else if (filter.scope == "Interface") modules = {3};
+        else if (filter.scope == "System/TL") modules = {4};
+        std::string partialError;
+        for (const int module : modules) try {
+          onegen::FeatureNode root;
+          const auto captured = module == 3
+              ? coordinator_->snapshot_interface_features(target.info, cancelled, root)
+              : coordinator_->snapshot_system_features(target.info, cancelled, root);
+          if (!captured) throw std::runtime_error("The Interface feature snapshot was cancelled.");
+          if (!appendParameterScopeDescriptors(target, filter.connectionId, module, root, &root,
+                  nullptr, {}, cancelled, observed)) {
+            throw std::runtime_error("The Interface feature snapshot was cancelled.");
+          }
+        } catch (const std::exception& exception) {
+          if (!partialError.empty()) partialError += "; ";
+          partialError += exception.what();
+        }
+        if (observed.empty() && !partialError.empty())
+          throw std::runtime_error(partialError);
+      } else {
+        if (!target.lease || !target.lease->alive())
+          throw std::logic_error("The device lease is closed.");
+        std::vector<int> modules;
+        std::optional<onegen::producer::StreamSelection> expectedStream;
+        if (filter.scope.empty()) modules = {0, 1, 2};
+        else if (filter.scope == "RemoteDevice") modules = {0};
+        else if (filter.scope == "Device") modules = {2};
+        else {
+          std::uint32_t streamIndex = 0;
+          std::uint64_t streamGeneration = 0;
+          if (parseDataStreamScope(filter.scope, &streamIndex, &streamGeneration)) {
+            modules = {1};
+            expectedStream = onegen::producer::StreamSelection{streamIndex, streamGeneration};
+          }
+        }
+        if (!modules.empty()) {
+          auto snapshot = target.lease->parameter_scopes(modules, cancelled, expectedStream);
+          if (snapshot.cancelled)
+            throw std::logic_error("The device feature observation was cancelled.");
+          if (snapshot.streamMatched) {
+            const std::string streamScope = "DataStream:"
+                + std::to_string(snapshot.stream.index) + ":"
+                + std::to_string(snapshot.stream.generation);
+            for (std::size_t index = 0; index < modules.size()
+                    && index < snapshot.modules.size(); ++index) {
+              const auto& entry = snapshot.modules[index];
+              if (!appendParameterScopeDescriptors(target, filter.connectionId, modules[index],
+                      entry.root, &entry.root, &entry.nodes, streamScope, cancelled, observed)) {
+                throw std::logic_error("The device feature observation was cancelled.");
+              }
+            }
+          }
+        }
+      }
+
+      const auto revision = commitQueryInventory(filter.connectionId, filter.scope, observed);
+      if (continuation && continuation->revision != revision) {
+        page = failedQueryPage(filter, Error::Conflict,
+            "The query continuation revision is stale.");
+      } else {
+        std::vector<DeviceParameterDescriptor> matches;
+        matches.reserve(observed.size());
+        for (auto& descriptor : observed) {
+          if (!filter.scope.empty() && descriptor.target.scope != filter.scope) continue;
+          if (!filter.name.empty() && descriptor.target.name != filter.name) continue;
+          matches.push_back(std::move(descriptor));
+        }
+        const auto offset = continuation ? continuation->nextOffset : std::uint64_t{0};
+        if (continuation && offset >= static_cast<std::uint64_t>(matches.size())) {
+          page = failedQueryPage(filter, Error::Conflict,
+              "The query continuation offset is outside the inventory.");
+        } else {
+          page.result = {};
+          page.connectionId = filter.connectionId;
+          page.revision = revision;
+          page.offset = offset;
+          const auto start = static_cast<std::size_t>(offset);
+          const auto count = std::min(deviceParameterQueryPageLimit, matches.size() - start);
+          page.parameters.reserve(count);
+          for (std::size_t index = 0; index < count; ++index)
+            page.parameters.push_back(std::move(matches[start + index]));
+          const auto nextOffset = offset + static_cast<std::uint64_t>(page.parameters.size());
+          if (nextOffset < static_cast<std::uint64_t>(matches.size())) {
+            DeviceParameterQueryContinuation next;
+            next.filter = filter;
+            next.revision = revision;
+            next.nextOffset = nextOffset;
+            page.continuation = std::move(next);
+          }
+          std::string pageReason;
+          if (!deviceParameterQueryPageValid(filter, continuation, page, &pageReason)) {
+            page = failedQueryPage(filter, Error::BackendFailure,
+                "The OneGen produced an invalid parameter query page: " + pageReason);
+          }
+        }
+      }
+    } catch (const std::logic_error& error) {
+      page = failedQueryPage(filter, Error::Disconnected, error.what());
+    } catch (const std::exception& error) {
+      page = failedQueryPage(filter, Error::BackendFailure, error.what());
+    } catch (...) {
+      page = failedQueryPage(filter, Error::BackendFailure, "Unexpected parameter query failure.");
+    }
+    finishParameterWork(selected);
+    complete(completion, std::move(page));
+  });
+  trackParameterWork(work);
+  return {};
+}
+
 DeviceParameterResult OneGenSourceController::requestReadParameter(DeviceParameterTarget target, IDeviceParameterControl::Completion completion) {
   return requestParameter(std::move(target), {}, {}, false, std::move(completion));
 }

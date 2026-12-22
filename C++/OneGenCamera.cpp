@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstddef>
 #include <cstdlib>
 #include <chrono>
 #include <iostream>
@@ -61,9 +62,9 @@ private:
   GenTL::BUFFER_HANDLE buffer_ = nullptr;
 };
 
-std::optional<std::uint64_t> optional_buffer_info(Gentl* g, GenTL::DS_HANDLE hds,
-                                                 GenTL::BUFFER_HANDLE b,
-                                                 GenTL::BUFFER_INFO_CMD cmd) {
+std::optional<std::uint64_t> generic_optional_buffer_info(Gentl* g, GenTL::DS_HANDLE hds,
+                                                         GenTL::BUFFER_HANDLE b,
+                                                         GenTL::BUFFER_INFO_CMD cmd) {
   unsigned char raw[16] = {};
   size_t n = sizeof(raw);
   GenTL::INFO_DATATYPE t = GenTL::INFO_DATATYPE_UNKNOWN;
@@ -97,9 +98,45 @@ std::optional<std::uint64_t> optional_buffer_info(Gentl* g, GenTL::DS_HANDLE hds
   }
 }
 
+/** @brief Reads one exact GenTL integer metadata fact; pointers, booleans and short/padded results are invalid. */
+std::optional<std::uint64_t> optional_numeric_buffer_info(Gentl* g, GenTL::DS_HANDLE hds,
+                                                          GenTL::BUFFER_HANDLE b,
+                                                          GenTL::BUFFER_INFO_CMD cmd) {
+  unsigned char raw[16] = {};
+  size_t n = sizeof(raw);
+  GenTL::INFO_DATATYPE t = GenTL::INFO_DATATYPE_UNKNOWN;
+  if (!g || g->DSGetBufferInfo(hds, b, cmd, &t, raw, &n) != GenTL::GC_ERR_SUCCESS)
+    return std::nullopt;
+  if (n == 0 || n > sizeof(raw)) return std::nullopt;
+  const auto copyUnsigned = [&](const std::size_t expected) -> std::optional<std::uint64_t> {
+    if (n != expected) return std::nullopt;
+    std::uint64_t value = 0;
+    std::memcpy(&value, raw, n);
+    return value;
+  };
+  const auto copySigned = [&](const std::size_t expected) -> std::optional<std::uint64_t> {
+    if (n != expected) return std::nullopt;
+    std::int64_t value = 0;
+    std::memcpy(&value, raw, n);
+    if (value < 0) return std::nullopt;
+    return static_cast<std::uint64_t>(value);
+  };
+  switch (t) {
+    case GenTL::INFO_DATATYPE_INT16: return copySigned(sizeof(std::int16_t));
+    case GenTL::INFO_DATATYPE_UINT16: return copyUnsigned(sizeof(std::uint16_t));
+    case GenTL::INFO_DATATYPE_INT32: return copySigned(sizeof(std::int32_t));
+    case GenTL::INFO_DATATYPE_UINT32: return copyUnsigned(sizeof(std::uint32_t));
+    case GenTL::INFO_DATATYPE_INT64: return copySigned(sizeof(std::int64_t));
+    case GenTL::INFO_DATATYPE_UINT64: return copyUnsigned(sizeof(std::uint64_t));
+    case GenTL::INFO_DATATYPE_SIZET: return copyUnsigned(sizeof(std::size_t));
+    case GenTL::INFO_DATATYPE_PTRDIFF: return copySigned(sizeof(std::ptrdiff_t));
+    default: return std::nullopt;
+  }
+}
+
 std::uint64_t buffer_info(Gentl* g, GenTL::DS_HANDLE hds, GenTL::BUFFER_HANDLE b,
                           GenTL::BUFFER_INFO_CMD cmd) {
-  return optional_buffer_info(g, hds, b, cmd).value_or(0);
+  return generic_optional_buffer_info(g, hds, b, cmd).value_or(0);
 }
 
 void try_execute(NodeMap& map, const char* name) {
@@ -1088,19 +1125,19 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
                                                 f.height, f.pixel_format,
                                                 u64(GenTL::BUFFER_INFO_FRAMEID));
   }
-  if (const auto frameId = optional_buffer_info(context.gentl, context.stream,
-                                                data.BufferHandle, GenTL::BUFFER_INFO_FRAMEID)) {
+  if (const auto frameId = optional_numeric_buffer_info(context.gentl, context.stream,
+                                                       data.BufferHandle, GenTL::BUFFER_INFO_FRAMEID)) {
     f.frame_id = *frameId;
     f.frame_id_present = true;
   }
-  if (const auto timestamp = optional_buffer_info(context.gentl, context.stream,
-                                                 data.BufferHandle, GenTL::BUFFER_INFO_TIMESTAMP)) {
+  if (const auto timestamp = optional_numeric_buffer_info(context.gentl, context.stream,
+                                                         data.BufferHandle, GenTL::BUFFER_INFO_TIMESTAMP)) {
     f.timestamp = *timestamp;
     f.timestamp_present = true;
   }
-  if (const auto timestampNs = optional_buffer_info(context.gentl, context.stream,
-                                                   data.BufferHandle,
-                                                   GenTL::BUFFER_INFO_TIMESTAMP_NS)) {
+  if (const auto timestampNs = optional_numeric_buffer_info(context.gentl, context.stream,
+                                                           data.BufferHandle,
+                                                           GenTL::BUFFER_INFO_TIMESTAMP_NS)) {
     f.timestamp_ns = *timestampNs;
     f.timestamp_ns_present = true;
   }

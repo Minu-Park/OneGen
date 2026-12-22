@@ -7,6 +7,7 @@
 #include "engine/GraphicsFrameAdapter.h"
 #include "DeviceRuntime/Contract/DeviceConnectionControl.h"
 #include "DeviceRuntime/Contract/DeviceParameterControl.h"
+#include "DeviceRuntime/Contract/DeviceParameterQuery.h"
 #include "Tools/ToolProvider.h"
 #include "OneGenTypes.h"
 #include "OneGenNode.h"
@@ -49,9 +50,9 @@ public:
 
 /** Owns OneGen live acquisition and delivers DeviceFrame values synchronously. */
 class OneGenSourceController final : public AbstractSourceController, public IDeviceConnectionControl, public IDeviceParameterControl,
-                                     public IFrameContextClient, public IToolProvider {
+                                     public IDeviceParameterQuery, public IFrameContextClient, public IToolProvider {
   Q_OBJECT
-  Q_INTERFACES(IDeviceConnectionControl IDeviceParameterControl IFrameContextClient IToolProvider)
+  Q_INTERFACES(IDeviceConnectionControl IDeviceParameterControl IDeviceParameterQuery IFrameContextClient IToolProvider)
 public:
   struct DirectDestinationPool;
   struct DirectDestinationState;
@@ -162,6 +163,10 @@ public:
   /** @brief Stops delivery for one subscription and completes after it drained. */
   DeviceParameterResult releaseParameterChanges(std::string connectionId, std::string subscriptionId,
       IDeviceParameterControl::Completion completion) override;
+  /** @brief Copies one bounded exact connection/scope/name page without inventory or device effects. */
+  DeviceParameterResult requestParameterPage(DeviceParameterQueryFilter filter,
+      std::optional<DeviceParameterQueryContinuation> continuation,
+      IDeviceParameterQuery::PageCompletion completion) override;
   /** @brief Declares the OneGen module actions with semantic presentation metadata. */
   QList<ToolDescriptor> toolDescriptors() const override;
   /** @brief Admits one declared OneGen module action. */
@@ -358,7 +363,25 @@ private:
       const onegen::FeatureNode& node, const onegen::FeatureNode* moduleRoot,
       const std::string& scopeOverride = {}, bool record = true);
   DeviceParameterDescriptor recordParameterObservation(DeviceParameterDescriptor descriptor);
+  DeviceParameterDescriptor recordParameterObservationLocked(DeviceParameterDescriptor descriptor);
   void eraseOtherDataStreamObservations(const std::string& connection, const std::string& keepScope);
+  void eraseOtherDataStreamObservationsLocked(const std::string& connection,
+      const std::string& keepScope);
+  /** @brief Appends scalar descriptors one module tree in owner order using native selector context. */
+  bool appendParameterScopeDescriptors(const ParameterEndpoint& endpoint,
+      const std::string& connectionId, int module, const onegen::FeatureNode& root,
+      const onegen::FeatureNode* moduleRoot,
+      const std::map<std::string, onegen::FeatureNode>* cachedNodes,
+      const std::string& streamScope, const std::function<bool()>& cancelled,
+      std::vector<DeviceParameterDescriptor>& out);
+  /** @brief Tracks a query scope's observed descriptors and returns its nonzero coherent revision. */
+  std::uint64_t commitQueryInventory(const std::string& connectionId, const std::string& scope,
+      std::vector<DeviceParameterDescriptor>& descriptors);
+  std::uint64_t nextQueryRevisionLocked();
+  struct QueryInventoryState {
+    std::uint64_t revision = 0;
+    std::vector<DeviceParameterDescriptor> descriptors;
+  };
   struct ConnectionInventoryResult {
     DeviceParameterInventory inventory;
     std::vector<DeviceParameterDescriptor> observations;
@@ -393,8 +416,10 @@ private:
   std::mutex parameter_watch_mutex_;
   std::condition_variable parameter_watch_condition_;
   std::map<std::string, DeviceParameterDescriptor> parameter_observations_;
+  std::map<std::string, std::map<std::string, QueryInventoryState>> query_inventories_;
   std::map<std::string, std::shared_ptr<ParameterWatch>> parameter_watches_;
   std::uint64_t parameter_revision_ = 0;
+  std::uint64_t query_revision_ = 0;
   /** @brief Admitted parameter/tool work on this controller; zero before the completion callback. */
   std::atomic<int> parameter_work_{0};
 };

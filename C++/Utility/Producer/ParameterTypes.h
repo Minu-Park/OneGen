@@ -33,6 +33,23 @@ struct ParameterFeatureSnapshot {
   bool cancelled = false;
 };
 
+/** @brief Selected GenTL data stream index and per-lease selection generation. */
+struct StreamSelection {
+  std::uint32_t index = 0;
+  std::uint64_t generation = 0;
+  bool operator==(const StreamSelection& other) const
+  { return index == other.index && generation == other.generation; }
+};
+
+/** @brief Copied scoped module snapshots bound to one selected data stream observation. */
+struct ParameterScopeSnapshot {
+  /** In requested module order. */
+  std::vector<ParameterModuleSnapshot> modules;
+  StreamSelection stream;
+  bool streamMatched = true;
+  bool cancelled = false;
+};
+
 /** @brief Distinguishes pre-effect refusal from failed observation or uncertain mutation. */
 enum class NodeWriteStatus : std::uint8_t { Success, Conflict, Unavailable, BackendFailure };
 

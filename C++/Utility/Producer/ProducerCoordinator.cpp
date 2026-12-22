@@ -234,14 +234,19 @@ std::vector<std::pair<std::string, FeatureNode>> Lease::describe_features() cons
   return modules;
 }
 
-ParameterFeatureSnapshot Lease::parameter_features(const std::function<bool()>& cancelled) const {
-  ParameterFeatureSnapshot result;
+ParameterScopeSnapshot Lease::parameter_scopes(std::vector<int> modules,
+    const std::function<bool()>& cancelled,
+    const std::optional<StreamSelection>& expectedStream) const {
+  ParameterScopeSnapshot result;
   std::lock_guard lock(producer_->mutex);
   auto& opened = camera();
-  result.stream_index = opened.selected_data_stream();
-  result.stream_generation = stream_generation_;
-  result.modules.reserve(3);
-  for (int module = 0; module < 3; ++module) {
+  result.stream = {opened.selected_data_stream(), stream_generation_};
+  if (expectedStream && !(*expectedStream == result.stream)) {
+    result.streamMatched = false;
+    return result;
+  }
+  result.modules.reserve(modules.size());
+  for (const int module : modules) {
     if (cancelled && cancelled()) {
       result.cancelled = true;
       result.modules.clear();
@@ -262,6 +267,16 @@ ParameterFeatureSnapshot Lease::parameter_features(const std::function<bool()>& 
     result.cancelled = true;
     result.modules.clear();
   }
+  return result;
+}
+
+ParameterFeatureSnapshot Lease::parameter_features(const std::function<bool()>& cancelled) const {
+  auto scoped = parameter_scopes({0, 1, 2}, cancelled);
+  ParameterFeatureSnapshot result;
+  result.modules = std::move(scoped.modules);
+  result.stream_index = scoped.stream.index;
+  result.stream_generation = scoped.stream.generation;
+  result.cancelled = scoped.cancelled;
   return result;
 }
 

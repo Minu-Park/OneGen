@@ -69,7 +69,7 @@ outcome and original failure reason at INFO. Records emitted while a producer is
 being probed are reported at Debug; device/interface operations retain their
 normal warning/error levels.
 
-Each `DeviceFrame` carries checked capture metadata built with the standard revision-1 field dictionary. `capture.frameId` and `capture.timestampTicks` are taken from the same GenTL buffer's `BUFFER_INFO_FRAMEID` and raw `BUFFER_INFO_TIMESTAMP` commands. A reported zero is preserved as a present field; an unavailable command omits that field instead of substituting normalized nanoseconds, the worker sequence or another counter. Both fields are kept independently and travel unchanged on owned and direct delivery paths, including child-camera frames forwarded with their composite source index.
+Each `DeviceFrame` carries checked capture metadata built with the standard revision-1 field dictionary. `capture.frameId` and `capture.timestampTicks` are taken from the same GenTL buffer's `BUFFER_INFO_FRAMEID` and raw `BUFFER_INFO_TIMESTAMP` commands. A reported zero is preserved as a present field only when the producer returns a valid GenTL integer type with its exact size; pointer, boolean, non-integer, zero-length, mismatched-size or unavailable results omit that field instead of substituting normalized nanoseconds, the worker sequence or another counter. Both fields are kept independently and travel unchanged on owned and direct delivery paths, including child-camera frames forwarded with their composite source index.
 
 Pass a vendor CTI file to `OneGen::loadCti()`, then enumerate devices or open a camera by ID, user-defined name, IP address, serial number, display name, or model. Loading a CTI executes vendor code, so only use trusted producers. Standalone discovery resolves `.cti` entries from `GENICAM_GENTL64_PATH` or `GENICAM_GENTL32_PATH`, without vendor-specific paths or filenames. The consumer adapter uses the exact injected producer inventory; an empty list never falls back to ambient paths. The package manifest declares `genTLConsumer`, `genTLExternalProducers` and per-CTI instancing, and the adapter exposes the transport-neutral `IDeviceRuntimeDiscovery/1.0` capability for source handoff, change preflight, idle reset, background scan start, retry, rescan and copied status. The Host resolves the external-producer owner from installed manifests alone; two declarers are refused explicitly and neither receives external CTIs. Producers load in the consumer process, one OneGen system per canonical CTI, and control and feature calls are serialized by the producer lock; blocking Single and Live acquisition run outside it so stop can interrupt them. Each producer loads from its install directory so relative dependencies resolve. A CTI whose shipped libraries collide with different same-named libraries already loaded in the process is refused before load. On Windows, OneGen also follows the CTI's static and delay-load imports, registers the producer's library directories (including vendor runtimes found through `PATH`) for the producer lifetime, and refuses a CTI with an import it cannot find. Retiring a drained producer closes its transport, releases its native mapping and removes its search registrations. A native fault in a producer terminates the process. Do not copy a CTI without its producer tree. The retired [in-process producer note](docs/IN_PROCESS_PRODUCERS.md) is module-owned history; the current worker-only session contract is in this README and the Playground device runtime contract.
 
@@ -155,6 +155,28 @@ autonomously changing physical device transactional. The module also declares
 and `onegen.restore-module-settings` with semantic `ToolPresentation` metadata.
 Raw-register API writes and cancellation of pending Single remain outside this
 contract.
+
+The same controller implements the optional read-only `IDeviceParameterQuery`
+interface (`Playground.IDeviceParameterQuery/1.0`). A query resolves only the
+requested live connection identity and optional exact, case-sensitive scope and
+name (`RemoteDevice`, `DataStream:<index>:<generation>`, `Device`, `Interface`,
+`System/TL`); an unmatched or unknown scope/name or wildcard text returns an
+empty successful page, never a pattern or another connection. Camera queries
+observe only the requested module map and Interface/System queries only the
+requested Interface or System/TL map; a stale DataStream generation observes no
+map and matches nothing. Pages copy at most 128 descriptors in stable owner
+order with preserved access, units, errors, values, revisions, selector context
+and selector relations, plus an optional continuation bound to the exact filter,
+a nonzero coherent inventory revision and the next offset. The inventory revision
+advances when any observed descriptor changes, is added, removed or reordered
+(including a leaf below another leaf's maximum per-feature revision), when the
+observed DataStream scope's selection generation changes, and on reconnect; stale continuations
+and out-of-range offsets complete with a read-only `Conflict` page whose failed
+result carries no descriptors or continuation. Admission and callbacks use the
+existing parameter-control scheduling and drain policy; queries change no
+selector, connection, acquisition or stream selection and never call the public
+full-inventory operation. Optional parameter batch, event and structured-value
+capabilities are not implemented.
 
 GenTL 1.5 multipart buffers are retained without a vendor SDK. The Playground
 adapter assembles standard PFNC `Coord3D_ABC32f` and `Coord3D_C16` range data

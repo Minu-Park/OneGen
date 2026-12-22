@@ -69,6 +69,10 @@ public:
   std::vector<std::pair<std::string, FeatureNode>> describe_features() const;
   /** @brief Snapshots the camera parameter modules with one observation per node and cancellation between reads. */
   ParameterFeatureSnapshot parameter_features(const std::function<bool()>& cancelled = {}) const;
+  /** @brief Snapshots requested camera modules under one producer lock, optionally only for the expected stream selection. */
+  ParameterScopeSnapshot parameter_scopes(std::vector<int> modules,
+      const std::function<bool()>& cancelled = {},
+      const std::optional<StreamSelection>& expectedStream = {}) const;
   /** @brief Snapshots one module's complete feature tree. */
   FeatureNode module_features(int module) const;
   FeatureNode read_node(int module, std::string_view name) const;
