@@ -147,8 +147,11 @@ onegen::Frame partFrame(const onegen::Frame::Part& part, const onegen::Frame& so
   frame.format_namespace = part.format_namespace;
   frame.pixel_endianness = source.pixel_endianness;
   frame.frame_id = source.frame_id;
+  frame.frame_id_present = source.frame_id_present;
   frame.timestamp = source.timestamp;
+  frame.timestamp_present = source.timestamp_present;
   frame.timestamp_ns = source.timestamp_ns;
+  frame.timestamp_ns_present = source.timestamp_ns_present;
   frame.scan3d_geometry = source.scan3d_geometry;
   return frame;
 }

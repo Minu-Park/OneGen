@@ -49,6 +49,28 @@ void logFirstAcquisitionInput(const onegen::Frame& source, std::size_t bytes, bo
   }
 }
 
+void applyCaptureMetadata(const onegen::Frame& source, DeviceFrame& frame)
+{
+  const auto& dictionary = standardDeviceFrameFieldDictionary();
+  DeviceFrameMetadataBuilder builder(dictionary);
+  std::string error;
+  bool built = true;
+  if (source.frame_id_present
+      && !builder.addUInt64(deviceFrameFieldCaptureFrameId, source.frame_id, false, &error))
+    built = false;
+  if (source.timestamp_present
+      && !builder.addUInt64(deviceFrameFieldCaptureTimestampTicks, source.timestamp, false, &error))
+    built = false;
+  DeviceFrameMetadata metadata;
+  if (built && builder.build(&metadata, &error)) {
+    frame.metadata = std::move(metadata);
+  } else {
+    qWarning().noquote() << "[GenICam] frame capture metadata rejected:"
+                         << QString::fromStdString(error);
+  }
+  frame.frameFieldDictionary = dictionary;
+}
+
 // Upper bound on frames in flight per source. The Host pool is the real slot bound; this only
 // sizes the lease bookkeeping and never allocates frame memory.
 constexpr std::uint32_t kMaximumInFlightFrames = 64;
@@ -1268,6 +1290,7 @@ void OneGenSourceController::deliver(const onegen::Frame& source, const std::str
     DeviceFrame frame;
     frame.payload = std::move(*payload);
     frame.frameSeq = sequence;
+    applyCaptureMetadata(source, frame);
     FrameConsumer consumer;
     {
       std::lock_guard lock(mutex_);
@@ -1367,6 +1390,7 @@ void OneGenSourceController::deliverDirect(const onegen::producer::SharedFrame& 
     DeviceFrame frame;
     frame.payload = std::move(*payload);
     frame.frameSeq = sequence;
+    applyCaptureMetadata(source, frame);
     FrameConsumer consumer;
     {
       std::lock_guard lock(mutex_);

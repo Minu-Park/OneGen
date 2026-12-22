@@ -33,6 +33,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -271,7 +272,9 @@ struct SyntheticTestControls {
             && resolve(waitBlockedFn, "onegen_synthetic_test_wait_blocked")
             && resolve(releaseFn, "onegen_synthetic_test_release")
             && resolve(readCountFn, "onegen_synthetic_test_read_count")
-            && resolve(totalReadsFn, "onegen_synthetic_test_total_reads");
+            && resolve(totalReadsFn, "onegen_synthetic_test_total_reads")
+            && resolve(setCaptureFactsFn, "onegen_synthetic_test_set_capture_facts")
+            && resolve(clearCaptureFactsFn, "onegen_synthetic_test_clear_capture_facts");
     }
     template <class Fn>
     bool resolve(Fn& fn, const char* name)
@@ -294,6 +297,15 @@ struct SyntheticTestControls {
         return readCountFn(tag, address);
     }
     std::uint64_t totalReads(const std::uint32_t tag) const { return totalReadsFn(tag); }
+    void setCaptureFacts(const std::uint32_t device, const bool frameIdAvailable,
+        const std::uint64_t frameId, const bool timestampAvailable,
+        const std::uint64_t timestamp, const bool timestampNsAvailable,
+        const std::uint64_t timestampNs) const
+    {
+        setCaptureFactsFn(device, frameIdAvailable ? 1 : 0, frameId,
+            timestampAvailable ? 1 : 0, timestamp, timestampNsAvailable ? 1 : 0, timestampNs);
+    }
+    void clearCaptureFacts() const { clearCaptureFactsFn(); }
 
     QLibrary library;
     void (*resetFn)() = nullptr;
@@ -302,6 +314,8 @@ struct SyntheticTestControls {
     void (*releaseFn)() = nullptr;
     std::uint64_t (*readCountFn)(std::uint32_t, std::uint64_t) = nullptr;
     std::uint64_t (*totalReadsFn)(std::uint32_t) = nullptr;
+    void (*setCaptureFactsFn)(std::uint32_t, int, std::uint64_t, int, std::uint64_t, int, std::uint64_t) = nullptr;
+    void (*clearCaptureFactsFn)() = nullptr;
     bool validValue = false;
 };
 
@@ -444,6 +458,38 @@ const DeviceConnectionTarget* targetOfKind(const DeviceConnectionTargets& target
     return nullptr;
 }
 
+bool readCaptureUInt64(const DeviceFrameMetadata& metadata,
+    const DeviceFrameFieldDictionary& dictionary, const std::string_view name,
+    std::uint64_t* value)
+{
+    std::string error;
+    if (!deviceFrameFieldDictionaryValid(dictionary, &error)) return false;
+    DeviceFrameMetadataReader reader;
+    if (!DeviceFrameMetadataReader::open(metadata, dictionary, &reader, &error)) return false;
+    return reader.readUInt64(name, value);
+}
+
+bool captureFieldsMatch(const DeviceFrameMetadata& metadata,
+    const DeviceFrameFieldDictionary& dictionary, const bool frameIdPresent,
+    const std::uint64_t frameId, const bool timestampPresent,
+    const std::uint64_t timestamp)
+{
+    if (!dictionary.same(standardDeviceFrameFieldDictionary())) return false;
+    std::string error;
+    if (!deviceFrameFieldDictionaryValid(dictionary, &error)) return false;
+    DeviceFrameMetadataReader reader;
+    if (!DeviceFrameMetadataReader::open(metadata, dictionary, &reader, &error)) return false;
+    const auto expectedCount = (frameIdPresent ? std::size_t{1} : std::size_t{0})
+        + (timestampPresent ? std::size_t{1} : std::size_t{0});
+    if (reader.fieldCount() != expectedCount) return false;
+    std::uint64_t value = 0;
+    if (reader.readUInt64(deviceFrameFieldCaptureFrameName, &value) != frameIdPresent) return false;
+    if (frameIdPresent && value != frameId) return false;
+    if (reader.readUInt64(deviceFrameFieldCaptureTimestampTicksName, &value) != timestampPresent)
+        return false;
+    return !timestampPresent || value == timestamp;
+}
+
 } // namespace
 
 class OneGenSourceControllerTests final : public QObject {
@@ -478,6 +524,8 @@ private slots:
     void staleDirectRunBindingIsRefusedAndCounted();
     void stopBeforeDirectCompletionReleasesOnLiveLoopAndRestarts();
     void lateCallbackAfterRearmIsIgnored();
+    void captureMetadataFollowsBufferFacts();
+    void captureMetadataSourceMapping();
     void cleanupTestCase();
 
 private:
@@ -2434,6 +2482,267 @@ void OneGenSourceControllerTests::lateCallbackAfterRearmIsIgnored()
     QCOMPARE(fixture.invoke([&](auto done) {
         return fixture._controller->requestLiveStop(connectionId, done);
     }).error, DeviceConnectionError::None);
+}
+
+void OneGenSourceControllerTests::captureMetadataFollowsBufferFacts()
+{
+    if (qEnvironmentVariableIsSet("ONEGEN_TEST_ACQ_MODE"))
+        QSKIP("The unwritable-mode run covers only its own refusal.");
+    EnvironmentVariable devices("ONEGEN_SYNTHETIC_DEVICES", "1");
+    EnvironmentVariable type("ONEGEN_SYNTHETIC_INTERFACE_TYPE", "CXP");
+
+    struct Captured {
+        unsigned int sourceIndex = 0;
+        std::uint64_t sequence = 0;
+        DeviceFrameMetadata metadata;
+        DeviceFrameFieldDictionary dictionary;
+        std::string graphicsFrameId;
+    };
+    std::mutex captureMutex;
+    std::vector<Captured> captured;
+    const auto capturedCount = [&] {
+        std::lock_guard lock(captureMutex);
+        return captured.size();
+    };
+    const auto captureAt = [&](const std::size_t index) {
+        std::lock_guard lock(captureMutex);
+        return captured.at(index);
+    };
+    {
+        Fixture fixture;
+        const auto controls = syntheticControls();
+        QVERIFY2(controls->validValue, "The synthetic producer test controls are unavailable.");
+        controls->clearCaptureFacts();
+        fixture._controller->setFrameConsumer([&](DeviceFrame&& frame, unsigned int index) {
+            Captured item;
+            item.sourceIndex = index;
+            item.sequence = frame.frameSeq;
+            item.metadata = frame.metadata;
+            item.dictionary = frame.frameFieldDictionary;
+            item.graphicsFrameId = frame.payload.metadata().frameId;
+            std::lock_guard lock(captureMutex);
+            captured.push_back(std::move(item));
+        });
+
+        const auto targets = fixture.discover();
+        QCOMPARE(targets.result.error, DeviceConnectionError::None);
+        const auto* device = targetOfKind(targets, DeviceConnectionTargetKind::Device, 0);
+        QVERIFY(device != nullptr);
+        const auto connected = fixture.connect(device->targetId);
+        QVERIFY2(connected.error == DeviceConnectionError::None, connected.message.c_str());
+        const std::string connectionId = connected.state->connectionId;
+        QVERIFY(connected.state && !connected.state->sources.empty());
+        const unsigned int sourceIndex = connected.state->sources.front().sourceIndex;
+
+        // Owned Single path: native frame ID and raw ticks come from the same buffer, not the
+        // normalized nanoseconds or the worker sequence.
+        QVERIFY2(fixture.invoke([&](auto done) {
+            return fixture._controller->requestSingle(connectionId, done);
+        }).error == DeviceConnectionError::None, "Single did not complete.");
+        QCOMPARE(capturedCount(), std::size_t{1});
+        {
+            const auto item = captureAt(0);
+            QCOMPARE(item.sourceIndex, sourceIndex);
+            QCOMPARE(item.sequence, std::uint64_t{0});
+            QVERIFY2(captureFieldsMatch(item.metadata, item.dictionary, true, 1, true, 1007),
+                "Owned frame metadata did not preserve the raw buffer facts.");
+            QCOMPARE(item.graphicsFrameId, std::string("1"));
+        }
+
+        // Direct Live path carries the same two fields per buffer.
+        const auto liveStart = fixture.invoke([&](auto done) {
+            return fixture._controller->requestLiveStart(connectionId, done);
+        });
+        QVERIFY2(liveStart.error == DeviceConnectionError::None, liveStart.message.c_str());
+        QVERIFY(waitFor([&] { return capturedCount() >= 3; }, 30000));
+        QCOMPARE(fixture.invoke([&](auto done) {
+            return fixture._controller->requestLiveStop(connectionId, done);
+        }).error, DeviceConnectionError::None);
+        const auto liveCount = capturedCount();
+        QVERIFY(liveCount > 1);
+        for (std::size_t index = 1; index < liveCount; ++index) {
+            const auto item = captureAt(index);
+            QCOMPARE(item.sourceIndex, sourceIndex);
+            QVERIFY(item.dictionary.same(standardDeviceFrameFieldDictionary()));
+            std::uint64_t frameId = 0;
+            std::uint64_t ticks = 0;
+            QVERIFY2(readCaptureUInt64(item.metadata, item.dictionary,
+                    deviceFrameFieldCaptureFrameName, &frameId),
+                "Direct frame metadata omitted the native frame ID.");
+            QVERIFY2(readCaptureUInt64(item.metadata, item.dictionary,
+                    deviceFrameFieldCaptureTimestampTicksName, &ticks),
+                "Direct frame metadata omitted the raw timestamp ticks.");
+            QVERIFY(frameId > 0);
+            QCOMPARE(ticks, std::uint64_t{1000} + frameId * 7U);
+            QVERIFY(ticks != std::uint64_t{2000} + frameId * 9U);
+            QCOMPARE(item.graphicsFrameId, std::to_string(frameId));
+        }
+
+        // Valid zero is present on both delivery paths and does not substitute timestamp_ns.
+        controls->setCaptureFacts(0, true, 0, true, 0, true, 777);
+        QVERIFY2(fixture.invoke([&](auto done) {
+            return fixture._controller->requestSingle(connectionId, done);
+        }).error == DeviceConnectionError::None, "Zero-fact Single did not complete.");
+        const auto zeroSingleIndex = capturedCount() - 1;
+        const auto zeroSingle = captureAt(zeroSingleIndex);
+        QVERIFY2(captureFieldsMatch(zeroSingle.metadata, zeroSingle.dictionary, true, 0, true, 0),
+            "Valid zero facts were omitted or replaced by normalized time.");
+        const auto zeroLiveBefore = capturedCount();
+        const auto zeroLiveStart = fixture.invoke([&](auto done) {
+            return fixture._controller->requestLiveStart(connectionId, done);
+        });
+        QVERIFY2(zeroLiveStart.error == DeviceConnectionError::None, zeroLiveStart.message.c_str());
+        QVERIFY(waitFor([&] { return capturedCount() >= zeroLiveBefore + 2; }, 30000));
+        QCOMPARE(fixture.invoke([&](auto done) {
+            return fixture._controller->requestLiveStop(connectionId, done);
+        }).error, DeviceConnectionError::None);
+        const auto zeroLiveEnd = capturedCount();
+        for (std::size_t index = zeroLiveBefore; index < zeroLiveEnd; ++index) {
+            const auto item = captureAt(index);
+            QVERIFY2(captureFieldsMatch(item.metadata, item.dictionary, true, 0, true, 0),
+                "Direct path did not retain valid zero facts.");
+        }
+
+        // Unsupported buffer commands are missing: no field is synthesized from timestamp_ns.
+        controls->setCaptureFacts(0, false, 123, false, 456, true, 789);
+        QVERIFY2(fixture.invoke([&](auto done) {
+            return fixture._controller->requestSingle(connectionId, done);
+        }).error == DeviceConnectionError::None, "Missing-fact Single did not complete.");
+        const auto missingSingle = captureAt(capturedCount() - 1);
+        QVERIFY2(captureFieldsMatch(missingSingle.metadata, missingSingle.dictionary,
+                false, 0, false, 0),
+            "Missing buffer facts were synthesized.");
+        QVERIFY(missingSingle.dictionary.same(standardDeviceFrameFieldDictionary()));
+        const auto missingLiveBefore = capturedCount();
+        const auto missingLiveStart = fixture.invoke([&](auto done) {
+            return fixture._controller->requestLiveStart(connectionId, done);
+        });
+        QVERIFY2(missingLiveStart.error == DeviceConnectionError::None,
+            missingLiveStart.message.c_str());
+        QVERIFY(waitFor([&] { return capturedCount() >= missingLiveBefore + 2; }, 30000));
+        QCOMPARE(fixture.invoke([&](auto done) {
+            return fixture._controller->requestLiveStop(connectionId, done);
+        }).error, DeviceConnectionError::None);
+        const auto missingLiveEnd = capturedCount();
+        for (std::size_t index = missingLiveBefore; index < missingLiveEnd; ++index) {
+            const auto item = captureAt(index);
+            QVERIFY2(captureFieldsMatch(item.metadata, item.dictionary, false, 0, false, 0),
+                "Direct path synthesized missing buffer facts.");
+            QVERIFY(item.dictionary.same(standardDeviceFrameFieldDictionary()));
+        }
+        controls->clearCaptureFacts();
+    }
+
+    // Retained metadata and dictionary handles stay owned and unchanged after the fixture closes.
+    QVERIFY(capturedCount() >= 6);
+    const auto first = captureAt(0);
+    QVERIFY2(captureFieldsMatch(first.metadata, first.dictionary, true, 1, true, 1007),
+        "Retained metadata changed after the session ended.");
+    QVERIFY(first.dictionary.same(standardDeviceFrameFieldDictionary()));
+}
+
+void OneGenSourceControllerTests::captureMetadataSourceMapping()
+{
+    if (qEnvironmentVariableIsSet("ONEGEN_TEST_ACQ_MODE"))
+        QSKIP("The unwritable-mode run covers only its own refusal.");
+    EnvironmentVariable devices("ONEGEN_SYNTHETIC_DEVICES", "2");
+    EnvironmentVariable type("ONEGEN_SYNTHETIC_INTERFACE_TYPE", "CXP");
+
+    struct Captured {
+        unsigned int sourceIndex = 0;
+        DeviceFrameMetadata metadata;
+        DeviceFrameFieldDictionary dictionary;
+        std::string graphicsFrameId;
+    };
+    std::mutex captureMutex;
+    std::vector<Captured> captured;
+    const auto snapshot = [&] {
+        std::lock_guard lock(captureMutex);
+        return captured;
+    };
+
+    Fixture fixture;
+    fixture._controller->setFrameConsumer([&](DeviceFrame&& frame, unsigned int index) {
+        Captured item;
+        item.sourceIndex = index;
+        item.metadata = frame.metadata;
+        item.dictionary = frame.frameFieldDictionary;
+        item.graphicsFrameId = frame.payload.metadata().frameId;
+        std::lock_guard lock(captureMutex);
+        captured.push_back(std::move(item));
+    });
+
+    const auto targets = fixture.discover();
+    QCOMPARE(targets.result.error, DeviceConnectionError::None);
+    const auto* firstDevice = targetOfKind(targets, DeviceConnectionTargetKind::Device, 1);
+    const auto* secondDevice = targetOfKind(targets, DeviceConnectionTargetKind::Device, 0);
+    QVERIFY(firstDevice && secondDevice);
+    const auto first = fixture.connect(firstDevice->targetId);
+    QVERIFY2(first.error == DeviceConnectionError::None, first.message.c_str());
+    const auto second = fixture.connect(secondDevice->targetId);
+    QVERIFY2(second.error == DeviceConnectionError::None, second.message.c_str());
+    const auto controls = syntheticControls();
+    QVERIFY2(controls->validValue, "The synthetic producer test controls are unavailable.");
+    controls->setCaptureFacts(0, true, 100, true, 1100, true, 9000);
+    controls->setCaptureFacts(1, true, 200, true, 2200, true, 9100);
+    const std::string firstConnection = first.state->connectionId;
+    const std::string secondConnection = second.state->connectionId;
+    const auto states = fixture.states();
+    const auto sourceIndexFor = [&](const std::string& connectionId) -> unsigned int {
+        const auto found = std::find_if(states.begin(), states.end(), [&](const auto& state) {
+            return state.connectionId == connectionId;
+        });
+        return found != states.end() && !found->sources.empty()
+            ? found->sources.front().sourceIndex : 9999U;
+    };
+    const unsigned int firstIndex = sourceIndexFor(firstConnection);
+    const unsigned int secondIndex = sourceIndexFor(secondConnection);
+    QVERIFY(firstIndex != secondIndex);
+    QCOMPARE(firstIndex, 0U);
+    QCOMPARE(secondIndex, 1U);
+
+    QVERIFY2(fixture.invoke([&](auto done) {
+        return fixture._controller->requestSingle(firstConnection, done);
+    }).error == DeviceConnectionError::None, "First camera Single did not complete.");
+    QVERIFY2(fixture.invoke([&](auto done) {
+        return fixture._controller->requestSingle(secondConnection, done);
+    }).error == DeviceConnectionError::None, "Second camera Single did not complete.");
+    {
+        const auto frames = snapshot();
+        QCOMPARE(frames.size(), std::size_t{2});
+        QCOMPARE(frames[0].sourceIndex, firstIndex);
+        QVERIFY2(captureFieldsMatch(frames[0].metadata, frames[0].dictionary,
+                true, 200, true, 2200),
+            "First composite source lost its connection's capture facts.");
+        QCOMPARE(frames[0].graphicsFrameId, std::string("200"));
+        QCOMPARE(frames[1].sourceIndex, secondIndex);
+        QVERIFY2(captureFieldsMatch(frames[1].metadata, frames[1].dictionary,
+                true, 100, true, 1100),
+            "Second composite source lost its connection's capture facts.");
+        QCOMPARE(frames[1].graphicsFrameId, std::string("100"));
+    }
+
+    fixture._controller->start();
+    QVERIFY(waitFor([&] { return snapshot().size() >= 6; }, 30000));
+    fixture._controller->stop();
+    const auto frames = snapshot();
+    QVERIFY(frames.size() >= 6);
+    for (const auto& item : frames) {
+        QVERIFY(item.dictionary.same(standardDeviceFrameFieldDictionary()));
+        if (item.sourceIndex == firstIndex) {
+            QVERIFY2(captureFieldsMatch(item.metadata, item.dictionary, true, 200, true, 2200),
+                "First composite source was mismatched during Live.");
+            QCOMPARE(item.graphicsFrameId, std::string("200"));
+        } else {
+            QCOMPARE(item.sourceIndex, secondIndex);
+            QVERIFY2(captureFieldsMatch(item.metadata, item.dictionary, true, 100, true, 1100),
+                "Second composite source was mismatched during Live.");
+            QCOMPARE(item.graphicsFrameId, std::string("100"));
+        }
+    }
+    controls->clearCaptureFacts();
+    (void)fixture.disconnect(firstConnection);
+    (void)fixture.disconnect(secondConnection);
 }
 
 void OneGenSourceControllerTests::cleanupTestCase()

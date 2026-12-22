@@ -44,6 +44,9 @@ int main() {
 
   onegen::Frame metadata;
   metadata.frame_id = 7;
+  metadata.frame_id_present = true;
+  metadata.timestamp = 0;
+  metadata.timestamp_present = true;
   metadata.width = 8;
   metadata.height = 4;
   for (int index = 0; index < 3; ++index) {
@@ -54,6 +57,8 @@ int main() {
   assert(held.size() == 3);
   assert(held[1]->bytes().size() == 32 && held[1]->bytes()[0] == 0x41);
   assert(held[2]->metadata().frame_id == 7);
+  assert(held[2]->metadata().frame_id_present && held[2]->metadata().timestamp_present);
+  assert(held[2]->metadata().timestamp == 0 && !held[2]->metadata().timestamp_ns_present);
   assert(sink->counters().held == 3 && sink->counters().max_held == 3);
 
   // A full lease set refuses instead of waiting; the acquisition loop counts the drop.

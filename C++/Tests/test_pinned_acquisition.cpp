@@ -59,8 +59,11 @@ struct FakeBuffer {
   std::uint64_t format_namespace = 0;
   std::uint32_t pixel_endianness = 0;
   std::uint64_t frame_id = 0;
+  bool frame_id_available = true;
   std::uint64_t timestamp = 0;
+  bool timestamp_available = true;
   std::uint64_t timestamp_ns = 0;
+  bool timestamp_ns_available = true;
   bool incomplete = false;
   bool image_present = false;
   bool contains_chunk_data = false;
@@ -206,9 +209,18 @@ GenTL::GC_ERROR GC_CALLTYPE fake_get_buffer_info(GenTL::DS_HANDLE, GenTL::BUFFER
     case GenTL::BUFFER_INFO_PIXELFORMAT_NAMESPACE: return put_u64(buffer.format_namespace, GenTL::INFO_DATATYPE_UINT64);
     case GenTL::BUFFER_INFO_PIXEL_ENDIANNESS: return put_u32(buffer.pixel_endianness);
     case GenTL::BUFFER_INFO_XPADDING: return put_size(buffer.xpadding);
-    case GenTL::BUFFER_INFO_FRAMEID: return put_u64(buffer.frame_id, GenTL::INFO_DATATYPE_UINT64);
-    case GenTL::BUFFER_INFO_TIMESTAMP: return put_u64(buffer.timestamp, GenTL::INFO_DATATYPE_UINT64);
-    case GenTL::BUFFER_INFO_TIMESTAMP_NS: return put_u64(buffer.timestamp_ns, GenTL::INFO_DATATYPE_UINT64);
+    case GenTL::BUFFER_INFO_FRAMEID:
+      return buffer.frame_id_available
+          ? put_u64(buffer.frame_id, GenTL::INFO_DATATYPE_UINT64)
+          : GenTL::GC_ERR_NOT_IMPLEMENTED;
+    case GenTL::BUFFER_INFO_TIMESTAMP:
+      return buffer.timestamp_available
+          ? put_u64(buffer.timestamp, GenTL::INFO_DATATYPE_UINT64)
+          : GenTL::GC_ERR_NOT_IMPLEMENTED;
+    case GenTL::BUFFER_INFO_TIMESTAMP_NS:
+      return buffer.timestamp_ns_available
+          ? put_u64(buffer.timestamp_ns, GenTL::INFO_DATATYPE_UINT64)
+          : GenTL::GC_ERR_NOT_IMPLEMENTED;
     default: return GenTL::GC_ERR_NOT_IMPLEMENTED;
   }
 }
@@ -369,7 +381,10 @@ bool same_metadata(const onegen::Frame& left, const onegen::Frame& right) {
       || left.payload_type != right.payload_type || left.pixel_format != right.pixel_format
       || left.format_namespace != right.format_namespace
       || left.pixel_endianness != right.pixel_endianness || left.frame_id != right.frame_id
-      || left.timestamp != right.timestamp || left.timestamp_ns != right.timestamp_ns
+      || left.frame_id_present != right.frame_id_present
+      || left.timestamp != right.timestamp || left.timestamp_present != right.timestamp_present
+      || left.timestamp_ns != right.timestamp_ns
+      || left.timestamp_ns_present != right.timestamp_ns_present
       || left.stream_index != right.stream_index || left.stream_id != right.stream_id
       || !same_buffer_info(left.buffer_info, right.buffer_info)
       || !same_geometry(left.scan3d_geometry, right.scan3d_geometry)
@@ -413,7 +428,9 @@ void owned_parity_mono8_bayer_padded() {
     assert(owned.pixel_format == format);
     assert(owned.payload_type == GenTL::PAYLOAD_TYPE_IMAGE);
     assert(owned.format_namespace == 0 && owned.pixel_endianness == 0);
-    assert(owned.frame_id == 1234 && owned.timestamp == 5678 && owned.timestamp_ns == 9012);
+    assert(owned.frame_id == 1234 && owned.frame_id_present);
+    assert(owned.timestamp == 5678 && owned.timestamp_present);
+    assert(owned.timestamp_ns == 9012 && owned.timestamp_ns_present);
     assert(owned.buffer_info.capacity == transport.size());
     assert(owned.buffer_info.size_filled == transport.size());
     assert(owned.buffer_info.data_size == transport.size());
@@ -433,6 +450,65 @@ void owned_parity_mono8_bayer_padded() {
     assert(reference.payload == owned.payload);
     assert(same_metadata(reference, owned));
   }
+}
+
+// T1b
+void capture_identity_presence_and_zero() {
+  Fixture fixture;
+
+  // Zero is a valid producer value when the same buffer reports it.
+  auto zero = make_buffer(4, 3, 0, mono8);
+  zero.frame_id = 0;
+  zero.frame_id_available = true;
+  zero.timestamp = 0;
+  zero.timestamp_available = true;
+  zero.timestamp_ns = 0;
+  zero.timestamp_ns_available = true;
+  reset_fake(fixture, zero);
+  const auto zeroOwned = onegen::detail::grab_owned(fixture.context, 100);
+  assert(zeroOwned.frame_id == 0 && zeroOwned.frame_id_present);
+  assert(zeroOwned.timestamp == 0 && zeroOwned.timestamp_present);
+  assert(zeroOwned.timestamp_ns == 0 && zeroOwned.timestamp_ns_present);
+
+  // Unsupported commands are missing and never inherit another clock's value.
+  auto missing = make_buffer(4, 3, 0, mono8);
+  missing.frame_id = 111;
+  missing.frame_id_available = false;
+  missing.timestamp = 222;
+  missing.timestamp_available = false;
+  missing.timestamp_ns = 333;
+  missing.timestamp_ns_available = true;
+  reset_fake(fixture, missing);
+  const auto missingOwned = onegen::detail::grab_owned(fixture.context, 100);
+  assert(missingOwned.frame_id == 0 && !missingOwned.frame_id_present);
+  assert(missingOwned.timestamp == 0 && !missingOwned.timestamp_present);
+  assert(missingOwned.timestamp_ns == 333 && missingOwned.timestamp_ns_present);
+
+  // Reused frames clear presence before reading the next buffer, and direct copies keep it.
+  onegen::Frame reused;
+  reused.frame_id = 1;
+  reused.frame_id_present = true;
+  reused.timestamp = 2;
+  reused.timestamp_present = true;
+  reused.timestamp_ns = 3;
+  reused.timestamp_ns_present = true;
+  onegen::detail::reset_reusable_frame(reused);
+  assert(reused.frame_id == 0 && !reused.frame_id_present);
+  assert(reused.timestamp == 0 && !reused.timestamp_present);
+  assert(reused.timestamp_ns == 0 && !reused.timestamp_ns_present);
+
+  onegen::Frame directSource;
+  directSource.frame_id = 0;
+  directSource.frame_id_present = true;
+  directSource.timestamp = 555;
+  directSource.timestamp_present = true;
+  directSource.timestamp_ns = 777;
+  directSource.timestamp_ns_present = false;
+  onegen::Frame directCopy;
+  onegen::detail::copy_frame_metadata_reusing_capacity(directCopy, directSource);
+  assert(directCopy.frame_id == 0 && directCopy.frame_id_present);
+  assert(directCopy.timestamp == 555 && directCopy.timestamp_present);
+  assert(directCopy.timestamp_ns == 777 && !directCopy.timestamp_ns_present);
 }
 
 // T2
@@ -1622,6 +1698,9 @@ void direct_steady_state_reuses_metadata_capacity() {
   assert(onegen::detail::run_direct_step(fixture.context, 100, sink, fallback, pinned_scratch)
          == onegen::detail::DirectStep::Published);
   assert(sink.published.stream_id == fixture.stream_id);
+  assert(sink.published.frame_id == 1234 && sink.published.frame_id_present);
+  assert(sink.published.timestamp == 5678 && sink.published.timestamp_present);
+  assert(sink.published.timestamp_ns == 9012 && sink.published.timestamp_ns_present);
   assert(sink.published.components.size() == 2);
 
   // Subsequent frames reuse the same Frame buffers with zero heap allocations.
@@ -1681,6 +1760,7 @@ int main() {
   requeue_exactly_once_on_visitor_exception();
   borrowed_copy_happens_while_pinned();
   owned_parity_mono8_bayer_padded();
+  capture_identity_presence_and_zero();
   owned_parity_parts_and_chunks();
   borrowed_matches_owned();
   view_not_retained();

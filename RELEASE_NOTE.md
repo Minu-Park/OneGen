@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Publish checked standard frame metadata with the standard revision-1 dictionary on device frames. `capture.frameId` and `capture.timestampTicks` come from the same GenTL buffer, preserve valid zero values, and are omitted when the producer does not report them; raw timestamp ticks remain distinct from normalized nanoseconds and the adapter sequence. The fields are attached on owned and direct frame delivery paths and survive child-to-composite source mapping.
+
 - Deliver the frame payload and producer sequence through DeviceFrame in the device adapter.
 
 - Move failed GenTL port-read diagnostics from warning to debug and carry the read code, address, transfer sizes and producer error detail in the thrown exception, so optional feature probes around Live start/stop no longer flood System Logs while real read failures keep the cause.

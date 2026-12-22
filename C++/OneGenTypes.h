@@ -171,8 +171,14 @@ struct Frame {
   std::uint64_t format_namespace = 0;
   std::uint32_t pixel_endianness = 0;
   std::uint64_t frame_id = 0;
+  /** True when the same buffer reported BUFFER_INFO_FRAMEID; zero is a valid frame ID. */
+  bool frame_id_present = false;
   std::uint64_t timestamp = 0;
+  /** True when the same buffer reported raw BUFFER_INFO_TIMESTAMP ticks; zero is valid. */
+  bool timestamp_present = false;
   std::uint64_t timestamp_ns = 0;
+  /** True when the same buffer reported normalized BUFFER_INFO_TIMESTAMP_NS; zero is valid. */
+  bool timestamp_ns_present = false;
   std::uint32_t stream_index = 0;
   std::string stream_id;
 };

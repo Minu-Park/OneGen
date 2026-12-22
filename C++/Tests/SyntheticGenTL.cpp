@@ -177,6 +177,9 @@ struct BufferData {
   std::uint64_t frame_id = 0;
   std::uint64_t timestamp = 0;
   std::uint64_t timestamp_ns = 0;
+  bool frame_id_available = true;
+  bool timestamp_available = true;
+  bool timestamp_ns_available = true;
   std::int32_t pixel_endianness = 0;
   bool incomplete = false;
   bool image_present = true;
@@ -257,6 +260,17 @@ const std::string g_interface_id = "SyntheticBoard";
 std::string g_interface_type;
 int g_device_count = 1;
 std::vector<EventData*> g_events;
+
+struct TestCaptureFacts {
+  bool frame_id_available = true;
+  std::uint64_t frame_id = 0;
+  bool timestamp_available = true;
+  std::uint64_t timestamp = 0;
+  bool timestamp_ns_available = true;
+  std::uint64_t timestamp_ns = 0;
+};
+
+std::map<std::uint32_t, TestCaptureFacts> g_test_capture_facts;
 GC_ERROR g_last_error = GC_ERR_SUCCESS;
 std::string g_last_error_text;
 
@@ -372,6 +386,7 @@ DeviceData& deviceData(const std::string& id) {
 
 void resetDevices() {
   g_devices.clear();
+  g_test_capture_facts.clear();
   for (int index = 0; index < g_device_count; ++index) g_devices[deviceId(index)] = DeviceData{};
 }
 
@@ -732,6 +747,9 @@ void resetFrame(BufferData& buffer) {
   buffer.frame_id = 0;
   buffer.timestamp = 0;
   buffer.timestamp_ns = 0;
+  buffer.frame_id_available = true;
+  buffer.timestamp_available = true;
+  buffer.timestamp_ns_available = true;
 }
 
 void fillPattern(BufferData& buffer, std::uint64_t frame) {
@@ -739,11 +757,21 @@ void fillPattern(BufferData& buffer, std::uint64_t frame) {
     buffer.storage[index] = static_cast<std::uint8_t>((frame * 37 + index * 13) & 0xff);
 }
 
-void fillFrame(BufferData& buffer, std::uint64_t frame) {
+void fillFrame(BufferData& buffer, std::uint64_t frame, std::uint32_t device = 0) {
   resetFrame(buffer);
   buffer.frame_id = frame;
   buffer.timestamp = 1000 + frame * 7;
   buffer.timestamp_ns = 2000 + frame * 9;
+  if (const auto found = g_test_capture_facts.find(device);
+      found != g_test_capture_facts.end()) {
+    const auto& facts = found->second;
+    buffer.frame_id_available = facts.frame_id_available;
+    buffer.frame_id = facts.frame_id_available ? facts.frame_id : 0;
+    buffer.timestamp_available = facts.timestamp_available;
+    buffer.timestamp = facts.timestamp_available ? facts.timestamp : 0;
+    buffer.timestamp_ns_available = facts.timestamp_ns_available;
+    buffer.timestamp_ns = facts.timestamp_ns_available ? facts.timestamp_ns : 0;
+  }
 
   if (g_format_override.enabled) {
     const auto bits = static_cast<std::uint32_t>(
@@ -928,7 +956,7 @@ GC_ERROR takeBuffer(std::unique_lock<std::mutex>& lock, EventData* event,
   BufferData* buffer = stream.input.front();
   stream.input.pop_front();
   ++stream.frame_counter;
-  fillFrame(*buffer, stream.frame_counter);
+  fillFrame(*buffer, stream.frame_counter, deviceIndex(event->device));
   if (stream.finite) --stream.remaining;
   ++stream.delivered;
   ++stream.started;
@@ -1739,7 +1767,10 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE DSGetBufferInfo(DS_HANDLE stream, BUFFER_HANDLE
     case BUFFER_INFO_BASE: return give(type, out, size, INFO_DATATYPE_PTR, static_cast<void*>(value.storage.data()));
     case BUFFER_INFO_SIZE: return give(type, out, size, INFO_DATATYPE_SIZET, value.capacity);
     case BUFFER_INFO_USER_PTR: return give(type, out, size, INFO_DATATYPE_PTR, value.user);
-    case BUFFER_INFO_TIMESTAMP: return give(type, out, size, INFO_DATATYPE_UINT64, value.timestamp);
+    case BUFFER_INFO_TIMESTAMP:
+      return value.timestamp_available
+          ? give(type, out, size, INFO_DATATYPE_UINT64, value.timestamp)
+          : GC_ERR_NOT_IMPLEMENTED;
     case BUFFER_INFO_NEW_DATA: return give(type, out, size, INFO_DATATYPE_BOOL8, b8(value.ready));
     case BUFFER_INFO_IS_QUEUED: return give(type, out, size, INFO_DATATYPE_BOOL8, b8(value.queued));
     case BUFFER_INFO_IS_ACQUIRING: return give(type, out, size, INFO_DATATYPE_BOOL8, b8(value.acquiring));
@@ -1752,7 +1783,10 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE DSGetBufferInfo(DS_HANDLE stream, BUFFER_HANDLE
     case BUFFER_INFO_YOFFSET: return give(type, out, size, INFO_DATATYPE_SIZET, std::size_t{0});
     case BUFFER_INFO_XPADDING: return give(type, out, size, INFO_DATATYPE_SIZET, value.x_padding);
     case BUFFER_INFO_YPADDING: return give(type, out, size, INFO_DATATYPE_SIZET, value.y_padding);
-    case BUFFER_INFO_FRAMEID: return give(type, out, size, INFO_DATATYPE_UINT64, value.frame_id);
+    case BUFFER_INFO_FRAMEID:
+      return value.frame_id_available
+          ? give(type, out, size, INFO_DATATYPE_UINT64, value.frame_id)
+          : GC_ERR_NOT_IMPLEMENTED;
     case BUFFER_INFO_IMAGEPRESENT: return give(type, out, size, INFO_DATATYPE_BOOL8, b8(value.image_present));
     case BUFFER_INFO_IMAGEOFFSET: return give(type, out, size, INFO_DATATYPE_SIZET, value.image_offset);
     case BUFFER_INFO_PAYLOADTYPE: return give(type, out, size, INFO_DATATYPE_SIZET, static_cast<std::size_t>(value.payload_type));
@@ -1761,7 +1795,10 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE DSGetBufferInfo(DS_HANDLE stream, BUFFER_HANDLE
     case BUFFER_INFO_DELIVERED_IMAGEHEIGHT: return give(type, out, size, INFO_DATATYPE_SIZET, value.delivered_height);
     case BUFFER_INFO_PIXEL_ENDIANNESS: return give(type, out, size, INFO_DATATYPE_INT32, value.pixel_endianness);
     case BUFFER_INFO_DATA_SIZE: return give(type, out, size, INFO_DATATYPE_SIZET, value.data_size);
-    case BUFFER_INFO_TIMESTAMP_NS: return give(type, out, size, INFO_DATATYPE_UINT64, value.timestamp_ns);
+    case BUFFER_INFO_TIMESTAMP_NS:
+      return value.timestamp_ns_available
+          ? give(type, out, size, INFO_DATATYPE_UINT64, value.timestamp_ns)
+          : GC_ERR_NOT_IMPLEMENTED;
     case BUFFER_INFO_DATA_LARGER_THAN_BUFFER:
       return give(type, out, size, INFO_DATATYPE_BOOL8, b8(value.data_larger_than_buffer));
     case BUFFER_INFO_CONTAINS_CHUNKDATA:
@@ -1828,6 +1865,24 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE DSGetBufferPartInfo(DS_HANDLE stream, BUFFER_HA
     case BUFFER_PART_INFO_DATA_PURPOSE_ID: return give(type, out, size, INFO_DATATYPE_UINT64, part.purpose_id);
     default: return GC_ERR_INVALID_PARAMETER;
   }
+}
+
+TEST_EXPORT void onegen_synthetic_test_set_capture_facts(std::uint32_t device,
+                                                           int frame_id_available,
+                                                           std::uint64_t frame_id,
+                                                           int timestamp_available,
+                                                           std::uint64_t timestamp,
+                                                           int timestamp_ns_available,
+                                                           std::uint64_t timestamp_ns) {
+  std::lock_guard lock(g_mutex);
+  g_test_capture_facts[device] = TestCaptureFacts{
+      frame_id_available != 0, frame_id, timestamp_available != 0, timestamp,
+      timestamp_ns_available != 0, timestamp_ns};
+}
+
+TEST_EXPORT void onegen_synthetic_test_clear_capture_facts(void) {
+  std::lock_guard lock(g_mutex);
+  g_test_capture_facts.clear();
 }
 
 TEST_EXPORT void onegen_synthetic_test_reset(void) {

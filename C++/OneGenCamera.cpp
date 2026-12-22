@@ -61,15 +61,17 @@ private:
   GenTL::BUFFER_HANDLE buffer_ = nullptr;
 };
 
-std::uint64_t buffer_info(Gentl* g, GenTL::DS_HANDLE hds, GenTL::BUFFER_HANDLE b,
-                          GenTL::BUFFER_INFO_CMD cmd) {
+std::optional<std::uint64_t> optional_buffer_info(Gentl* g, GenTL::DS_HANDLE hds,
+                                                 GenTL::BUFFER_HANDLE b,
+                                                 GenTL::BUFFER_INFO_CMD cmd) {
   unsigned char raw[16] = {};
   size_t n = sizeof(raw);
   GenTL::INFO_DATATYPE t = GenTL::INFO_DATATYPE_UNKNOWN;
-  if (!g || g->DSGetBufferInfo(hds, b, cmd, &t, raw, &n) != GenTL::GC_ERR_SUCCESS) return 0;
+  if (!g || g->DSGetBufferInfo(hds, b, cmd, &t, raw, &n) != GenTL::GC_ERR_SUCCESS)
+    return std::nullopt;
   switch (t) {
     case GenTL::INFO_DATATYPE_BOOL8:
-      return raw[0] != 0;
+      return static_cast<std::uint64_t>(raw[0] != 0);
     case GenTL::INFO_DATATYPE_INT16:
     case GenTL::INFO_DATATYPE_UINT16: {
       std::uint16_t v = 0;
@@ -91,8 +93,13 @@ std::uint64_t buffer_info(Gentl* g, GenTL::DS_HANDLE hds, GenTL::BUFFER_HANDLE b
       return v;
     }
     default:
-      return 0;
+      return std::nullopt;
   }
+}
+
+std::uint64_t buffer_info(Gentl* g, GenTL::DS_HANDLE hds, GenTL::BUFFER_HANDLE b,
+                          GenTL::BUFFER_INFO_CMD cmd) {
+  return optional_buffer_info(g, hds, b, cmd).value_or(0);
 }
 
 void try_execute(NodeMap& map, const char* name) {
@@ -1081,9 +1088,22 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
                                                 f.height, f.pixel_format,
                                                 u64(GenTL::BUFFER_INFO_FRAMEID));
   }
-  f.frame_id = u64(GenTL::BUFFER_INFO_FRAMEID);
-  f.timestamp = u64(GenTL::BUFFER_INFO_TIMESTAMP);
-  f.timestamp_ns = u64(GenTL::BUFFER_INFO_TIMESTAMP_NS);
+  if (const auto frameId = optional_buffer_info(context.gentl, context.stream,
+                                                data.BufferHandle, GenTL::BUFFER_INFO_FRAMEID)) {
+    f.frame_id = *frameId;
+    f.frame_id_present = true;
+  }
+  if (const auto timestamp = optional_buffer_info(context.gentl, context.stream,
+                                                 data.BufferHandle, GenTL::BUFFER_INFO_TIMESTAMP)) {
+    f.timestamp = *timestamp;
+    f.timestamp_present = true;
+  }
+  if (const auto timestampNs = optional_buffer_info(context.gentl, context.stream,
+                                                   data.BufferHandle,
+                                                   GenTL::BUFFER_INFO_TIMESTAMP_NS)) {
+    f.timestamp_ns = *timestampNs;
+    f.timestamp_ns_present = true;
+  }
   f.stream_index = context.stream_index;
   if (!context.stream_id) {
     f.stream_id.clear();
