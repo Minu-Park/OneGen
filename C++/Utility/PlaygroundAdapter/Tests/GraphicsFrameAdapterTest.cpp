@@ -182,6 +182,33 @@ int main()
     assert(std::equal(px.begin(), px.end(), expectedSwap.begin()));
   }
 
+  // Normal little-endian PFNC Mono14p remains a typed image without a copy.
+  {
+    onegen::Frame meta;
+    meta.width = 4;
+    meta.height = 1;
+    meta.stride = 7;
+    meta.pixel_format = 0x010e0104;
+    meta.pixel_endianness = 1;
+    RecordingContextSource directSource;
+    auto ctx = directSource.beginFrame(16U);
+    assert(ctx.hasValue());
+    GraphicsFrameBuilder builder(ctx.value());
+    auto region = builder.reserve<std::uint8_t>(16U, 1U);
+    assert(region.hasValue());
+    auto* const bytes = region.value().data();
+    const std::array<std::uint8_t, 7> values{1, 2, 3, 4, 5, 6, 7};
+    std::copy(values.begin(), values.end(), bytes);
+    std::optional<OneGenImageRejection> rejection;
+    const auto imageFrame = oneGenBuildDirectImageFrame(
+        meta, 10, builder, std::move(region).value(), values.size(), nullptr, &rejection);
+    assert(imageFrame && imageFrame->hasImage() && !rejection);
+    const auto& image = imageFrame->images().front().payload;
+    assert(image.pixelFormat == GraphicsImagePixelFormat::Mono14Packed && image.declaredMonoSourceBits == 14);
+    assert(image.pixels.data() == bytes && image.pixels.size() == values.size());
+    assert(std::equal(image.pixels.begin(), image.pixels.end(), values.begin()));
+  }
+
   // Direct path publishes the bytes as delivered and counts the packed big-endian conversion it cannot perform.
   {
     onegen::Frame packedMeta;
@@ -281,6 +308,23 @@ int main()
   source.payload.resize(5);
   const auto packed = oneGenGraphicsFrame(source, 9, localSource);
   assert(packed && packed->images().front().payload.pixelFormat == GraphicsImagePixelFormat::Mono10Packed);
+
+  source.pixel_format = 0x010e0104; // PFNC Mono14p.
+  const std::array<std::uint8_t, 7> mono14Bytes{1, 2, 3, 4, 5, 6, 7};
+  // Owned publication accepts both a byte-aligned group and a partial final byte.
+  for (const auto width : {4U, 3U}) {
+    source.width = width;
+    source.stride = (width * 14U + 7U) / 8U;
+    source.payload.assign(mono14Bytes.begin(), mono14Bytes.begin() + source.stride);
+    const auto packed14 = oneGenGraphicsFrame(source, 9, localSource);
+    assert(packed14 && packed14->hasImage());
+    const auto& image = packed14->images().front().payload;
+    assert(image.pixelFormat == GraphicsImagePixelFormat::Mono14Packed && image.declaredMonoSourceBits == 14);
+    assert(image.bitAlignment == GraphicsImageBitAlignment::Packed);
+    assert(image.width == static_cast<int>(width) && image.height == 1);
+    assert(image.pixels.size() == source.payload.size());
+    assert(std::equal(image.pixels.begin(), image.pixels.end(), source.payload.begin()));
+  }
 
   source.width = 2;
   source.stride = 12;
