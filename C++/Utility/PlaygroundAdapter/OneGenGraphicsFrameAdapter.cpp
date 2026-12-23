@@ -1749,6 +1749,11 @@ OneGenConversion oneGenFillFrame(
         dropped(item.partIndex, "confidence write failed");
     }
     if (written == 0U) {
+      // Without memory every part is dropped as well; the builder knows the difference.
+      if (auto refused = builder.publish(); !refused && refused.error() != GraphicsFrameError::InvalidInput) {
+        conversion.frame = refused.error();
+        return conversion;
+      }
       if (!droppedParts.empty())
         return reject("multipart payload has no part with data; " + droppedParts);
       return reject("multipart payload has no part with data");

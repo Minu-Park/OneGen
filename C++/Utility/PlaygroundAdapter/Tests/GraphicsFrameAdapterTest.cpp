@@ -447,6 +447,14 @@ int main()
   const auto dropped = oneGenGraphicsFrame(source, 73, refusedClass, nullptr, nullptr, nullptr, {}, &storageErr);
   assert(!dropped && storageErr == GraphicsFrameError::ClassRefused);
 
+  // Images of a multipart payload that got no memory are no payload without data.
+  onegen::Frame imageParts;
+  imageParts.parts = {imagePart};
+  std::string refusedReason;
+  const auto droppedParts = oneGenGraphicsFrame(
+      imageParts, 74, refusedClass, &refusedReason, nullptr, nullptr, {}, &storageErr);
+  assert(!droppedParts && storageErr == GraphicsFrameError::ClassRefused && refusedReason.empty());
+
   onegen::Frame mono16;
   mono16.width = 4;
   mono16.height = 2;
