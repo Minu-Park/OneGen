@@ -193,16 +193,20 @@ int main(int argc, char** argv) {
   }
   assert(sink->counters().held == 0);
 
-  // Holding every slot makes acquisition drop and count frames instead of blocking.
+  // Holding every slot makes acquisition drop and count frames instead of blocking, and
+  // every drop is reported through the slot-exhausted callback.
   std::deque<std::shared_ptr<const onegen::producer::FrameLease>> all;
   lease->set_shared_frame_callback([&](const SharedFrame& frame) {
     std::lock_guard lock(held_mutex);
     all.push_back(frame.lease);
   });
+  std::atomic<std::uint64_t> slot_drops{0};
+  lease->set_slot_exhausted_callback([&] { ++slot_drops; });
   const auto exhausted_before = sink->exhausted();
   lease->live();
   assert(waitFor([&] { return sink->exhausted() > exhausted_before + 20; }));
   lease->stop();
+  assert(slot_drops.load() >= 20);
   {
     std::lock_guard lock(held_mutex);
     assert(all.size() == 6);
@@ -215,6 +219,40 @@ int main(int argc, char** argv) {
   lease->live();
   assert(waitFor([&] { return owned_frames.load() >= 10; }));
   lease->stop();
+
+  // A refused direct destination ends Live by itself, exactly once and with a reason;
+  // a requested stop reports nothing, before or after.
+  {
+    std::atomic<int> live_ended{0};
+    std::string live_ended_reason;
+    std::mutex live_ended_mutex;
+    lease->set_live_ended_callback([&](std::string_view reason) {
+      {
+        std::lock_guard lock(live_ended_mutex);
+        live_ended_reason = reason;
+      }
+      ++live_ended;
+    });
+    std::string refused_error;
+    assert(lease->attach_lease_sink(2, payload, refused_error,
+        [](std::size_t) -> onegen::producer::DirectLeaseSink::DestinationReservation {
+          return {onegen::producer::DirectLeaseSink::DestinationStatus::Refused, {}, {}};
+        }));
+    lease->live();
+    assert(waitFor([&] { return live_ended.load() == 1; }));
+    {
+      std::lock_guard lock(live_ended_mutex);
+      assert(live_ended_reason.find("refused") != std::string::npos);
+    }
+    lease->stop();
+    assert(live_ended.load() == 1);
+    lease->detach_lease_sink();
+    const auto owned_before = owned_frames.load();
+    lease->live();
+    assert(waitFor([&] { return owned_frames.load() >= owned_before + 5; }));
+    lease->stop();
+    assert(live_ended.load() == 1);
+  }
 
   // Single delivers exactly one owned frame and refuses while Live is active.
   std::size_t singles = 0;

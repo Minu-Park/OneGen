@@ -128,6 +128,9 @@ public:
 
   void set_frame_callback(SharedFrameFn callback);
   void set_error_callback(ErrorFn callback);
+  using ExhaustedFn = std::function<void()>;
+  /** Called without the sink lock for every frame dropped because all slots are in use. */
+  void set_exhausted_callback(ExhaustedFn callback);
   /** @brief Refuses new reservations; published leases stay valid. */
   void request_stop() noexcept;
   void resume() noexcept;
@@ -182,6 +185,7 @@ private:
   bool stopped_ = false;
   SharedFrameFn on_frame_;
   ErrorFn on_error_;
+  ExhaustedFn on_exhausted_;
   std::atomic<std::uint64_t> published_{0};
   std::atomic<std::uint64_t> exhausted_{0};
   std::atomic<std::uint64_t> capacity_failures_{0};

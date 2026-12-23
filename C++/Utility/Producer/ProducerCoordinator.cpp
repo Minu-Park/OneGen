@@ -45,6 +45,8 @@ struct LeaseCallbacks {
   Lease::FrameFn frame;
   Lease::ErrorFn error;
   Lease::InvalidateFn invalidate;
+  Lease::LiveEndedFn live_ended;
+  Lease::SlotExhaustedFn slot_exhausted;
 };
 
 namespace {
@@ -138,6 +140,14 @@ Lease::Lease(std::shared_ptr<Registry> registry, std::shared_ptr<Producer> produ
     }
     if (callback) callback(message);
   });
+  camera_->set_live_ended_callback([callbacks = callbacks_](std::string_view message) {
+    LiveEndedFn callback;
+    {
+      std::lock_guard lock(callbacks->mutex);
+      callback = callbacks->live_ended;
+    }
+    if (callback) callback(message);
+  });
   for (const auto module : all_modules) {
     camera_->features(module).set_invalidate_callback(
         [callbacks = callbacks_, index = moduleIndex(module)](std::string_view name) {
@@ -168,6 +178,8 @@ void Lease::close() {
     callbacks_->frame = {};
     callbacks_->error = {};
     callbacks_->invalidate = {};
+    callbacks_->live_ended = {};
+    callbacks_->slot_exhausted = {};
   }
   std::exception_ptr failure;
   {
@@ -185,6 +197,7 @@ void Lease::close() {
     try { camera_->close(); } catch (...) { if (!failure) failure = std::current_exception(); }
     camera_->set_frame_callback({});
     camera_->set_error_callback({});
+    camera_->set_live_ended_callback({});
     for (const auto module : all_modules) {
       try { camera_->features(module).set_invalidate_callback({}); } catch (...) {}
     }
@@ -450,6 +463,14 @@ bool Lease::attach_lease_sink(std::uint32_t slot_count, std::uint64_t slot_bytes
     }
     if (callback) callback(message);
   });
+  {
+    SlotExhaustedFn exhausted;
+    {
+      std::lock_guard callback_lock(callbacks_->mutex);
+      exhausted = callbacks_->slot_exhausted;
+    }
+    if (exhausted) sink->set_exhausted_callback(std::move(exhausted));
+  }
   sink_ = std::move(sink);
   return true;
 }
@@ -492,6 +513,20 @@ void Lease::set_error_callback(ErrorFn callback) {
 void Lease::set_invalidate_callback(InvalidateFn callback) {
   std::lock_guard lock(callbacks_->mutex);
   callbacks_->invalidate = std::move(callback);
+}
+
+void Lease::set_live_ended_callback(LiveEndedFn callback) {
+  std::lock_guard lock(callbacks_->mutex);
+  callbacks_->live_ended = std::move(callback);
+}
+
+void Lease::set_slot_exhausted_callback(SlotExhaustedFn callback) {
+  {
+    std::lock_guard lock(callbacks_->mutex);
+    callbacks_->slot_exhausted = callback;
+  }
+  std::lock_guard lock(producer_->mutex);
+  if (sink_) sink_->set_exhausted_callback(std::move(callback));
 }
 
 bool Lease::alive() const { return !closed_.load(); }

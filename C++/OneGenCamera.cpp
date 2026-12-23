@@ -248,6 +248,7 @@ struct Camera::Impl {
   std::thread live_thread;
   FrameFn on_frame;
   ErrorFn on_error;
+  LiveEndedFn on_live_ended;
   std::shared_ptr<detail::DirectFrameSink> direct_sink;
   std::mutex callback_mu;
 
@@ -473,6 +474,11 @@ void Camera::poll_features(std::int64_t elapsed_ms) {
 void Camera::set_error_callback(ErrorFn cb) {
   std::lock_guard<std::mutex> lk(impl_->callback_mu);
   impl_->on_error = std::move(cb);
+}
+
+void Camera::set_live_ended_callback(LiveEndedFn cb) {
+  std::lock_guard<std::mutex> lk(impl_->callback_mu);
+  impl_->on_live_ended = std::move(cb);
 }
 
 void Camera::open(std::string_view query) {
@@ -1528,6 +1534,17 @@ void Camera::live() {
         } catch (...) {
         }
       };
+      const auto report_live_ended = [&](const std::string_view message) {
+        try {
+          LiveEndedFn callback;
+          {
+            std::lock_guard<std::mutex> lk(impl_->callback_mu);
+            callback = impl_->on_live_ended;
+          }
+          if (callback) callback(message);
+        } catch (...) {
+        }
+      };
       Frame direct_scratch;
       Frame fallback;
       while (!impl_->stop_live.load()) {
@@ -1547,6 +1564,10 @@ void Camera::live() {
             } else if (step == detail::DirectStep::Stopped) {
               continue;
             } else if (step == detail::DirectStep::Refused) {
+              // The frame destination refused a frame and latched the sink stopped, so no
+              // further frame can arrive. A requested stop is the only other way out.
+              if (!impl_->stop_live.load())
+                report_live_ended("Live acquisition ended because the frame storage refused a frame.");
               break;
             } else if (step == detail::DirectStep::Fallback) {
               f = std::move(fallback);

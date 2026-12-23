@@ -153,6 +153,11 @@ void DirectLeaseSink::set_error_callback(ErrorFn callback) {
   on_error_ = std::move(callback);
 }
 
+void DirectLeaseSink::set_exhausted_callback(ExhaustedFn callback) {
+  std::lock_guard lock(mutex_);
+  on_exhausted_ = std::move(callback);
+}
+
 void DirectLeaseSink::request_stop() noexcept {
   std::lock_guard lock(mutex_);
   stopped_ = true;
@@ -275,6 +280,14 @@ void DirectLeaseSink::note_slot_exhausted() noexcept {
   if (dropped == 1 || dropped % 100 == 0) {
     stage_log_warning("frame slot exhausted: dropped=%llu slots=%u",
                       static_cast<unsigned long long>(dropped), slot_count_);
+  }
+  ExhaustedFn callback;
+  {
+    std::lock_guard lock(mutex_);
+    callback = on_exhausted_;
+  }
+  if (callback) {
+    try { callback(); } catch (...) {}
   }
 }
 

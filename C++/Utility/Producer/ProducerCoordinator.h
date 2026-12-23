@@ -53,6 +53,8 @@ public:
   using SharedFrameFn = DirectLeaseSink::SharedFrameFn;
   using ErrorFn = std::function<void(std::string_view)>;
   using InvalidateFn = std::function<void(int, std::string_view)>;
+  using LiveEndedFn = std::function<void(std::string_view)>;
+  using SlotExhaustedFn = DirectLeaseSink::ExhaustedFn;
 
   Lease(std::shared_ptr<Registry> registry, std::shared_ptr<Producer> producer, Camera* camera,
         DeviceInfo device, std::string identity, bool shared_interface);
@@ -106,6 +108,10 @@ public:
   std::shared_ptr<const DirectLeaseSink> lease_sink() const;
   void set_error_callback(ErrorFn cb);
   void set_invalidate_callback(InvalidateFn cb);
+  /** Called once when Live ends by itself (never after a requested stop). */
+  void set_live_ended_callback(LiveEndedFn cb);
+  /** Called for every frame dropped because all direct slots are in use. */
+  void set_slot_exhausted_callback(SlotExhaustedFn cb);
   /** True until close(). */
   bool alive() const;
   /** Advances GenApi polling and drains supported producer events. */

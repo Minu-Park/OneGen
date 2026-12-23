@@ -57,6 +57,9 @@ public:
   void set_frame_callback(FrameFn cb);
   /** Replaces the live-error callback. The callback may call stop(), but must not destroy this camera. */
   void set_error_callback(ErrorFn cb);
+  using LiveEndedFn = std::function<void(std::string_view)>;
+  /** Replaces the callback for Live ending by itself (never after a requested stop). */
+  void set_live_ended_callback(LiveEndedFn cb);
 
   NodeMap& features();
   NodeMap& features(Module module);
