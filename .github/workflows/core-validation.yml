@@ -57,11 +57,18 @@ jobs:
             brew install ninja
           fi
 
-      - name: Install Qt 6.12.0
+      - name: Read the pinned Qt version
+        id: pin
+        shell: pwsh
+        run: |
+          $pin = Get-Content .github/plugin-sdk.json -Raw | ConvertFrom-Json
+          "qt=$($pin.qtVersion)" >> $env:GITHUB_OUTPUT
+
+      - name: Install Qt
         id: qt
         uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
         with:
-          version: '6.12.0'
+          version: ${{ steps.pin.outputs.qt }}
           arch: ${{ matrix.qt-arch }}
           aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4'
 
@@ -87,7 +94,36 @@ jobs:
           if errorlevel 1 exit /b 1
           python -B .github/scripts/check_core.py
 
-      - name: Upload core test logs
+      # The core above is built before the Plugin SDK exists on the runner.
+      - name: Build, test and package the plugin (Linux/macOS)
+        if: runner.os != 'Windows'
+        env:
+          CMAKE_PREFIX_PATH: ${{ steps.qt.outputs.qt-root-dir }}
+        run: |
+          python3 -B .github/scripts/fetch_sdk.py
+          python3 -B .github/scripts/check_core.py --plugin
+
+      - name: Build, test and package the plugin (Windows x64)
+        if: runner.os == 'Windows'
+        shell: cmd
+        env:
+          CMAKE_PREFIX_PATH: ${{ steps.qt.outputs.qt-root-dir }}
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          if errorlevel 1 exit /b 1
+          python -B .github/scripts/fetch_sdk.py
+          if errorlevel 1 exit /b 1
+          python -B .github/scripts/check_core.py --plugin
+
+      - name: Upload the plugin package
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: onegen-plugin-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/plugin/packages/Release/plugins/onegen/current/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload test logs
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
@@ -96,5 +132,8 @@ jobs:
             build/core/ctest.log
             build/core/ctest-junit.xml
             build/core/Testing/Temporary/LastTest.log
+            build/plugin/ctest.log
+            build/plugin/ctest-junit.xml
+            build/plugin/Testing/Temporary/LastTest.log
           if-no-files-found: warn
           retention-days: 7

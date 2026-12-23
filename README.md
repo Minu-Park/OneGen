@@ -18,21 +18,41 @@ cmake --build build
 cmake --build build --target check
 ```
 
-## Installed consumer SDK plugin build
+## Building and testing the Playground plugin
 
-The standalone plugin is written against the Playground Plugin SDK v1
-(`<Playground/DevicePlugin.h>`) and built by one
-`playground_add_device_plugin()` call. It consumes the installed
-`PlaygroundPluginSDK` through `find_package`; only this repository, the
-installed SDK, Qt (for the SDK runtime part compiled into the plugin) and the
-pinned EMVA GenICam package are needed. Plugin code and its CMake file never
-mention Qt.
+The plugin needs only this repository, the released Playground Plugin SDK, Qt
+and the pinned EMVA GenICam package; no Playground sources. It is written
+against `<Playground/DevicePlugin.h>` and built by one
+`playground_add_device_plugin()` call. Plugin code and its CMake file never
+mention Qt, which is only needed for the SDK part compiled into the plugin.
+
+`.github/plugin-sdk.json` names the SDK version, its address and SHA-256, and
+the exact Qt version. CI uses the same file and the same two commands on
+Linux, Windows and macOS. They need Python 3.9+, Ninja and, on Windows, an x64
+Visual Studio developer prompt:
+
+```sh
+python3 .github/scripts/fetch_sdk.py
+python3 .github/scripts/check_core.py --plugin --qt-prefix <Qt-prefix>
+```
+
+The first command downloads the SDK, checks its SHA-256 and extracts it into
+`build/plugin-sdk`; remove that folder before you fetch another version. For
+an SDK that is not released, pass `--archive <zip> --sha256 <hash>`. The second
+command builds in `build/plugin`, runs all tests and checks the package. Without
+`--plugin` it builds and tests the core alone in `build/core`, without the SDK.
+
+To call CMake directly:
 
 ```sh
 cmake -S . -B build/plugin -DCMAKE_PREFIX_PATH="<PluginSDK>;<Qt-prefix>" -DCMAKE_CONFIGURATION_TYPES=Release -DCMAKE_BUILD_TYPE=Release -DONEGEN_BUILD_PLAYGROUND_PLUGIN=ON -DONEGEN_BUILD_TESTS=ON
 cmake --build build/plugin --config Release --parallel 4
 ctest --test-dir build/plugin -C Release --output-on-failure
 ```
+
+The SDK accepts Release builds and its exact Qt version only. When you select
+another SDK for an existing build directory, update `PlaygroundPluginSDK_DIR`
+or configure a fresh build directory.
 
 The generated package is `build/plugin/packages/Release/plugins/onegen/current`.
 It contains the module, the GenICam runtime libraries and their license files
@@ -41,13 +61,7 @@ license allows to distribute the libraries only together with these files, so
 the build fails when the runtime does not have them. The package declares
 `per-genTL-producer` instancing with `genTLConsumer` and
 `genTLExternalProducers`, so the Host runs one worker per producer file the
-user chose and prefixes the device ids of each worker. Use a Release SDK with
-the recorded platform, architecture, compiler and exact Qt version; this
-consumer gate rejects non-Release configurations and does not establish
-cross-platform binary compatibility. When selecting another SDK in an
-existing build directory, update `PlaygroundPluginSDK_DIR` explicitly or
-configure a fresh build directory.
-
+user chose and prefixes the device ids of each worker.
 
 ## Runtime
 
