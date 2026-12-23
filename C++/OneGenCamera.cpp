@@ -301,8 +301,8 @@ struct Camera::Impl {
   void release_stream();
   /** Ends the acquisition with its whole cleanup. Returns what failed; empty after a clean end. */
   std::string stop_acquisition();
-  /** Reads from the camera. A camera that is gone cannot be told to stop. */
-  bool camera_answers();
+  /** True only when the producer confirms that it has no access to the opened camera any more. */
+  bool camera_lost();
   void prepare_stream();
   void start_stream(uint64_t n_frames);
   std::size_t payload_size();
@@ -641,19 +641,16 @@ void Camera::Impl::snapshot_scan3d_geometry() {
   catch (...) { throw Error("ComponentSelector could not be restored"); }
 }
 
-bool Camera::Impl::camera_answers() {
-  if (!g || !hport) return true;
-  std::uint32_t value = 0;
-  std::size_t size = sizeof(value);
-  switch (g->GCReadPort(hport, 0, &value, &size)) {
-    case GenTL::GC_ERR_IO:
-    case GenTL::GC_ERR_TIMEOUT:
-    case GenTL::GC_ERR_NOT_AVAILABLE:
-    case GenTL::GC_ERR_INVALID_HANDLE:
-      return false;
-    default:
-      return true;
-  }
+bool Camera::Impl::camera_lost() {
+  // A failed read or write is no proof: it may concern one transfer to a connected camera.
+  GenTL::INFO_DATATYPE type = GenTL::INFO_DATATYPE_UNKNOWN;
+  std::int32_t status = GenTL::DEVICE_ACCESS_STATUS_UNKNOWN;
+  std::size_t size = sizeof(status);
+  return g && hif
+      && g->IFGetDeviceInfo(hif, info.id.c_str(), GenTL::DEVICE_INFO_ACCESS_STATUS, &type, &status,
+                            &size) == GenTL::GC_ERR_SUCCESS
+      && type == GenTL::INFO_DATATYPE_INT32 && size == sizeof(status)
+      && status == GenTL::DEVICE_ACCESS_STATUS_NOACCESS;
 }
 
 std::string Camera::Impl::stop_acquisition() {
@@ -708,8 +705,8 @@ std::string Camera::Impl::stop_acquisition() {
   attempt("TLParamsLocked", [this] { set_locked(0); });
   timing.mark("unlock-parameters");
   if (failures.empty()) return failures;
-  if (!camera_answers()) {
-    stage_log_warning("acquisition stop: device=%s no longer answers: %s", info.id.c_str(),
+  if (camera_lost()) {
+    stage_log_warning("acquisition stop: device=%s is not accessible any more: %s", info.id.c_str(),
                       failures.c_str());
     return {};
   }

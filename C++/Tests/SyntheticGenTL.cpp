@@ -298,7 +298,8 @@ enum class StopFailure : std::uint32_t {
   Stream = 1,       // DSStopAcquisition fails and the stream stays busy until it is closed.
   Command = 2,      // The camera refuses AcquisitionStop.
   AlreadyEnded = 3, // DSStopAcquisition answers that the counted acquisition has ended.
-  Lost = 4,         // Nothing reaches the camera any more.
+  Lost = 4,         // Nothing reaches the camera any more, and the producer reports no access.
+  Io = 5,           // The same errors while the producer still has access to the camera.
 };
 StopFailure g_test_stop_failure = StopFailure::None;
 bool g_test_no_frames = false;
@@ -313,9 +314,13 @@ void resetTestStateLocked() {
   g_test_block_release = true;
 }
 
-/** True for the port of a camera that nothing reaches any more. */
-bool cameraLost(const HandleBase& handle) {
-  return g_test_stop_failure == StopFailure::Lost && handle.tag == 4 && handle.module == "Device";
+bool cameraIoFails() {
+  return g_test_stop_failure == StopFailure::Lost || g_test_stop_failure == StopFailure::Io;
+}
+
+/** True for the port of a camera whose transfers fail. */
+bool cameraIoFails(const HandleBase& handle) {
+  return cameraIoFails() && handle.tag == 4 && handle.module == "Device";
 }
 
 void testReadBegin(const HandleBase& handle, const std::uint64_t address) {
@@ -1262,7 +1267,7 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE GCReadPort(PORT_HANDLE port, std::uint64_t addr
   std::lock_guard lock(g_mutex);
   if (!valid(port)) return GC_ERR_INVALID_HANDLE;
   auto& handle = *static_cast<HandleBase*>(port);
-  if (cameraLost(handle)) return GC_ERR_IO;
+  if (cameraIoFails(handle)) return GC_ERR_IO;
   testReadBegin(handle, address);
   if (address == 0) {
     const auto& xml = moduleXml(handle.module);
@@ -1291,7 +1296,7 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE GCWritePort(PORT_HANDLE port, std::uint64_t add
   std::lock_guard lock(g_mutex);
   if (!valid(port)) return GC_ERR_INVALID_HANDLE;
   auto& handle = *static_cast<HandleBase*>(port);
-  if (cameraLost(handle)) return GC_ERR_IO;
+  if (cameraIoFails(handle)) return GC_ERR_IO;
   if (handle.module == "Interface") {
     if (!buffer || !size || *size != 4) return GC_ERR_INVALID_PARAMETER;
     return GC_ERR_SUCCESS;
@@ -1597,6 +1602,13 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE IFGetDeviceInfo(IF_HANDLE iface, const char* id
           "SYNTH-000" + std::to_string(index + 1));
     }
     case DEVICE_INFO_VERSION: return giveString(type, buffer, size, "1.0.0");
+    case DEVICE_INFO_ACCESS_STATUS: {
+      const bool open = deviceData(deviceId(index)).open;
+      const std::int32_t status = g_test_stop_failure == StopFailure::Lost
+          ? DEVICE_ACCESS_STATUS_NOACCESS
+          : open ? DEVICE_ACCESS_STATUS_OPEN_READWRITE : DEVICE_ACCESS_STATUS_READWRITE;
+      return give(type, buffer, size, INFO_DATATYPE_INT32, status);
+    }
     case DEVICE_INFO_TIMESTAMP_FREQUENCY: return give(type, buffer, size, INFO_DATATYPE_UINT64, std::uint64_t{1000000000});
     default: return GC_ERR_INVALID_PARAMETER;
   }
@@ -1784,7 +1796,7 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE DSStopAcquisition(DS_HANDLE stream, ACQ_STOP_FL
   state.trigger_pending = 0;
   g_condition.notify_all();
   if (g_test_stop_failure == StopFailure::AlreadyEnded) return GC_ERR_RESOURCE_IN_USE;
-  if (g_test_stop_failure == StopFailure::Lost) return GC_ERR_IO;
+  if (cameraIoFails()) return GC_ERR_IO;
   return GC_ERR_SUCCESS;
 }
 

@@ -50,7 +50,7 @@ public:
   /**
    * Ends Single or Live. Throws when the camera or the producer did not end the last acquisition
    * cleanly, once and after the whole cleanup; the next acquisition then opens a new stream.
-   * Stopping again, or stopping a camera that no longer answers, does not throw.
+   * Stopping again does not throw, nor does stopping a camera whose loss the producer confirms.
    */
   void stop();
   bool is_live() const;

@@ -25,7 +25,7 @@ using onegen::producer::Lease;
 namespace {
 
 /** Values of StopFailure in SyntheticGenTL.cpp. */
-enum StopFailure : std::uint32_t { None, Stream, Command, AlreadyEnded, Lost };
+enum StopFailure : std::uint32_t { None, Stream, Command, AlreadyEnded, Lost, Io };
 
 void (*setStopFailure)(std::uint32_t) = nullptr;
 void (*setNoFrames)(int) = nullptr;
@@ -158,7 +158,15 @@ int main(int argc, char** argv) {
   assert(stopFailureOf(*lease).empty());
   camera.worksAgain();
 
-  // A camera that is gone cannot stop; that is no failure of the stop.
+  // Transfers that fail on a camera that is still connected are failures of the stop.
+  camera.live();
+  setStopFailure(Io);
+  const auto io = stopFailureOf(*lease);
+  assert(contains(io, "AcquisitionStop") && contains(io, "DSStopAcquisition"));
+  setStopFailure(None);
+  camera.worksAgain();
+
+  // A camera whose loss the producer confirms cannot stop; that is no failure of the stop.
   camera.live();
   setStopFailure(Lost);
   assert(stopFailureOf(*lease).empty());
