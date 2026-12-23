@@ -2,18 +2,13 @@
 
 /** @file OneGenGraphicsFrameAdapter.h @brief Converts owned OneGen frames to GraphicsFrame. */
 
-#include "engine/GraphicsFrame.h"
-#include "engine/GraphicsFrameBuilder.h"
-#include "engine/GraphicsFrameContext.h"
-#include "engine/GraphicsImageWriter.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "OneGenTypes.h"
 
 #include <array>
 #include <cstdint>
 #include <cstddef>
-#include <memory>
 #include <optional>
-#include <span>
 #include <string>
 
 /** @brief Rule and layout observed for the single 2D image path; the frame is still fitted and published. */
@@ -90,27 +85,34 @@ struct OneGenFrameAnomalies {
     }
 };
 
-/** @brief Fits owned PFNC data into GraphicsFrame resources using @p context_source.
+/** @brief Outcome of converting one owned frame into a builder. */
+struct OneGenConversion {
+    /** Publish result; an error means frame storage or publication failed. */
+    GraphicsResult<GraphicsFrame> frame = GraphicsFrameError::InvalidInput;
+    /** Why the data itself produced no frame; empty for a storage failure. */
+    std::string rejection;
+    OneGenFrameAnomalies anomalies;
+    std::optional<OneGenImageRejection> imageRejection;
+    std::optional<OneGenPlanarRejection> planarRejection;
+};
+
+/** @brief Fits owned PFNC data into @p builder, which must be a fresh builder.
+ *
  * Data that exists is always published: unknown formats map to the nearest GraphicsEngine format or
  * to raw Mono8 bytes, short buffers are zero-filled at the declared size, and a bad stride is rewritten
- * row by row. Every anomaly goes to @p anomalies (and the first one to the single-evidence outputs).
- * Nothing is published only when no part has any bytes, or a storage request is refused.
+ * row by row. Every anomaly goes to the conversion record. Nothing is published only when no part has
+ * any bytes, or a storage request is refused in publish().
  */
-[[nodiscard]] std::optional<GraphicsFrame> oneGenGraphicsFrame(
-    const onegen::Frame& source, std::uint64_t sequence,
-    GraphicsFrameContextSource& context_source,
-    std::string* rejection_reason = nullptr,
-    std::optional<OneGenImageRejection>* image_rejection = nullptr,
-    std::optional<OneGenPlanarRejection>* planar_rejection = nullptr,
-    const std::string& source_name = {},
-    GraphicsFrameError* storage_error = nullptr,
-    OneGenFrameAnomalies* anomalies = nullptr);
+[[nodiscard]] OneGenConversion oneGenFillFrame(
+    GraphicsFrameBuilder& builder, const onegen::Frame& source, std::uint64_t sequence,
+    const std::string& source_name = {});
 
-/** @brief Completes a zero-copy live direct 2D frame from an already-reserved write region. */
-[[nodiscard]] std::optional<GraphicsFrame> oneGenBuildDirectImageFrame(
-    const onegen::Frame& source, std::uint64_t sequence,
-    GraphicsFrameBuilder& builder, GraphicsWriteRegion<std::uint8_t> region,
-    std::size_t used_bytes, std::string* rejection_reason = nullptr,
-    std::optional<OneGenImageRejection>* image_rejection = nullptr,
-    const std::string& source_name = {},
-    OneGenFrameAnomalies* anomalies = nullptr);
+/** @brief Completes a zero-copy live direct 2D frame from an already-reserved write region.
+ *
+ * @p reserved is the writable base returned by builder.reserve() for this frame; the producer has
+ * already written @p used_bytes transport bytes there. The builder has not added any resource yet.
+ */
+[[nodiscard]] OneGenConversion oneGenFillDirectFrame(
+    GraphicsFrameBuilder& builder, const onegen::Frame& source, std::uint64_t sequence,
+    std::uint8_t* reserved, std::size_t reserved_bytes, std::size_t used_bytes,
+    const std::string& source_name = {});

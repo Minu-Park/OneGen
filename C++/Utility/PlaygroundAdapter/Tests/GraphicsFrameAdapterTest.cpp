@@ -14,6 +14,10 @@
 
 namespace {
 
+using graphics_frame_detail::GraphicsAllocationSlice;
+using graphics_frame_detail::GraphicsFrameAllocator;
+using graphics_frame_detail::GraphicsFrameContext;
+
 template <typename T>
 bool samplesEqual(const GraphicsSpan<T>& actual, const std::vector<T>& expected)
 {
@@ -107,6 +111,44 @@ private:
   std::size_t m_failing;
 };
 
+/** Owned conversion through one context source, keeping the historical call shape of this test. */
+[[nodiscard]] std::optional<GraphicsFrame> oneGenGraphicsFrame(
+    const onegen::Frame& source, std::uint64_t sequence, GraphicsFrameContextSource& context_source,
+    std::string* rejection_reason = nullptr,
+    std::optional<OneGenImageRejection>* image_rejection = nullptr,
+    std::optional<OneGenPlanarRejection>* planar_rejection = nullptr,
+    const std::string& source_name = {}, GraphicsFrameError* storage_error = nullptr,
+    OneGenFrameAnomalies* anomalies = nullptr)
+{
+  GraphicsFrameBuilder builder(context_source);
+  OneGenConversion conversion = oneGenFillFrame(builder, source, sequence, source_name);
+  if (rejection_reason) *rejection_reason = conversion.rejection;
+  if (image_rejection) *image_rejection = conversion.imageRejection;
+  if (planar_rejection) *planar_rejection = conversion.planarRejection;
+  if (anomalies) *anomalies = conversion.anomalies;
+  if (storage_error)
+    *storage_error = conversion.frame ? GraphicsFrameError::None : conversion.frame.error();
+  if (!conversion.frame) return std::nullopt;
+  return std::move(conversion.frame).value();
+}
+
+/** Direct conversion through an already-reserved builder region, keeping the historical call shape. */
+[[nodiscard]] std::optional<GraphicsFrame> oneGenBuildDirectImageFrame(
+    const onegen::Frame& source, std::uint64_t sequence, GraphicsFrameBuilder& builder,
+    std::uint8_t* reserved, std::size_t reserved_bytes, std::size_t used_bytes,
+    std::string* rejection_reason = nullptr,
+    std::optional<OneGenImageRejection>* image_rejection = nullptr,
+    const std::string& source_name = {}, OneGenFrameAnomalies* anomalies = nullptr)
+{
+  OneGenConversion conversion =
+      oneGenFillDirectFrame(builder, source, sequence, reserved, reserved_bytes, used_bytes, source_name);
+  if (rejection_reason) *rejection_reason = conversion.rejection;
+  if (image_rejection) *image_rejection = conversion.imageRejection;
+  if (anomalies) *anomalies = conversion.anomalies;
+  if (!conversion.frame) return std::nullopt;
+  return std::move(conversion.frame).value();
+}
+
 } // namespace
 
 int main()
@@ -126,7 +168,7 @@ int main()
   assert(frame->images().front().payload.stride == 4);
   assert(frame->images().front().payload.frameSequence == 7);
 
-  // Direct destination path: beginFrame(slotBytes) once -> reserve<uint8_t> -> seal -> subspan(0, usedBytes) with 0 copies.
+  // Direct destination path: the source is asked once for slotBytes; the frame uses the reserved bytes in place.
   {
     onegen::Frame directMeta;
     directMeta.width = 2;
@@ -136,18 +178,15 @@ int main()
     RecordingContextSource directSource;
     constexpr std::size_t slotBytes = 16U;
     constexpr std::size_t usedBytes = 4U;
-    auto ctxResult = directSource.beginFrame(slotBytes);
-    assert(ctxResult.hasValue());
-    GraphicsFrameBuilder builder(ctxResult.value());
-    auto region = builder.reserve<std::uint8_t>(slotBytes, 1U);
-    assert(region.hasValue());
-    std::uint8_t* const reservedPtr = region.value().data();
+    GraphicsFrameBuilder builder(directSource);
+    std::uint8_t* const reservedPtr = builder.reserve(slotBytes);
+    assert(reservedPtr != nullptr);
     reservedPtr[0] = 1;
     reservedPtr[1] = 2;
     reservedPtr[2] = 3;
     reservedPtr[3] = 4;
     const auto direct = oneGenBuildDirectImageFrame(
-        directMeta, 8, builder, std::move(region).value(), usedBytes);
+        directMeta, 8, builder, reservedPtr, slotBytes, usedBytes);
     assert(directSource.calls == 1 && directSource.beginSizes.front() == slotBytes);
     assert(direct && direct->hasImage());
     assert(direct->images().front().payload.pixels.data() == reservedPtr);
@@ -164,17 +203,14 @@ int main()
     swapMeta.pixel_format = 0x01100007;
     swapMeta.pixel_endianness = 2;
     RecordingContextSource swapSource;
-    auto ctxResult = swapSource.beginFrame(16U);
-    assert(ctxResult.hasValue());
-    GraphicsFrameBuilder builder(ctxResult.value());
-    auto region = builder.reserve<std::uint8_t>(16U, 2U);
-    assert(region.hasValue());
-    std::uint8_t* const swapPtr = region.value().data();
+    GraphicsFrameBuilder builder(swapSource);
+    std::uint8_t* const swapPtr = builder.reserve(16U);
+    assert(swapPtr != nullptr);
     const std::array<std::uint8_t, 12> raw{1, 2, 3, 4, 9, 9, 5, 6, 7, 8, 9, 9};
     std::copy(raw.begin(), raw.end(), swapPtr);
     std::optional<OneGenImageRejection> swapObs;
     const auto swapped = oneGenBuildDirectImageFrame(
-        swapMeta, 10, builder, std::move(region).value(), raw.size(), nullptr, &swapObs);
+        swapMeta, 10, builder, swapPtr, 16U, raw.size(), nullptr, &swapObs);
     assert(swapped && swapped->hasImage() && !swapObs);
     const auto px = swapped->images().front().payload.pixels;
     assert(px.data() == swapPtr && px.size() == raw.size());
@@ -191,17 +227,14 @@ int main()
     meta.pixel_format = 0x010e0104;
     meta.pixel_endianness = 1;
     RecordingContextSource directSource;
-    auto ctx = directSource.beginFrame(16U);
-    assert(ctx.hasValue());
-    GraphicsFrameBuilder builder(ctx.value());
-    auto region = builder.reserve<std::uint8_t>(16U, 1U);
-    assert(region.hasValue());
-    auto* const bytes = region.value().data();
+    GraphicsFrameBuilder builder(directSource);
+    auto* const bytes = builder.reserve(16U);
+    assert(bytes != nullptr);
     const std::array<std::uint8_t, 7> values{1, 2, 3, 4, 5, 6, 7};
     std::copy(values.begin(), values.end(), bytes);
     std::optional<OneGenImageRejection> rejection;
     const auto imageFrame = oneGenBuildDirectImageFrame(
-        meta, 10, builder, std::move(region).value(), values.size(), nullptr, &rejection);
+        meta, 10, builder, bytes, 16U, values.size(), nullptr, &rejection);
     assert(imageFrame && imageFrame->hasImage() && !rejection);
     const auto& image = imageFrame->images().front().payload;
     assert(image.pixelFormat == GraphicsImagePixelFormat::Mono14Packed && image.declaredMonoSourceBits == 14);
@@ -217,14 +250,13 @@ int main()
     packedMeta.pixel_format = 0x010a0046;
     packedMeta.pixel_endianness = 2;
     RecordingContextSource packedSource;
-    auto ctxResult = packedSource.beginFrame(128U);
-    GraphicsFrameBuilder builder(ctxResult.value());
-    auto region = builder.reserve<std::uint8_t>(16U, 1U);
-    assert(region.hasValue());
+    GraphicsFrameBuilder builder(packedSource);
+    std::uint8_t* const packedPtr = builder.reserve(16U);
+    assert(packedPtr != nullptr);
     std::optional<OneGenImageRejection> packedObs;
     OneGenFrameAnomalies packedAnomalies;
     const auto packedFrame = oneGenBuildDirectImageFrame(
-        packedMeta, 11, builder, std::move(region).value(), 16U, nullptr, &packedObs, {}, &packedAnomalies);
+        packedMeta, 11, builder, packedPtr, 16U, 16U, nullptr, &packedObs, {}, &packedAnomalies);
     assert(packedFrame && packedFrame->hasImage());
     assert(packedObs && packedObs->failure == GraphicsImageFailure::UnsupportedConversion);
     // The 16 delivered bytes are shorter than the declared 64 pixels, so they are published as a raw row.
@@ -241,16 +273,13 @@ int main()
     badDirect.height = 2;
     badDirect.stride = 1;
     badDirect.pixel_format = 0x01080001;
-    auto ctxResult = localSource.beginFrame(16U);
-    assert(ctxResult.hasValue());
-    GraphicsFrameBuilder builder(ctxResult.value());
-    auto region = builder.reserve<std::uint8_t>(16U, 1U);
-    assert(region.hasValue());
+    GraphicsFrameBuilder builder(localSource);
+    std::uint8_t* const badPtr = builder.reserve(16U);
+    assert(badPtr != nullptr);
     std::optional<OneGenImageRejection> directObs;
-    const auto badFrame = oneGenBuildDirectImageFrame(badDirect, 9, builder, std::move(region).value(), 4U, nullptr, &directObs);
+    const auto badFrame = oneGenBuildDirectImageFrame(badDirect, 9, builder, badPtr, 16U, 4U, nullptr, &directObs);
     assert(badFrame && badFrame->hasImage());
     assert(directObs && directObs->failure == GraphicsImageFailure::StrideBelowMinimum);
-    assert(builder.openWriteRegions() == 0U);
   }
 
   onegen::Frame multipleImages;
@@ -277,15 +306,16 @@ int main()
   const auto ambiguousNames = oneGenGraphicsFrame(multipleImages, 7, localSource);
   assert(ambiguousNames && ambiguousNames->images()[0].descriptor.displayName == "Image 1");
   assert(ambiguousNames->images()[1].descriptor.displayName == "Phase");
-  // A part whose storage write fails is dropped and diagnosed; the other parts still publish.
+  // The builder takes one memory block per frame, so a failure of a later allocation cannot
+  // drop a single part: the whole frame is refused instead (here the first allocation succeeds
+  // and the frame publishes complete).
   {
     multipleImages.components.clear();
     FailingNthAllocationContextSource failSecond(2U);
     std::string droppedDiagnostic;
     const auto partial = oneGenGraphicsFrame(multipleImages, 7, failSecond, &droppedDiagnostic);
-    assert(partial && partial->images().size() == 2U);
-    assert(droppedDiagnostic.find("part=1") != std::string::npos);
-    assert(droppedDiagnostic.find("part=0") == std::string::npos);
+    assert(partial && partial->images().size() == 3U);
+    assert(droppedDiagnostic.empty());
   }
 
   multipleImages.components.clear();

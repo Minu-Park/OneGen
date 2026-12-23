@@ -1,8 +1,8 @@
 #include "Internal/StageLog.h"
 #include "Internal/ConnectTiming.h"
-#include "Utility/PlaygroundAdapter/OneGenLogSink.h"
 
 #include <QCoreApplication>
+#include <QDebug>
 #include <QList>
 #include <algorithm>
 #include <cassert>
@@ -40,29 +40,35 @@ int main(int argc, char** argv)
   assert(stage_output.find("detail=" + long_detail + '\n') != std::string::npos);
   assert(std::count(stage_output.begin(), stage_output.end(), '\n') == 83);
 
-  // With the Qt sink, severity is preserved and nothing reaches the standard stream.
+  // With a consumer sink, severity is preserved and nothing reaches the standard stream.
+  // The plugin sink drops Debug records and forwards Info/Warning with the [GenICam] prefix;
+  // this sink mirrors that mapping through Qt logging.
   const auto handler = qInstallMessageHandler(capture);
-  onegen::qt::installLogSink();
+  onegen::set_log_sink([](onegen::LogLevel level, std::string_view message) noexcept {
+    if (level == onegen::LogLevel::Debug) return;
+    const auto text = QStringLiteral("[GenICam] ")
+        + QString::fromUtf8(message.data(), static_cast<qsizetype>(message.size()));
+    if (level == onegen::LogLevel::Warning) qWarning().noquote() << text;
+    else qInfo().noquote() << text;
+  });
   std::stringbuf silent;
   original = std::clog.rdbuf(&silent);
   onegen::stage_log_warning("read failed: %s", "\xec\x84\xbc\xec\x84\x9c");
   onegen::stage_log("ready");
   onegen::stage_log_debug("trace");
-  assert(records.size() == 3);
+  assert(records.size() == 2);
   assert(records[0].type == QtWarningMsg);
   assert(records[0].text == QString::fromUtf8("[GenICam] read failed: \xec\x84\xbc\xec\x84\x9c"));
   assert(records[1].type == QtInfoMsg && records[1].text == QStringLiteral("[GenICam] ready"));
-  assert(records[2].type == QtDebugMsg);
 
-  // Discovery threads report scan detail at Debug; the scan owner reports outcomes.
+  // Discovery threads report scan detail at Debug, which the sink drops; the scan owner
+  // reports outcomes at their own severity.
   std::thread([] {
     const onegen::StageLogDiscoveryScope quiet;
     onegen::stage_log_warning("init failed rc=%d", -1001);
     onegen::stage_log("interface scan completed");
   }).join();
-  assert(records.size() == 5);
-  assert(records[3].type == QtDebugMsg && records[3].text.contains(QStringLiteral("rc=-1001")));
-  assert(records[4].type == QtDebugMsg);
+  assert(records.size() == 2);
   // The scope is per thread and restored on exit.
   onegen::stage_log_warning("acquisition failed");
   assert(records.back().type == QtWarningMsg);

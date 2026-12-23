@@ -242,120 +242,46 @@ if(ONEGEN_BUILD_PLAYGROUND_ADAPTER)
 endif()
 
 if(ONEGEN_BUILD_PLAYGROUND_PLUGIN)
-  if(NOT ONEGEN_BUILD_PLAYGROUND_ADAPTER OR NOT TARGET Playground::DeviceRuntimeContract OR NOT Qt6_FOUND)
-    message(FATAL_ERROR "ONEGEN_BUILD_PLAYGROUND_PLUGIN requires the adapter, Playground::DeviceRuntimeContract and Qt6")
-  endif()
-  find_package(Qt6 REQUIRED COMPONENTS Concurrent)
-  add_library(OneGenPlugin MODULE
-    Utility/PlaygroundAdapter/Plugin/OneGenPlugin.cpp
-    Utility/PlaygroundAdapter/Source/OneGenSourceController.cpp
-    Utility/PlaygroundAdapter/Source/OneGenParameterControl.cpp
-    Utility/PlaygroundAdapter/Source/OneGenTools.cpp
-    Utility/PlaygroundAdapter/Source/OneGenSourceController.h)
-  playground_sdk_add_runtime_contract(OneGenPlugin)
-  set_target_properties(OneGenPlugin PROPERTIES
-    PREFIX "" OUTPUT_NAME OneGenPlugin AUTOMOC ON
-    PLAYGROUND_PLUGIN_PACKAGE
-      "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Package/Package.cmake"
-    PLAYGROUND_PLUGIN_PACKAGE_PAYLOAD_DIR
-      "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Package/Payload")
-  target_include_directories(OneGenPlugin PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Source"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Plugin")
-  target_link_libraries(OneGenPlugin PRIVATE
-    Playground::DeviceRuntimeContract OneGen::PlaygroundAdapter OneGen::Producer
-    Qt6::Core Qt6::Concurrent)
+  find_package(PlaygroundPluginSDK CONFIG REQUIRED)
+  playground_add_device_plugin(OneGenPlugin
+    ID onegen
+    NAME "GenICam"
+    VERSION 0.5.0
+    DESCRIPTION "Discover devices through GenTL producers, edit GenApi features, and acquire image and multipart data."
+    SOURCES Utility/PlaygroundAdapter/Plugin/OneGenDevicePlugin.cpp
+    LIBRARIES OneGen::PlaygroundAdapter OneGen::Producer
+    RUNTIME_FILES ${ONEGEN_GENICAM_RUNTIME_FILES}
+    ICON "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Package/icon.png"
+    SUPPORTS_3D
+    GENTL_PRODUCERS)
 
-  set(_onegen_runtime_payload "${CMAKE_CURRENT_BINARY_DIR}/plugin-runtime")
-  file(MAKE_DIRECTORY "${_onegen_runtime_payload}")
-  foreach(_runtime_file ${ONEGEN_GENICAM_RUNTIME_FILES})
-    file(COPY "${_runtime_file}" DESTINATION "${_onegen_runtime_payload}")
-  endforeach()
-  set_target_properties(OneGenPlugin PROPERTIES
-    PLAYGROUND_PLUGIN_RUNTIME_PAYLOAD_DIR "${_onegen_runtime_payload}"
-    PLAYGROUND_PLUGIN_RUNTIME_DEPENDENCY_DEST "runtime")
-  if(PROJECT_NAME STREQUAL "OneGen" AND PROJECT_IS_TOP_LEVEL)
-    if(APPLE)
-      set_target_properties(OneGenPlugin PROPERTIES
-        BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "@loader_path/runtime;@executable_path/../Frameworks")
-    elseif(UNIX)
-      set_target_properties(OneGenPlugin PROPERTIES
-        BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN/runtime")
-    endif()
-    playground_sdk_package_plugin(OneGenPlugin
-      PACKAGE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Package/Package.cmake"
-      ICON "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Package/icon.png"
-      RUNTIME_FILES ${ONEGEN_GENICAM_RUNTIME_FILES})
-  endif()
-  message(STATUS "[OneGen] OneGenPlugin enabled.")
   if(ONEGEN_BUILD_TESTS)
-    find_package(Qt6 REQUIRED COMPONENTS Test)
-    qt_add_executable(test_plugin_discovery Tests/test_plugin_discovery.cpp)
-    set_target_properties(test_plugin_discovery PROPERTIES AUTOMOC ON)
-    playground_sdk_add_runtime_contract(test_plugin_discovery)
-    target_link_libraries(test_plugin_discovery PRIVATE Playground::DeviceRuntimeContract Qt6::Test ${CMAKE_DL_LIBS})
-    target_compile_definitions(test_plugin_discovery PRIVATE
-      ONEGEN_TEST_PLUGIN="$<TARGET_FILE:OneGenPlugin>"
-      ONEGEN_TEST_PRODUCER="$<TARGET_FILE:SyntheticGenTL>")
-    add_dependencies(test_plugin_discovery OneGenPlugin SyntheticGenTL)
-    # QtTest on a Windows runner without a console otherwise sends even -o -,txt
-    # to the debugger. Keep the active slot visible if CTest has to kill a hung process.
-    add_test(NAME test_plugin_discovery COMMAND test_plugin_discovery -o -,txt -v1)
-    set_tests_properties(test_plugin_discovery PROPERTIES TIMEOUT 30
-      ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1"
-      ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${_onegen_core_runtime_dir}")
-    qt_add_executable(onegen_source_controller_test
-      Utility/PlaygroundAdapter/Tests/SourceControllerTest.cpp
-      Utility/PlaygroundAdapter/Source/OneGenSourceController.cpp
-      Utility/PlaygroundAdapter/Source/OneGenParameterControl.cpp
-      Utility/PlaygroundAdapter/Source/OneGenTools.cpp
-      Utility/PlaygroundAdapter/Source/OneGenSourceController.h)
-    playground_sdk_add_runtime_contract(onegen_source_controller_test)
-    set_target_properties(onegen_source_controller_test PROPERTIES AUTOMOC ON)
-    target_include_directories(onegen_source_controller_test PRIVATE
-      "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Source")
-    target_link_libraries(onegen_source_controller_test PRIVATE
-      Playground::DeviceRuntimeContract OneGen::PlaygroundAdapter OneGen::Producer
-      Qt6::Concurrent Qt6::Test)
-    target_compile_definitions(onegen_source_controller_test PRIVATE
-      ONEGEN_TEST_PRODUCER="$<TARGET_FILE:SyntheticGenTL>")
-    add_dependencies(onegen_source_controller_test SyntheticGenTL)
-    add_test(NAME onegen_source_controller_test COMMAND onegen_source_controller_test -o -,txt)
-    set_tests_properties(onegen_source_controller_test PROPERTIES TIMEOUT 300
-      ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-      ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${_onegen_core_runtime_dir}")
-    foreach(_details IN ITEMS on off)
-      if(_details STREQUAL "on")
-        set(_details_rule true)
-      else()
-        set(_details_rule false)
-      endif()
-      add_test(NAME onegen_source_controller_details_${_details}
-        COMMAND onegen_source_controller_test firstInputDetailsFollowCategory -o -,txt)
-      set_tests_properties(onegen_source_controller_details_${_details} PROPERTIES TIMEOUT 60
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;ONEGEN_TEST_ACQUISITION_DETAILS=${_details};QT_LOGGING_RULES=playground.device.acquisition.details.debug=${_details_rule}"
-        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${_onegen_core_runtime_dir}")
-    endforeach()
-    add_test(NAME onegen_source_controller_unwritable_test COMMAND onegen_source_controller_test -o -,txt)
-    set_tests_properties(onegen_source_controller_unwritable_test PROPERTIES TIMEOUT 300
-      ENVIRONMENT "QT_QPA_PLATFORM=offscreen;ONEGEN_SYNTHETIC_SCENARIO=M15;ONEGEN_TEST_ACQ_MODE=unwritable"
-      ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${_onegen_core_runtime_dir}")
-    add_test(NAME onegen_source_controller_image_rejection_test
-      COMMAND onegen_source_controller_test singleWithUnusableImageReportsAssemblyFailure -o -,txt)
-    add_test(NAME onegen_source_controller_live_image_rejection_test
-      COMMAND onegen_source_controller_test liveSamplesRejectedDirectImagesAndResetsOnRestart -o -,txt)
-    set_tests_properties(onegen_source_controller_image_rejection_test
-      onegen_source_controller_live_image_rejection_test PROPERTIES TIMEOUT 60
-      ENVIRONMENT "QT_QPA_PLATFORM=offscreen;ONEGEN_TEST_IMAGE_REJECTION=1;ONEGEN_SYNTHETIC_FORMAT=0x010a0046;ONEGEN_SYNTHETIC_ENDIAN=2;QT_LOGGING_RULES=playground.device.acquisition.details.debug=false"
-      ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${_onegen_core_runtime_dir}")
-    add_test(NAME onegen_source_controller_planar_rejection_test
-      COMMAND onegen_source_controller_test singleWithIncompletePlanarGroupKeepsImage -o -,txt)
-    add_test(NAME onegen_source_controller_live_planar_rejection_test
-      COMMAND onegen_source_controller_test liveSamplesPlanarRejectionAndResetsOnRestart -o -,txt)
-    set_tests_properties(onegen_source_controller_planar_rejection_test
-      onegen_source_controller_live_planar_rejection_test PROPERTIES TIMEOUT 60
-      ENVIRONMENT "QT_QPA_PLATFORM=offscreen;ONEGEN_SYNTHETIC_SCENARIO=PlanarPartial;QT_LOGGING_RULES=playground.device.acquisition.details.debug=false"
-      ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${_onegen_core_runtime_dir}")
+    find_package(Qt6 REQUIRED COMPONENTS Core)
+    add_executable(test_plugin_devices
+      Tests/test_plugin_devices.cpp
+      Utility/PlaygroundAdapter/Plugin/OneGenDevicePlugin.cpp)
+    target_include_directories(test_plugin_devices PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Plugin")
+    target_link_libraries(test_plugin_devices PRIVATE
+      OneGen::PlaygroundAdapter OneGen::Producer Playground::DevicePluginSDK
+      OneGenPluginPlaygroundRuntime Qt6::Core ${CMAKE_DL_LIBS})
+    add_dependencies(test_plugin_devices OneGenPlugin SyntheticGenTL FailingInitProducer)
+    add_test(NAME test_plugin_devices COMMAND test_plugin_devices
+      $<TARGET_FILE:SyntheticGenTL> $<TARGET_FILE:FailingInitProducer>)
+    set_tests_properties(test_plugin_devices PROPERTIES TIMEOUT 120
+      ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    add_test(NAME test_plugin_devices_gev COMMAND test_plugin_devices
+      $<TARGET_FILE:SyntheticGenTL> $<TARGET_FILE:FailingInitProducer>)
+    set_tests_properties(test_plugin_devices_gev PROPERTIES TIMEOUT 120
+      ENVIRONMENT "QT_QPA_PLATFORM=offscreen;ONEGEN_SYNTHETIC_INTERFACE_TYPE=GEV")
+    if(ONEGEN_GENICAM_RUNTIME_FILES)
+      list(GET ONEGEN_GENICAM_RUNTIME_FILES 0 _onegen_core_runtime_file)
+      get_filename_component(_onegen_core_runtime_dir "${_onegen_core_runtime_file}" DIRECTORY)
+      set_tests_properties(test_plugin_devices test_plugin_devices_gev PROPERTIES ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${_onegen_core_runtime_dir}")
+    endif()
+    target_compile_options(test_plugin_devices PRIVATE
+      $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>
+      $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
   endif()
 endif()

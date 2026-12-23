@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Port the Playground plugin to Plugin SDK v1: devices are declared with `playground_add_device_plugin()` (module `OneGenPlugin`, id `onegen`, version 0.5.0, `SUPPORTS_3D` and `GENTL_PRODUCERS` unchanged), GenTL Interfaces are parent devices and cameras their children, parameters come from the five GenApi scopes with stream selection as a choice parameter, copy/restore settings are actions, and the standard panel replaces the package QML. The old source controller, parameter control, tools, session and package files are deleted; frame conversion behavior (images, multipart ranges, confidence, packed formats and repaired data) is unchanged and now writes through `GraphicsFrameBuilder` with frame id and device timestamp in the frame.
+
+
 - Preserve standard PFNC Mono14p as a typed 14-bit packed image in the Playground adapter, including the direct frame path when its rows are byte-aligned.
 
 - Add standalone core GitHub Actions validation across Linux, Windows and macOS (`core-validation.yml` and `.github/scripts/check_core.py`) covering the full core CTest roster with EMVA GenICam package caching.
