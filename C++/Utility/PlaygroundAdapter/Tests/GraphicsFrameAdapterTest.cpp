@@ -309,14 +309,22 @@ int main()
   const auto packed = oneGenGraphicsFrame(source, 9, localSource);
   assert(packed && packed->images().front().payload.pixelFormat == GraphicsImagePixelFormat::Mono10Packed);
 
-  source.stride = 7;
-  source.pixel_format = 0x010e0104; // PFNC Mono14p, four pixels in seven bytes.
-  source.payload.assign({1, 2, 3, 4, 5, 6, 7});
-  const auto packed14 = oneGenGraphicsFrame(source, 9, localSource);
-  assert(packed14 && packed14->hasImage());
-  const auto& packed14Image = packed14->images().front().payload;
-  assert(packed14Image.pixelFormat == GraphicsImagePixelFormat::Mono14Packed && packed14Image.declaredMonoSourceBits == 14);
-  assert(packed14Image.width == 4 && packed14Image.height == 1);
+  source.pixel_format = 0x010e0104; // PFNC Mono14p.
+  const std::array<std::uint8_t, 7> mono14Bytes{1, 2, 3, 4, 5, 6, 7};
+  // Owned publication accepts both a byte-aligned group and a partial final byte.
+  for (const auto width : {4U, 3U}) {
+    source.width = width;
+    source.stride = (width * 14U + 7U) / 8U;
+    source.payload.assign(mono14Bytes.begin(), mono14Bytes.begin() + source.stride);
+    const auto packed14 = oneGenGraphicsFrame(source, 9, localSource);
+    assert(packed14 && packed14->hasImage());
+    const auto& image = packed14->images().front().payload;
+    assert(image.pixelFormat == GraphicsImagePixelFormat::Mono14Packed && image.declaredMonoSourceBits == 14);
+    assert(image.bitAlignment == GraphicsImageBitAlignment::Packed);
+    assert(image.width == static_cast<int>(width) && image.height == 1);
+    assert(image.pixels.size() == source.payload.size());
+    assert(std::equal(image.pixels.begin(), image.pixels.end(), source.payload.begin()));
+  }
 
   source.width = 2;
   source.stride = 12;
