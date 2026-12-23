@@ -85,8 +85,8 @@ private:
     std::string restoreRefused(int module) override;
 
     /** Cameras of this Interface opened by the SDK tree; changed only by real open/close. */
-    void cameraOpened() { openCameras_.fetch_add(1); }
-    void cameraClosed() { openCameras_.fetch_sub(1); }
+    void cameraOpened();
+    void cameraClosed();
     [[nodiscard]] bool camerasOpen() const { return openCameras_.load() > 0; }
 
     friend class CameraDevice;

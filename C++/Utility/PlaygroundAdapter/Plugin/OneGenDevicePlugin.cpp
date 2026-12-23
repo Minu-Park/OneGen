@@ -618,16 +618,11 @@ void CameraDevice::applyAcquisitionMode(bool single)
 
 namespace {
 
+/** A frame whose memory the producer fills before its layout is known. */
 struct DirectSlot {
-    alignas(GraphicsFrameBuilder) unsigned char storage[sizeof(GraphicsFrameBuilder)];
-    GraphicsFrameBuilder* builder = nullptr;
+    GraphicsFrameBuilder builder;
     std::uint8_t* destination = nullptr;
     std::size_t destinationBytes = 0;
-
-    ~DirectSlot()
-    {
-        if (builder) builder->~GraphicsFrameBuilder();
-    }
 };
 
 }  // namespace
@@ -638,27 +633,25 @@ void CameraDevice::configureDirectSink()
     try {
         payload = lease_->payload_size();
     } catch (const std::exception& error) {
-        log(playground::LogLevel::Warning, std::string("direct frame path unavailable: ") + error.what());
+        log(playground::LogLevel::Warning, std::string("The direct frame path is unavailable: ") + error.what());
         return;
     }
     if (payload == 0U)
     {
-        log(playground::LogLevel::Warning, "direct frame path unavailable: Stream payload size is unavailable.");
+        log(playground::LogLevel::Warning, "The direct frame path is unavailable: the stream reports no payload size.");
         return;
     }
-    auto provider = [this](std::size_t bytes) -> producer::DirectLeaseSink::DestinationReservation {
+    // Why the last reservation failed. The producer tries again until a frame comes that it has to
+    // drop; only that frame is reported. Both happen on its acquisition thread.
+    const auto refusal = std::make_shared<GraphicsFrameError>(GraphicsFrameError::NoReadyCredit);
+    auto provider = [this, refusal](std::size_t bytes) -> producer::DirectLeaseSink::DestinationReservation {
         using DestinationReservation = producer::DirectLeaseSink::DestinationReservation;
         using DestinationStatus = producer::DirectLeaseSink::DestinationStatus;
-        auto slot = std::make_shared<DirectSlot>();
-        slot->builder = new (slot->storage) GraphicsFrameBuilder(frameBuilder());
-        slot->destination = slot->builder->reserve(bytes);
-        slot->destinationBytes = bytes;
+        std::shared_ptr<DirectSlot> slot(new DirectSlot{frameBuilder(), nullptr, bytes});
+        slot->destination = slot->builder.reserve(bytes);
         if (!slot->destination)
         {
-            GraphicsResult<GraphicsFrame> failed = slot->builder->publish();
-            slot->builder->~GraphicsFrameBuilder();
-            slot->builder = nullptr;
-            deliver(failed);
+            *refusal = slot->builder.publish().error();
             return {DestinationStatus::Busy, {}, {}};
         }
         std::span<std::uint8_t> writable(slot->destination, bytes);
@@ -669,20 +662,19 @@ void CameraDevice::configureDirectSink()
         throw DeviceError(error.empty() ? "The direct frame path could not be attached." : error,
                           DeviceErrorKind::Failed);
     lease_->set_shared_frame_callback([this](const producer::SharedFrame& frame) { onDirectFrame(frame); });
-    lease_->set_slot_exhausted_callback(
-        [this] { frameFailed("The frame was dropped because all frame buffers are still in use."); });
+    lease_->set_slot_exhausted_callback([this, refusal] { deliver(*refusal); });
 }
 
 void CameraDevice::handleConversion(const OneGenConversion& conversion, const Frame& source)
 {
     if (source.buffer_info.incomplete)
-        log(playground::LogLevel::Warning, "incomplete frame.");
+        log(playground::LogLevel::Warning, "The frame is incomplete.");
     if (conversion.frame)
     {
         if (conversion.anomalies.total() != 0U)
-            log(playground::LogLevel::Warning, "frame fitted and published with anomalies.");
+            log(playground::LogLevel::Warning, "The frame did not match its description and was fitted.");
         if (!conversion.rejection.empty())
-            log(playground::LogLevel::Warning, "frame retained with rejected parts: " + conversion.rejection);
+            log(playground::LogLevel::Warning, "The frame is shown without its rejected parts: " + conversion.rejection);
         deliver(conversion.frame);
         return;
     }
@@ -714,10 +706,10 @@ void CameraDevice::onDirectFrame(const producer::SharedFrame& shared)
 {
     if (!shared.lease) return;
     auto* slot = static_cast<DirectSlot*>(shared.lease->owner().get());
-    if (!slot || !slot->builder || !slot->destination) return;
+    if (!slot || !slot->destination) return;
     const Frame& metadata = shared.lease->metadata();
     OneGenConversion conversion = oneGenFillDirectFrame(
-        *slot->builder, metadata, slot->destination,
+        slot->builder, metadata, slot->destination,
         slot->destinationBytes, shared.lease->bytes().size());
     handleConversion(conversion, metadata);
 }
@@ -775,7 +767,17 @@ void CameraDevice::stop()
     }
     else if (lease_)
     {
-        lease_->stop();
+        // A stop that fails must not keep the sink, or no later Live could attach one.
+        try
+        {
+            lease_->stop();
+        }
+        catch (...)
+        {
+            capturing_.store(false);
+            lease_->detach_lease_sink();
+            throw;
+        }
         lease_->detach_lease_sink();
     }
     capturing_.store(false);
@@ -809,6 +811,17 @@ FeatureNode InterfaceDevice::readNode(int module, const std::string& name)
     return node;
 }
 
+void InterfaceDevice::cameraOpened()
+{
+    // The Interface settings can be written only while no camera is open.
+    if (openCameras_.fetch_add(1) == 0) parametersChanged();
+}
+
+void InterfaceDevice::cameraClosed()
+{
+    if (openCameras_.fetch_sub(1) == 1) parametersChanged();
+}
+
 void InterfaceDevice::writeNode(int module, const std::string& name, ParameterType type,
                                 const ParameterValue& value)
 {
@@ -822,6 +835,7 @@ void InterfaceDevice::writeNode(int module, const std::string& name, ParameterTy
     } catch (const std::exception& error) {
         throw DeviceError(error.what(), DeviceErrorKind::Failed);
     }
+    parametersChanged(); // The coordinator reports no change of these modules.
 }
 
 void InterfaceDevice::runNode(int module, const std::string& name)
@@ -835,6 +849,7 @@ void InterfaceDevice::runNode(int module, const std::string& name)
     } catch (const std::exception& error) {
         throw DeviceError(error.what(), DeviceErrorKind::Failed);
     }
+    parametersChanged(); // The coordinator reports no change of these modules.
 }
 
 std::string InterfaceDevice::saveFeatures(int module)
@@ -898,7 +913,7 @@ void OneGenPlugin::forwardLog(onegen::LogLevel level, std::string_view message) 
         if (!logInstance_ || level == onegen::LogLevel::Debug) return;
         logInstance_->log(level == onegen::LogLevel::Warning ? playground::LogLevel::Warning
                                                              : playground::LogLevel::Info,
-                          "" + std::string(message));
+                          std::string(message));
     } catch (...) {
     }
 }
@@ -941,7 +956,7 @@ std::vector<playground::DeviceInfo> OneGenPlugin::findDevices()
 
     {
         std::ostringstream summary;
-        summary << "camera search completed: status="
+        summary << "Camera search completed: status="
                 << (result.failures.empty() ? "succeeded"
                     : result.devices.empty() && result.failures.size() >= result.total_producers
                           && result.total_producers != 0U ? "failed" : "partial")
