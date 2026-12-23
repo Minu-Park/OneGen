@@ -32,17 +32,39 @@ namespace onegen::sdkplugin {
 /** State shared by the plugin object and every device it created. */
 struct SharedState {
     std::shared_ptr<producer::Coordinator> coordinator;
-    mutable std::mutex mutex;
-    /** Open cameras per producer-scoped Interface (producer key + '\0' + interface id). */
-    std::map<std::string, int> openCameras;
+};
 
-    void cameraOpened(const std::string& interfaceKey);
-    void cameraClosed(const std::string& interfaceKey);
-    [[nodiscard]] bool camerasOpen(const std::string& interfaceKey) const;
+/**
+ * @brief Common GenApi parameter declaration and module-settings actions.
+ *
+ * The endpoint differs (camera lease versus Interface coordinator); reads, writes and
+ * commands of one node are observed live, never cached across calls.
+ */
+class GenApiDevice : public playground::Device {
+protected:
+    GenApiDevice() = default;
+
+    /** Observes one node now; throws DeviceError when it cannot be observed. */
+    virtual FeatureNode readNode(int module, const std::string& name) = 0;
+    /** Writes one parameter through the checked setter path. */
+    virtual void writeNode(int module, const std::string& name, playground::ParameterType type,
+                           const playground::ParameterValue& value) = 0;
+    /** Executes one command node. */
+    virtual void runNode(int module, const std::string& name) = 0;
+    virtual std::string scopeFor(int module) = 0;
+    virtual bool paramWritable(int module, const FeatureNode& node);
+    virtual std::string saveFeatures(int module) = 0;
+    virtual void loadFeatures(int module, const std::string& settings) = 0;
+    virtual std::string restoreRefused(int module);
+
+    void declareTree(int module, const FeatureNode& root);
+    void declareNode(int module, const FeatureNode& node, const std::vector<std::string>& group);
+    /** Declares the copy/restore module-settings actions for the given module choices. */
+    void addSettingsActions(const std::vector<std::string>& modules);
 };
 
 /** One GenTL Interface: it holds the Interface and System/TL parameters and captures nothing. */
-class InterfaceDevice final : public playground::Device {
+class InterfaceDevice final : public GenApiDevice {
 public:
     InterfaceDevice(std::shared_ptr<SharedState> shared, InterfaceInfo info);
 
@@ -51,25 +73,32 @@ private:
     void close() override;
     void start(playground::CaptureMode mode) override;
     void stop() override;
-    void beforeReading() override;
 
-    const InterfaceInfo& interfaceInfo() const { return info_; }
-    [[nodiscard]] std::string interfaceKey() const;
-    void declareModule(int module, const FeatureNode& root, const std::string& scope);
-    void declareNode(int module, const std::string& scope, const FeatureNode& node,
-                     const std::vector<std::string>& group);
+    FeatureNode readNode(int module, const std::string& name) override;
+    void writeNode(int module, const std::string& name, playground::ParameterType type,
+                   const playground::ParameterValue& value) override;
+    void runNode(int module, const std::string& name) override;
+    std::string scopeFor(int module) override;
+    bool paramWritable(int module, const FeatureNode& node) override;
+    std::string saveFeatures(int module) override;
+    void loadFeatures(int module, const std::string& settings) override;
+    std::string restoreRefused(int module) override;
+
+    /** Cameras of this Interface opened by the SDK tree; changed only by real open/close. */
+    void cameraOpened() { openCameras_.fetch_add(1); }
+    void cameraClosed() { openCameras_.fetch_sub(1); }
+    [[nodiscard]] bool camerasOpen() const { return openCameras_.load() > 0; }
+
+    friend class CameraDevice;
 
     std::shared_ptr<SharedState> shared_;
     InterfaceInfo info_;
-    std::map<std::string, FeatureNode> interfaceNodes_;
-    std::map<std::string, FeatureNode> systemNodes_;
-    std::string interfaceError_;
-    std::string systemError_;
-    bool cacheValid_ = false;
+    std::atomic<int> openCameras_{0};
+    bool opened_ = false;
 };
 
 /** One GenTL camera: RemoteDevice, DataStream and Device parameters over one lease. */
-class CameraDevice final : public playground::Device {
+class CameraDevice final : public GenApiDevice {
 public:
     CameraDevice(std::shared_ptr<SharedState> shared, DeviceInfo device, InterfaceInfo interface);
 
@@ -78,16 +107,18 @@ private:
     void close() override;
     void start(playground::CaptureMode mode) override;
     void stop() override;
-    void beforeReading() override;
 
-    [[nodiscard]] std::string interfaceKey() const;
+    FeatureNode readNode(int module, const std::string& name) override;
+    void writeNode(int module, const std::string& name, playground::ParameterType type,
+                   const playground::ParameterValue& value) override;
+    void runNode(int module, const std::string& name) override;
+    std::string scopeFor(int module) override;
+    std::string saveFeatures(int module) override;
+    void loadFeatures(int module, const std::string& settings) override;
+
     [[nodiscard]] std::string streamScope() const;
     void setStreamScope(const std::string& scope);
     void declareCameraParameters();
-    void declareModule(int module, const FeatureNode& root, const std::string& scope);
-    void declareNode(int module, const std::string& scope, const FeatureNode& node,
-                     const std::vector<std::string>& group);
-    [[nodiscard]] FeatureNode readNode(int module, const std::string& name);
     void evaluateCaptureAvailability();
     void applyAcquisitionMode(bool single);
     void configureDirectSink();
@@ -96,24 +127,21 @@ private:
     void onDirectFrame(const producer::SharedFrame& frame);
     void handleConversion(const OneGenConversion& conversion, const Frame& source);
     void showError(const std::string& message, bool clear);
+    [[nodiscard]] InterfaceDevice* interfaceDevice();
 
     std::shared_ptr<SharedState> shared_;
     DeviceInfo device_;
     InterfaceInfo interface_;
     std::shared_ptr<producer::Lease> lease_;
+    /** True only between this camera's successful open and its close. */
+    bool counted_ = false;
 
     std::atomic<bool> capturing_{false};
     std::atomic<bool> singleStop_{false};
     std::atomic<bool> modeSingle_{false};
     std::thread singleThread_;
     std::atomic<std::uint64_t> sequence_{0};
-    std::atomic<std::uint64_t> fittedFrames_{0};
-    std::atomic<std::uint64_t> rejectedFrames_{0};
-    std::atomic<std::uint64_t> incompleteFrames_{0};
 
-    producer::ParameterScopeSnapshot readCache_;
-    bool readCacheValid_ = false;
-    std::vector<DataStreamInfo> streams_;
     mutable std::mutex scopeMutex_;
     std::string streamScope_;
 };
@@ -135,6 +163,7 @@ private:
     /** Core diagnostic sink; one plugin object exists per worker process. */
     static void forwardLog(onegen::LogLevel level, std::string_view message) noexcept;
     static OneGenPlugin* logInstance_;
+
     std::shared_ptr<SharedState> shared_;
     std::mutex mutex_;
     std::map<std::string, InterfaceInfo> interfacesById_;

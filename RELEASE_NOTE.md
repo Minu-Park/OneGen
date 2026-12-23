@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Port the Playground plugin to Plugin SDK v1: devices are declared with `playground_add_device_plugin()` (module `OneGenPlugin`, id `onegen`, version 0.5.0, `SUPPORTS_3D` and `GENTL_PRODUCERS` unchanged), GenTL Interfaces are parent devices and cameras their children, parameters come from the five GenApi scopes with stream selection as a choice parameter, copy/restore settings are actions, and the standard panel replaces the package QML. The old source controller, parameter control, tools, session and package files are deleted; frame conversion behavior (images, multipart ranges, confidence, packed formats and repaired data) is unchanged and now writes through `GraphicsFrameBuilder` with frame id and device timestamp in the frame.
+- Port the Playground plugin to Plugin SDK v1: devices are declared with `playground_add_device_plugin()` (module `OneGenPlugin`, id `onegen`, version 0.5.0, `SUPPORTS_3D` and `GENTL_PRODUCERS` unchanged, subtitle `GenTL / GenApi`), GenTL Interfaces are parent devices and cameras their children with readable producer/interface/device ids, parameters come from the five GenApi scopes with stream selection as a choice parameter, copy/restore settings are actions, and the standard panel replaces the package QML. The old source controller, parameter control, tools, session and package files are deleted; frame conversion behavior (images, multipart ranges, confidence, packed formats and repaired data) is unchanged and now writes through `GraphicsFrameBuilder` with frame id and device timestamp in the frame.
 
 
 - Preserve standard PFNC Mono14p as a typed 14-bit packed image in the Playground adapter, including the direct frame path when its rows are byte-aligned.
