@@ -40,10 +40,18 @@ public:
 
   /** Reopens the selected GenTL stream and allocates buffers for the current feature state. */
   void prepare();
-  /** Acquires n frames. Control operations such as trigger remain available while waiting. */
+  /**
+   * Acquires n frames. Control operations such as trigger remain available while waiting. The
+   * frames are returned also when the acquisition did not end cleanly; stop() then throws why.
+   */
   std::vector<Frame> single(std::size_t n);
   void live();
   void trigger();
+  /**
+   * Ends Single or Live. Throws when the camera or the producer did not end the last acquisition
+   * cleanly, once and after the whole cleanup; the next acquisition then opens a new stream.
+   * Stopping again, or stopping a camera that no longer answers, does not throw.
+   */
   void stop();
   bool is_live() const;
   /** Reports active Single or Live acquisition before stream reconfiguration. */

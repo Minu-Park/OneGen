@@ -89,6 +89,7 @@ public:
   void grab_one(const FrameFn& deliver);
   void live();
   void trigger();
+  /** @brief Ends Single or Live. Throws when it did not end cleanly, after the whole cleanup. */
   void stop();
   /** @brief Owned frames: layouts the direct path cannot represent, or no attached lease sink. */
   void set_frame_callback(FrameFn cb);

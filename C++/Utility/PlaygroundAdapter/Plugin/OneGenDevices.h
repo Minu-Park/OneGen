@@ -123,6 +123,8 @@ private:
     void applyAcquisitionMode(bool single);
     void configureDirectSink();
     void runSingle();
+    /** Stops the lease and joins the Single. Returns why the camera did not stop cleanly, or nothing. */
+    [[nodiscard]] std::string endAcquisition();
     void onOwnedFrame(const Frame& frame);
     void onDirectFrame(const producer::SharedFrame& frame);
     void handleConversion(const OneGenConversion& conversion, const Frame& source);

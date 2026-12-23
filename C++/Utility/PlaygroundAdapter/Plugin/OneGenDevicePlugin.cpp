@@ -553,11 +553,8 @@ void CameraDevice::open()
 void CameraDevice::close()
 {
     singleStop_.store(true);
-    if (lease_)
-    {
-        try { lease_->stop(); } catch (...) {}
-    }
-    if (singleThread_.joinable()) singleThread_.join();
+    if (const auto failure = endAcquisition(); !failure.empty())
+        log(playground::LogLevel::Warning, failure);
     if (lease_)
     {
         try { lease_->detach_lease_sink(); } catch (...) {}
@@ -754,33 +751,38 @@ void CameraDevice::start(CaptureMode mode)
     singleThread_ = std::thread([this] { runSingle(); });
 }
 
+std::string CameraDevice::endAcquisition()
+{
+    std::string failure;
+    const auto stopLease = [this, &failure] {
+        if (!lease_) return;
+        try {
+            lease_->stop();
+        } catch (const std::exception& error) {
+            failure = error.what();
+        } catch (...) {
+            failure = "The camera did not stop cleanly.";
+        }
+    };
+    stopLease();
+    if (singleThread_.joinable())
+    {
+        singleThread_.join();
+        // A Single that was just starting or ending may have failed to end after the first stop.
+        if (failure.empty()) stopLease();
+    }
+    return failure;
+}
+
 void CameraDevice::stop()
 {
-    if (modeSingle_.load())
-    {
-        singleStop_.store(true);
-        if (lease_)
-        {
-            try { lease_->stop(); } catch (...) {}
-        }
-        if (singleThread_.joinable()) singleThread_.join();
-    }
-    else if (lease_)
-    {
-        // A stop that fails must not keep the sink, or no later Live could attach one.
-        try
-        {
-            lease_->stop();
-        }
-        catch (...)
-        {
-            capturing_.store(false);
-            lease_->detach_lease_sink();
-            throw;
-        }
-        lease_->detach_lease_sink();
-    }
+    const bool single = modeSingle_.load();
+    if (single) singleStop_.store(true);
+    const auto failure = endAcquisition();
+    // Also after a stop that failed, or no later Live could attach a sink.
+    if (!single && lease_) lease_->detach_lease_sink();
     capturing_.store(false);
+    if (!failure.empty()) throw DeviceError(failure, DeviceErrorKind::Failed);
 }
 
 // InterfaceDevice ----------------------------------------------------------------------------------

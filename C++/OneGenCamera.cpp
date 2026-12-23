@@ -272,6 +272,10 @@ struct Camera::Impl {
   std::vector<Frame::ComponentIdentity> components;
   std::size_t buffer_capacity = 0;
   bool acquiring = false;
+  /** Why the last acquisition did not end cleanly. stop() reports it once. */
+  std::string stop_error;
+  /** The producer did not end the acquisition, so the next one needs a newly opened stream. */
+  bool stream_stuck = false;
   struct FeatureEvent {
     GenTL::EVENT_HANDLE event;
     GenTL::PORT_HANDLE module;
@@ -295,13 +299,15 @@ struct Camera::Impl {
   }
 
   void release_stream();
-  void stop_acquisition();
+  /** Ends the acquisition with its whole cleanup. Returns what failed; empty after a clean end. */
+  std::string stop_acquisition();
+  /** Reads from the camera. A camera that is gone cannot be told to stop. */
+  bool camera_answers();
   void prepare_stream();
   void start_stream(uint64_t n_frames);
   std::size_t payload_size();
   Frame grab_one(uint64_t timeout_ms);
   detail::AcquisitionContext context();
-  void cmd(const char* name);
   bool try_trigger();
   void set_locked(int64_t v);
   void snapshot_scan3d_geometry();
@@ -598,15 +604,6 @@ void Camera::open_impl(std::string_view query, std::string_view producer, std::s
       hit->producer->active_devices[hit->if_id]);
 }
 
-void Camera::Impl::cmd(const char* name) {
-  auto n = features.find(name);
-  if (!n.valid()) return;
-  try {
-    n.execute();
-  } catch (...) {
-  }
-}
-
 bool Camera::Impl::try_trigger() {
   auto trigger = features.find("TriggerSoftware");
   if (!trigger.valid() || !trigger.is_writable()) return false;
@@ -644,7 +641,22 @@ void Camera::Impl::snapshot_scan3d_geometry() {
   catch (...) { throw Error("ComponentSelector could not be restored"); }
 }
 
-void Camera::Impl::stop_acquisition() {
+bool Camera::Impl::camera_answers() {
+  if (!g || !hport) return true;
+  std::uint32_t value = 0;
+  std::size_t size = sizeof(value);
+  switch (g->GCReadPort(hport, 0, &value, &size)) {
+    case GenTL::GC_ERR_IO:
+    case GenTL::GC_ERR_TIMEOUT:
+    case GenTL::GC_ERR_NOT_AVAILABLE:
+    case GenTL::GC_ERR_INVALID_HANDLE:
+      return false;
+    default:
+      return true;
+  }
+}
+
+std::string Camera::Impl::stop_acquisition() {
   ConnectTiming timing("acquisition-stop");
   stop_live = true;
   if (direct_sink) direct_sink->wake();
@@ -653,30 +665,60 @@ void Camera::Impl::stop_acquisition() {
     live_thread.join();
   live = false;
 
-  if (!g || !hds || !acquiring) return;
-  try {
-    cmd("AcquisitionStop");
-  } catch (...) {
-  }
-  g->DSStopAcquisition(hds, GenTL::ACQ_STOP_FLAGS_DEFAULT);
+  if (!g || !hds || !acquiring) return {};
+  // Every step runs, whatever the ones before it did.
+  std::string failures;
+  const auto attempt = [&failures](const char* step, const auto& work) {
+    std::string failure;
+    try {
+      work();
+      return true;
+    } catch (const std::exception& error) {
+      failure = error.what();
+    } catch (...) {
+      failure = "unknown error";
+    }
+    if (!failures.empty()) failures += "; ";
+    if (failure.find(step) == std::string::npos) failures += std::string(step) + ": ";
+    failures += failure;
+    return false;
+  };
+  attempt("AcquisitionStop", [this] {
+    // A camera that ended a Single by itself may refuse the command.
+    auto command = features.find("AcquisitionStop");
+    if (command.valid() && command.is_writable()) command.execute();
+  });
+  const bool stopped = attempt("DSStopAcquisition", [this] {
+    const auto result = g->DSStopAcquisition(hds, GenTL::ACQ_STOP_FLAGS_DEFAULT);
+    // Producers answer RESOURCE_IN_USE when a counted acquisition has already ended.
+    if (result != GenTL::GC_ERR_RESOURCE_IN_USE) g->check(result, "DSStopAcquisition");
+  });
   timing.mark("AcquisitionStop-and-DSStopAcquisition");
-  g->DSFlushQueue(hds, GenTL::ACQ_QUEUE_ALL_TO_INPUT);
+  const bool flushed = attempt("DSFlushQueue", [this] {
+    g->check(g->DSFlushQueue(hds, GenTL::ACQ_QUEUE_ALL_TO_INPUT), "DSFlushQueue");
+  });
   timing.mark("DSFlushQueue");
-  if (hev) {
-    g->GCUnregisterEvent(hds, GenTL::EVENT_NEW_BUFFER);
-    hev = nullptr;
-  }
+  const bool unregistered = !hev || attempt("GCUnregisterEvent", [this] {
+    g->check(g->GCUnregisterEvent(hds, GenTL::EVENT_NEW_BUFFER), "GCUnregisterEvent");
+  });
+  hev = nullptr;
   acquiring = false;
+  stream_stuck = !stopped || !flushed || !unregistered;
   timing.mark("event-unregister");
-  try {
-    set_locked(0);
-  } catch (...) {
-  }
+  attempt("TLParamsLocked", [this] { set_locked(0); });
   timing.mark("unlock-parameters");
+  if (failures.empty()) return failures;
+  if (!camera_answers()) {
+    stage_log_warning("acquisition stop: device=%s no longer answers: %s", info.id.c_str(),
+                      failures.c_str());
+    return {};
+  }
+  stage_log_warning("acquisition stop: device=%s: %s", info.id.c_str(), failures.c_str());
+  return failures;
 }
 
 void Camera::Impl::release_stream() {
-  stop_acquisition();
+  (void)stop_acquisition();
   if (!g || !hds) return;
   clear_feature_events(hds);
   stream_features.detach();
@@ -694,10 +736,15 @@ void Camera::Impl::release_stream() {
   buffer_capacity = 0;
   g->DSClose(hds);
   hds = nullptr;
+  stream_stuck = false;
 }
 
 void Camera::close() {
-  stop();
+  try {
+    stop();
+  } catch (const Error&) {
+    // stop() finished its cleanup and logged the reason; closing ends the stream in any case.
+  }
   if (!impl_->opened) return;
   auto* og = impl_->owner->impl_.get();
   std::lock_guard<std::recursive_mutex> lk(og->mu);
@@ -732,6 +779,7 @@ void Camera::close() {
 void Camera::Impl::prepare_stream() {
   ConnectTiming timing("stream-prepare");
   if (!opened || !g) throw Error("stream: camera not open");
+  if (stream_stuck && !acquiring) release_stream();
   if (hds) return;
 
   uint32_t ns = 0;
@@ -820,8 +868,8 @@ std::size_t Camera::Impl::payload_size() {
 }
 
 void Camera::Impl::start_stream(uint64_t n_frames) {
+  stop_error.clear();
   prepare_stream();
-  if (acquiring) stop_acquisition();
   if (payload_size() > buffer_capacity) {
     release_stream();
     prepare_stream();
@@ -849,7 +897,8 @@ void Camera::Impl::start_stream(uint64_t n_frames) {
     auto acquisition_start = features.find("AcquisitionStart");
     if (acquisition_start.valid()) acquisition_start.execute();
   } catch (...) {
-    stop_acquisition();
+    // The reason of the failed start is the one to report.
+    (void)stop_acquisition();
     if (hev) {
       g->GCUnregisterEvent(hds, GenTL::EVENT_NEW_BUFFER);
       hev = nullptr;
@@ -1484,7 +1533,8 @@ std::vector<Frame> Camera::single(std::size_t n) {
   }
   {
     std::lock_guard<std::mutex> lk(impl_->acq_mu);
-    impl_->stop_acquisition();
+    auto failure = impl_->stop_acquisition();
+    if (!failure.empty()) impl_->stop_error = std::move(failure);
   }
   timing.mark("stop-before-return");
   if (error) std::rethrow_exception(error);
@@ -1509,13 +1559,14 @@ void Camera::live() {
   if (impl_->live.load()) return;
   std::lock_guard<std::mutex> lk(impl_->acq_mu);
   if (impl_->acquiring) throw Error("live: acquisition is active");
-  impl_->stop_live = false;
   try {
     impl_->start_stream(GENTL_INFINITE);
   } catch (...) {
     impl_->release_stream();
     throw;
   }
+  // Only now: opening the stream anew ends what ran on the old one, which asks a Live to stop.
+  impl_->stop_live = false;
   impl_->live = true;
   try {
     auto direct_sink = impl_->direct_sink;
@@ -1598,7 +1649,7 @@ void Camera::live() {
     });
   } catch (...) {
     impl_->live = false;
-    impl_->stop_acquisition();
+    (void)impl_->stop_acquisition();
     throw;
   }
 }
@@ -1618,7 +1669,10 @@ void Camera::stop() {
     if (impl_->g && impl_->hev) impl_->g->EventKill(impl_->hev);
     return;
   }
-  impl_->stop_acquisition();
+  auto failure = impl_->stop_acquisition();
+  if (failure.empty()) failure = std::move(impl_->stop_error);
+  impl_->stop_error.clear();
+  if (!failure.empty()) throw Error("The camera did not stop cleanly: " + failure);
 }
 
 }  // namespace onegen

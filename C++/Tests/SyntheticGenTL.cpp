@@ -205,6 +205,7 @@ struct EventData {
 struct StreamData {
   std::string id = "stream0";
   bool grabbing = false;
+  bool stuck = false;
   bool finite = false;
   std::uint64_t remaining = 0;
   std::uint64_t frame_counter = 0;
@@ -291,6 +292,17 @@ bool g_test_block_armed = false;
 bool g_test_block_entered = false;
 bool g_test_block_release = true;
 
+/** What a stop of the camera meets. Guarded by g_mutex. */
+enum class StopFailure : std::uint32_t {
+  None = 0,
+  Stream = 1,       // DSStopAcquisition fails and the stream stays busy until it is closed.
+  Command = 2,      // The camera refuses AcquisitionStop.
+  AlreadyEnded = 3, // DSStopAcquisition answers that the counted acquisition has ended.
+  Lost = 4,         // Nothing reaches the camera any more.
+};
+StopFailure g_test_stop_failure = StopFailure::None;
+bool g_test_no_frames = false;
+
 void resetTestStateLocked() {
   g_test_read_counts.clear();
   g_test_tag_totals.clear();
@@ -299,6 +311,11 @@ void resetTestStateLocked() {
   g_test_block_armed = false;
   g_test_block_entered = false;
   g_test_block_release = true;
+}
+
+/** True for the port of a camera that nothing reaches any more. */
+bool cameraLost(const HandleBase& handle) {
+  return g_test_stop_failure == StopFailure::Lost && handle.tag == 4 && handle.module == "Device";
 }
 
 void testReadBegin(const HandleBase& handle, const std::uint64_t address) {
@@ -937,7 +954,7 @@ void fillFrame(BufferData& buffer, std::uint64_t frame, std::uint32_t device = 0
 }
 
 bool acquireReady(const StreamData& stream) {
-  if (!stream.grabbing) return false;
+  if (!stream.grabbing || g_test_no_frames) return false;
   if (stream.finite && stream.remaining == 0) return false;
   return !stream.input.empty();
 }
@@ -1077,7 +1094,12 @@ GC_ERROR writeRegister(const std::string& device, std::uint64_t address, const v
       }
       return GC_ERR_SUCCESS;
     case acquisition_start_register:
+      return GC_ERR_SUCCESS;
     case acquisition_stop_register:
+      if (g_test_stop_failure == StopFailure::Command) {
+        setLastError(GC_ERR_ERROR, "The camera refused the command.");
+        return GC_ERR_ERROR;
+      }
       return GC_ERR_SUCCESS;
     case acquisition_mode_register:
       state.acquisition_mode = value;
@@ -1240,6 +1262,7 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE GCReadPort(PORT_HANDLE port, std::uint64_t addr
   std::lock_guard lock(g_mutex);
   if (!valid(port)) return GC_ERR_INVALID_HANDLE;
   auto& handle = *static_cast<HandleBase*>(port);
+  if (cameraLost(handle)) return GC_ERR_IO;
   testReadBegin(handle, address);
   if (address == 0) {
     const auto& xml = moduleXml(handle.module);
@@ -1268,6 +1291,7 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE GCWritePort(PORT_HANDLE port, std::uint64_t add
   std::lock_guard lock(g_mutex);
   if (!valid(port)) return GC_ERR_INVALID_HANDLE;
   auto& handle = *static_cast<HandleBase*>(port);
+  if (cameraLost(handle)) return GC_ERR_IO;
   if (handle.module == "Interface") {
     if (!buffer || !size || *size != 4) return GC_ERR_INVALID_PARAMETER;
     return GC_ERR_SUCCESS;
@@ -1732,6 +1756,7 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE DSStartAcquisition(DS_HANDLE stream, ACQ_START_
   const auto delay = parseUnsigned(std::getenv("ONEGEN_SYNTHETIC_ACQUISITION_DELAY_MS"), 0);
   if (delay) std::this_thread::sleep_for(std::chrono::milliseconds(delay));
   auto& state = deviceData(device).stream;
+  if (state.stuck) return GC_ERR_RESOURCE_IN_USE;
   state.grabbing = true;
   state.finite = count != GENTL_INFINITE;
   state.remaining = state.finite ? count : 0;
@@ -1748,11 +1773,18 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE DSStopAcquisition(DS_HANDLE stream, ACQ_STOP_FL
   std::lock_guard lock(g_mutex);
   if (!stream) return GC_ERR_INVALID_HANDLE;
   auto& state = deviceData(static_cast<DsHandle*>(stream)->id).stream;
+  if (g_test_stop_failure == StopFailure::Stream) {
+    state.stuck = true;
+    setLastError(GC_ERR_ERROR, "The stream did not stop.");
+    return GC_ERR_ERROR;
+  }
   state.grabbing = false;
   state.finite = false;
   state.remaining = 0;
   state.trigger_pending = 0;
   g_condition.notify_all();
+  if (g_test_stop_failure == StopFailure::AlreadyEnded) return GC_ERR_RESOURCE_IN_USE;
+  if (g_test_stop_failure == StopFailure::Lost) return GC_ERR_IO;
   return GC_ERR_SUCCESS;
 }
 
@@ -1956,6 +1988,24 @@ TEST_EXPORT void onegen_synthetic_test_set_capture_facts(std::uint32_t device,
 TEST_EXPORT void onegen_synthetic_test_clear_capture_facts(void) {
   std::lock_guard lock(g_mutex);
   g_test_capture_facts.clear();
+}
+
+/** Lets every following stop end as one value of StopFailure says. */
+TEST_EXPORT void onegen_synthetic_test_set_stop_failure(const std::uint32_t failure) {
+  std::lock_guard lock(g_mutex);
+  g_test_stop_failure = static_cast<StopFailure>(failure);
+}
+
+TEST_EXPORT int onegen_synthetic_test_is_grabbing(const std::uint32_t device) {
+  std::lock_guard lock(g_mutex);
+  return deviceData(deviceId(device)).stream.grabbing ? 1 : 0;
+}
+
+/** Withholds every frame, like a camera that waits for a trigger. */
+TEST_EXPORT void onegen_synthetic_test_set_no_frames(const int no_frames) {
+  std::lock_guard lock(g_mutex);
+  g_test_no_frames = no_frames != 0;
+  g_condition.notify_all();
 }
 
 TEST_EXPORT void onegen_synthetic_test_reset(void) {

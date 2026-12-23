@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Report a Single or Live that the camera or the producer did not end cleanly instead of showing a normal stop. The next start opens a new stream. Starting Live no longer ends at once when it had to open its stream anew, for example because the payload had grown.
+
 - Port the Playground plugin to Plugin SDK v1: devices are declared with `playground_add_device_plugin()` (module `OneGenPlugin`, id `onegen`, version 0.5.0, `SUPPORTS_3D` and `GENTL_PRODUCERS` unchanged, subtitle `GenTL / GenApi`), GenTL Interfaces are parent devices and cameras their children with readable producer/interface/device ids, parameters come from the five GenApi scopes with stream selection as a choice parameter, copy/restore settings are actions, and the standard panel replaces the package QML. The old source controller, parameter control, tools, session and package files are deleted; frame conversion behavior (images, multipart ranges, confidence, packed formats and repaired data) is unchanged and now writes through `GraphicsFrameBuilder` with frame id and device timestamp in the frame.
 
 
