@@ -1,12 +1,9 @@
 #include "OneGenGraphicsFrameAdapter.h"
 #include "Internal/CoordinateFormat.h"
 
-using graphics_frame_detail::GraphicsRangeFrameLayout;
-using graphics_frame_detail::GraphicsRangeWriteLayout;
 #include <algorithm>
 #include <array>
 #include <bit>
-
 #include <limits>
 #include <cmath>
 #include <cctype>
@@ -208,7 +205,7 @@ using PlanarReason = OneGenPlanarRejection::Reason;
 void notePart(const Report& report, const PlanarReason reason, const std::optional<std::size_t> part,
               const std::uint64_t reportedStride = 0, const std::uint64_t effectiveStride = 0,
               const std::uint64_t minimum = 0, const std::uint64_t readable = 0,
-              const std::uint64_t required = 0, const std::uint64_t storage = 0) noexcept
+              const std::uint64_t required = 0) noexcept
 {
   if (!report.enabled()) return;
   OneGenPlanarRejection evidence;
@@ -220,7 +217,6 @@ void notePart(const Report& report, const PlanarReason reason, const std::option
   evidence.minimumRowBytes = static_cast<std::size_t>(minimum);
   evidence.readableBytes = static_cast<std::size_t>(readable);
   evidence.requiredBytes = static_cast<std::size_t>(required);
-  evidence.requestedStorageBytes = static_cast<std::size_t>(storage);
   report.part(evidence);
 }
 
@@ -501,13 +497,8 @@ void writeAuxiliary(const AuxiliaryPart& source, const RangeChannels& channels,
   }
   if (!complete)
     notePart(report, PlanarReason::AuxiliaryLayoutRejected, source.index, part.stride, part.stride, 0,
-             part.payload.size(), 0);
+             part.payload.size());
 }
-
-struct RangeRejection {
-  OneGenPlanarRejection::Reason reason = OneGenPlanarRejection::Reason::JoinedRangeRejected;
-  std::size_t requestedStorageBytes = 0;
-};
 
 struct PlannedRangeSpec
 {
@@ -519,7 +510,7 @@ struct PlannedRangeSpec
   bool polar = false;
   bool project = false;
   AuxiliaryPlan auxiliary;
-  GraphicsRangeWriteLayout writePlan;
+  GraphicsRangeChannel channels = GraphicsRangeChannel::None;
   GraphicsLengthUnit lengthUnit = GraphicsLengthUnit::Millimeter;
   double xScale = 1.0;
   double yScale = 1.0;
@@ -534,6 +525,12 @@ struct PlannedRangeSpec
   std::size_t rowBytes = 0;
   std::string system;
 };
+
+/** A RangeFrame counts its samples in an int. The caller has checked that no dimension is zero. */
+[[nodiscard]] bool isRangeExtent(const onegen::Frame::Part& part) noexcept
+{
+  return part.height <= kIntMax / part.width;
+}
 
 /** Outcome of planning a part as a range. */
 enum class RangePlan {
@@ -553,13 +550,11 @@ enum class RangePlan {
                                          const AuxiliaryPlan& auxiliary,
                                          PlannedRangeSpec& out,
                                          const Report& report,
-                                         const std::optional<std::size_t> partIndex,
-                                         RangeRejection* evidence = nullptr)
+                                         const std::optional<std::size_t> partIndex)
 {
   const auto note = [&](PlanarReason reason, std::uint64_t reported = 0, std::uint64_t effective = 0,
-                        std::uint64_t minimum = 0, std::uint64_t required = 0, std::uint64_t storage = 0) {
-    notePart(report, reason, partIndex, reported, effective, minimum, part.payload.size(), required, storage);
-    if (evidence) { evidence->reason = reason; evidence->requestedStorageBytes = static_cast<std::size_t>(storage); }
+                        std::uint64_t minimum = 0, std::uint64_t required = 0) {
+    notePart(report, reason, partIndex, reported, effective, minimum, part.payload.size(), required);
   };
   const auto layout = onegen::coordinate_format(part.data_format);
   // Coord3D is a range whether the producer labels the part 3D, 2D, or unknown.
@@ -667,29 +662,20 @@ enum class RangePlan {
   if (part.payload.size() < required)
     note(PlanarReason::TruncatedPlane, part.stride, stride, row_bytes, required);
 
-  GraphicsRangeFrameLayout frameLayout;
-  frameLayout.width = static_cast<int>(part.width);
-  frameLayout.height = static_cast<int>(part.height);
-  frameLayout.channels.x = explicitXY;
-  frameLayout.channels.y = explicitXY;
-  frameLayout.channels.validMask = true;
-  frameLayout.channels.rangeRaw = hasRangeRaw;
-  frameLayout.channels.intensity = auxiliary.intensity;
-  frameLayout.channels.intensityRaw = auxiliary.intensity_raw;
-  frameLayout.channels.intensityValidMask = auxiliary.intensity_mask;
-  frameLayout.channels.confidence = auxiliary.confidence;
-  frameLayout.channels.confidenceRaw = auxiliary.confidence_raw;
-  frameLayout.channels.confidenceValidMask = auxiliary.confidence_mask;
-
-  const auto writePlan = planGraphicsRangeWrite(frameLayout);
-  if (!writePlan) {
-    if (writePlan.error() == GraphicsFrameError::Capacity) {
-      note(PlanarReason::RangeSizeLimitExceeded);
-      return RangePlan::TooLarge;
-    }
-    note(PlanarReason::RangeInvalidDimensions);
-    return RangePlan::Unplannable;
+  if (!isRangeExtent(part)) {
+    note(PlanarReason::RangeSizeLimitExceeded);
+    return RangePlan::TooLarge;
   }
+  GraphicsRangeChannel channels = GraphicsRangeChannel::ValidMask;
+  const auto add = [&channels](bool present, GraphicsRangeChannel channel) { if (present) channels |= channel; };
+  add(explicitXY, GraphicsRangeChannel::XY);
+  add(hasRangeRaw, GraphicsRangeChannel::RangeRaw);
+  add(auxiliary.intensity, GraphicsRangeChannel::Intensity);
+  add(auxiliary.intensity_raw, GraphicsRangeChannel::IntensityRaw);
+  add(auxiliary.intensity_mask, GraphicsRangeChannel::IntensityValidMask);
+  add(auxiliary.confidence, GraphicsRangeChannel::Confidence);
+  add(auxiliary.confidence_raw, GraphicsRangeChannel::ConfidenceRaw);
+  add(auxiliary.confidence_mask, GraphicsRangeChannel::ConfidenceValidMask);
 
   out = PlannedRangeSpec{};
   out.part = part;
@@ -702,7 +688,7 @@ enum class RangePlan {
   out.project = project;
   out.system = system;
   out.auxiliary = auxiliary;
-  out.writePlan = writePlan.value();
+  out.channels = channels;
   out.lengthUnit = lengthUnit;
   out.unitScale = unitScale;
   out.pixelEndianness = endianness;
@@ -728,28 +714,18 @@ enum class RangePlan {
   return RangePlan::Planned;
 }
 
-bool writeRangeSpec(const PlannedRangeSpec& spec,
-                    GraphicsFrameBuilder::Range& range,
-                    std::string* diagnostic = nullptr,
-                    RangeRejection* evidence = nullptr,
-                    const Report& report = {})
-{
-  using Reason = OneGenPlanarRejection::Reason;
-  const auto reject = [diagnostic, evidence](const std::string& reason,
-      Reason failedRule = Reason::JoinedRangeRejected,
-      std::size_t requestedStorage = 0) {
-    if (diagnostic) *diagnostic = reason;
-    if (evidence) {
-      evidence->reason = failedRule;
-      evidence->requestedStorageBytes = requestedStorage;
-    }
-    return false;
-  };
+/** Outcome of writing a planned range. */
+enum class RangeWrite {
+  Written,
+  NoMemory, ///< The frame got no memory; publish() returns the reason.
+  Invalid   ///< The converted values do not describe a valid range.
+};
 
+[[nodiscard]] RangeWrite writeRangeSpec(const PlannedRangeSpec& spec, GraphicsFrameBuilder::Range& range,
+                          const Report& report)
+{
   float* const zProbe = range.z();
-  if (!zProbe)
-    return reject("provided storage refused the range frame", Reason::RangeStorageRefused,
-                  spec.writePlan.totalBytes);
+  if (!zProbe) return RangeWrite::NoMemory;
 
   const auto& part = spec.part;
   const auto& layout = spec.layout;
@@ -763,9 +739,6 @@ bool writeRangeSpec(const PlannedRangeSpec& spec,
   float* const yValues = range.y();
   std::uint8_t* const validMask = range.validMask();
   std::uint16_t* const rangeRaw = range.rangeRaw();
-  if (!validMask)
-    return reject("provided storage refused the range frame", Reason::RangeStorageRefused,
-                  spec.writePlan.totalBytes);
 
   double xScale = spec.xScale;
   double yScale = spec.yScale;
@@ -922,7 +895,7 @@ bool writeRangeSpec(const PlannedRangeSpec& spec,
     payload.confidenceBits = spec.auxiliary.confidence_bits;
     payload.confidenceField.bitsPerSample = spec.auxiliary.confidence_bits;
   }
-  return payload.isValid() ? true : reject("converted range layout is invalid");
+  return payload.isValid() ? RangeWrite::Written : RangeWrite::Invalid;
 }
 
 constexpr std::array<std::array<std::uint64_t, 4>, 6> planarFormats{{
@@ -1082,11 +1055,10 @@ struct PlannedPlanarRange
     }
     const auto auxiliary = planAuxiliary(source, a, a.width, a.height);
     PlannedRangeSpec rangeSpec;
-    RangeRejection rangeEvidence;
     Report groupReport = report;
     groupReport.groupAnchor = base_index;
     groupReport.groupAxes = 0b111U;
-    if (prepareRangeSpec(joined, source, auxiliary, rangeSpec, groupReport, base_index, &rangeEvidence)
+    if (prepareRangeSpec(joined, source, auxiliary, rangeSpec, groupReport, base_index)
         == RangePlan::Planned) {
       assemblies.push_back({std::move(rangeSpec), base_index, plane_indices,
                             auxiliary.used_indices, base_index});
@@ -1320,22 +1292,18 @@ void finishImagePayload(GraphicsImage& image, const PlannedImageSpec& spec)
   }
 }
 
-/** Builder channel flags for one planned range layout. */
-[[nodiscard]] GraphicsRangeChannel rangeChannelsOf(const GraphicsRangeWriteLayout& plan)
+/**
+ * Appends @p bytes at @p alignment to the block that @p cursor measures and returns their offset.
+ * Nothing changes when the sum overflows, which only a wrong declared size can cause.
+ */
+[[nodiscard]] std::optional<std::size_t> appendAligned(std::size_t& cursor, const std::size_t bytes,
+                                                       const std::size_t alignment) noexcept
 {
-  GraphicsRangeChannel channels = GraphicsRangeChannel::None;
-  const auto& flags = plan.source.channels;
-  if (flags.x || flags.y) channels |= GraphicsRangeChannel::XY;
-  if (flags.validMask) channels |= GraphicsRangeChannel::ValidMask;
-  if (flags.intensity) channels |= GraphicsRangeChannel::Intensity;
-  if (flags.intensityValidMask) channels |= GraphicsRangeChannel::IntensityValidMask;
-  if (flags.confidence) channels |= GraphicsRangeChannel::Confidence;
-  if (flags.confidenceValidMask) channels |= GraphicsRangeChannel::ConfidenceValidMask;
-  if (flags.rangeRaw) channels |= GraphicsRangeChannel::RangeRaw;
-  if (flags.intensityRaw) channels |= GraphicsRangeChannel::IntensityRaw;
-  if (flags.confidenceRaw) channels |= GraphicsRangeChannel::ConfidenceRaw;
-  if (flags.rgb) channels |= GraphicsRangeChannel::Rgb;
-  return channels;
+  const std::size_t padding = (alignment - cursor % alignment) % alignment;
+  if (padding > kSizeMax - cursor || bytes > kSizeMax - cursor - padding) return std::nullopt;
+  const std::size_t offset = cursor + padding;
+  cursor = offset + bytes;
+  return offset;
 }
 
 /** Device-clock capture time of one transport buffer, when the producer reported one. */
@@ -1427,7 +1395,6 @@ GraphicsFrameBuilder::Image addPlacedImage(GraphicsFrameBuilder& builder, const 
  */
 [[nodiscard]] bool prepareConfidencePreviewSpec(const onegen::Frame::Part& part,
                                                 std::uint64_t pixel_endianness,
-                                                GraphicsRangeWriteLayout& outPlan,
                                                 const Report& report,
                                                 const std::optional<std::size_t> partIndex)
 {
@@ -1435,7 +1402,7 @@ GraphicsFrameBuilder::Image addPlacedImage(GraphicsFrameBuilder& builder, const 
       || static_cast<std::uint64_t>(part.width) * 4U > static_cast<std::uint64_t>(kSizeMax)) return false;
   if (pixel_endianness > 2) notePart(report, PlanarReason::InvalidLayout, partIndex);
   ScalarLayout layout;
-  if (!scalarLayout(part, sizeof(float), layout)) return false;
+  if (!scalarLayout(part, sizeof(float), layout) || !isRangeExtent(part)) return false;
   if (layout.stride < layout.rowBytes)
     notePart(report, PlanarReason::StrideBelowMinimum, partIndex, part.stride, layout.stride, layout.rowBytes,
              part.payload.size());
@@ -1444,21 +1411,13 @@ GraphicsFrameBuilder::Image addPlacedImage(GraphicsFrameBuilder& builder, const 
   if (part.payload.size() < required)
     notePart(report, PlanarReason::TruncatedPlane, partIndex, part.stride, layout.stride, layout.rowBytes,
              part.payload.size(), required);
-  GraphicsRangeFrameLayout rangeLayout;
-  rangeLayout.width = static_cast<int>(part.width);
-  rangeLayout.height = static_cast<int>(part.height);
-  rangeLayout.channels.validMask = true;
-  const auto plan = planGraphicsRangeWrite(rangeLayout);
-  if (!plan) return false;
-  outPlan = plan.value();
   return true;
 }
 
+/** False when the frame got no memory. */
 [[nodiscard]] bool writeConfidencePreview(
-    const onegen::Frame::Part& part, std::uint64_t pixel_endianness,
-    const GraphicsRangeWriteLayout& plan, GraphicsFrameBuilder::Range& range)
+    const onegen::Frame::Part& part, std::uint64_t pixel_endianness, GraphicsFrameBuilder::Range& range)
 {
-  (void)plan;
   float* const values = range.z();
   std::uint8_t* const mask = range.validMask();
   if (!values || !mask) return false;
@@ -1538,12 +1497,10 @@ OneGenConversion oneGenFillFrame(
     struct MultipartConfidenceItem
     {
       std::size_t partIndex = 0;
-      GraphicsRangeWriteLayout plan;
       std::string id;
       std::string group;
     };
 
-    std::size_t totalBytes = 0;
     std::vector<MultipartRangeItem> plannedRanges;
     std::vector<MultipartImageItem> plannedImages;
     std::vector<MultipartConfidenceItem> plannedConfidences;
@@ -1551,9 +1508,6 @@ OneGenConversion oneGenFillFrame(
     std::vector<bool> confidence_used(source.parts.size(), false);
     std::vector<bool> represented(source.parts.size(), false);
 
-    auto appendBytes = [&](std::size_t bytes, std::size_t alignment) -> bool {
-      return graphics_frame_detail::appendGraphicsAligned(totalBytes, bytes, alignment);
-    };
     const auto groupOf = [&](const onegen::Frame::Part& part) {
       return std::to_string(part.source_id) + ":" + std::to_string(part.region_id);
     };
@@ -1590,21 +1544,11 @@ OneGenConversion oneGenFillFrame(
         dropped(index, imageDiagnostic);
         return;
       }
-      if (!appendBytes(imageSpec.bytes, imageSpec.alignment)) {
-        notePart(report, PlanarReason::RangeSizeLimitExceeded, index);
-        dropped(index, "image size exceeds supported allocation bounds");
-        return;
-      }
       addImage(index, std::move(imageSpec));
     };
 
     for (auto& assembly : preparePlanarRangeSpecs(source, report)) {
       for (const std::size_t index : assembly.consumed_indices) { consumed_parts[index] = true; represented[index] = true; }
-      if (!appendBytes(assembly.range.writePlan.totalBytes, assembly.range.writePlan.alignment)) {
-        notePart(report, PlanarReason::RangeSizeLimitExceeded, assembly.selected_index);
-        dropped(assembly.selected_index, "range size exceeds supported allocation bounds");
-        continue;
-      }
       const auto& selected = source.parts[assembly.selected_index];
       const auto group = groupOf(selected);
       const auto id = "range." + group + "." + std::to_string(assembly.selected_index);
@@ -1619,16 +1563,11 @@ OneGenConversion oneGenFillFrame(
         PlannedRangeSpec spec;
         const auto rangePlan = prepareRangeSpec(part, source, auxiliary, spec, report, index);
         if (rangePlan == RangePlan::Planned) {
-          if (appendBytes(spec.writePlan.totalBytes, spec.writePlan.alignment)) {
-            const auto group = groupOf(part);
-            const auto id = "range." + group + "." + std::to_string(index);
-            for (const std::size_t auxiliaryIndex : auxiliary.used_indices)
-              confidence_used[auxiliaryIndex] = true;
-            plannedRanges.push_back({std::move(spec), id, "Range", group, false, index});
-          } else {
-            notePart(report, PlanarReason::RangeSizeLimitExceeded, index);
-            dropped(index, "range size exceeds supported allocation bounds");
-          }
+          const auto group = groupOf(part);
+          const auto id = "range." + group + "." + std::to_string(index);
+          for (const std::size_t auxiliaryIndex : auxiliary.used_indices)
+            confidence_used[auxiliaryIndex] = true;
+          plannedRanges.push_back({std::move(spec), id, "Range", group, false, index});
           represented[index] = true;
         } else if (rangePlan == RangePlan::TooLarge) {
           dropped(index, "range size exceeds supported allocation bounds");
@@ -1647,17 +1586,11 @@ OneGenConversion oneGenFillFrame(
       for (std::size_t index = 0; index < source.parts.size(); ++index) {
         const auto& part = source.parts[index];
         if (part.data_format != kConfidence32f || represented[index] || part.payload.empty()) continue;
-        GraphicsRangeWriteLayout confPlan;
-        if (prepareConfidencePreviewSpec(part, source.pixel_endianness, confPlan, report, index)) {
+        if (prepareConfidencePreviewSpec(part, source.pixel_endianness, report, index)) {
           confidence_used[index] = true;
           represented[index] = true;
-          if (!appendBytes(confPlan.totalBytes, confPlan.alignment)) {
-            notePart(report, PlanarReason::RangeSizeLimitExceeded, index);
-            dropped(index, "confidence size exceeds supported allocation bounds");
-            continue;
-          }
           const auto group = groupOf(part);
-          plannedConfidences.push_back({index, confPlan, "confidence." + group + "." + std::to_string(index), group});
+          plannedConfidences.push_back({index, "confidence." + group + "." + std::to_string(index), group});
         }
       }
     }
@@ -1682,7 +1615,7 @@ OneGenConversion oneGenFillFrame(
     rangeHandles.reserve(plannedRanges.size());
     for (const auto& item : plannedRanges) {
       auto range = builder.addRange(item.id, item.spec.part.width, item.spec.part.height,
-                                    rangeChannelsOf(item.spec.writePlan), item.displayName, item.group);
+                                    item.spec.channels, item.displayName, item.group);
       range.capture().time = captureTime;
       rangeHandles.push_back(range);
     }
@@ -1691,7 +1624,7 @@ OneGenConversion oneGenFillFrame(
     for (const auto& item : plannedConfidences) {
       const auto& part = source.parts[item.partIndex];
       auto range = builder.addRange(item.id, part.width, part.height,
-                                    rangeChannelsOf(item.plan), "Confidence", item.group);
+                                    GraphicsRangeChannel::ValidMask, "Confidence", item.group);
       range.capture().time = captureTime;
       confidenceHandles.push_back(range);
     }
@@ -1701,11 +1634,8 @@ OneGenConversion oneGenFillFrame(
     std::vector<bool> imageFits(plannedImages.size(), true);
     for (std::size_t index = 0; index < plannedImages.size(); ++index) {
       const auto& spec = plannedImages[index].spec;
-      if (!graphics_frame_detail::appendGraphicsAligned(imagesTotal, spec.bytes, spec.alignment)) {
-        imageFits[index] = false;
-        continue;
-      }
-      imageOffsets[index] = imagesTotal - spec.bytes;
+      if (const auto offset = appendAligned(imagesTotal, spec.bytes, spec.alignment)) imageOffsets[index] = *offset;
+      else imageFits[index] = false;
     }
     std::uint8_t* imageBase = nullptr;
     if (imagesTotal != 0U) imageBase = builder.reserve(imagesTotal);
@@ -1731,22 +1661,26 @@ OneGenConversion oneGenFillFrame(
     }
     for (std::size_t index = 0; index < plannedRanges.size(); ++index) {
       const auto& item = plannedRanges[index];
-      std::string rangeDiagnostic;
-      RangeRejection rangeEvidence;
-      if (writeRangeSpec(item.spec, rangeHandles[index], &rangeDiagnostic, &rangeEvidence, report)) {
-        ++written;
-      } else {
-        notePart(report, rangeEvidence.reason, item.anchorPart, 0, 0, 0, 0, 0, rangeEvidence.requestedStorageBytes);
-        dropped(item.anchorPart, rangeDiagnostic.empty() ? "range write failed" : rangeDiagnostic);
+      switch (writeRangeSpec(item.spec, rangeHandles[index], report)) {
+        case RangeWrite::Written:
+          ++written;
+          break;
+        case RangeWrite::NoMemory:
+          notePart(report, PlanarReason::RangeStorageRefused, item.anchorPart);
+          dropped(item.anchorPart, "range storage refused");
+          break;
+        case RangeWrite::Invalid:
+          notePart(report, PlanarReason::JoinedRangeRejected, item.anchorPart);
+          dropped(item.anchorPart, "converted range layout is invalid");
+          break;
       }
     }
     for (std::size_t index = 0; index < plannedConfidences.size(); ++index) {
       const auto& item = plannedConfidences[index];
-      if (writeConfidencePreview(source.parts[item.partIndex], source.pixel_endianness, item.plan,
-                                 confidenceHandles[index]))
+      if (writeConfidencePreview(source.parts[item.partIndex], source.pixel_endianness, confidenceHandles[index]))
         ++written;
       else
-        dropped(item.partIndex, "confidence write failed");
+        dropped(item.partIndex, "confidence storage refused");
     }
     if (written == 0U) {
       // Without memory every part is dropped as well; the builder knows the difference.
@@ -1761,15 +1695,7 @@ OneGenConversion oneGenFillFrame(
     conversion.rejection = droppedParts;
     finishMetadata();
     conversion.frame = builder.publish();
-    if (!conversion.frame) {
-      conversion.rejection.clear();
-      for (const auto& item : plannedRanges) {
-        if (!item.planar) continue;
-        notePart(report, PlanarReason::RangeStorageRefused, item.anchorPart, 0, 0, 0, 0, 0,
-                 item.spec.writePlan.totalBytes);
-        break;
-      }
-    }
+    if (!conversion.frame) conversion.rejection.clear();
     return conversion;
   }
 
@@ -1802,28 +1728,25 @@ OneGenConversion oneGenFillFrame(
     part.data_type = kPart3dImage;
 
     if (source.pixel_format == kConfidence32f) {
-      GraphicsRangeWriteLayout confPlan;
-      if (!part.payload.empty() && prepareConfidencePreviewSpec(part, source.pixel_endianness, confPlan, report, std::nullopt)) {
+      if (!part.payload.empty() && prepareConfidencePreviewSpec(part, source.pixel_endianness, report, std::nullopt)) {
         auto range = builder.addRange("confidence", part.width, part.height,
-                                      rangeChannelsOf(confPlan), "Confidence");
+                                      GraphicsRangeChannel::ValidMask, "Confidence");
         range.capture().time = captureTime;
-        if (!writeConfidencePreview(part, source.pixel_endianness, confPlan, range))
-          return reject("confidence preview could not be written");
+        // Without memory nothing is written, and publish() returns the reason.
+        (void)writeConfidencePreview(part, source.pixel_endianness, range);
         return finishFrame();
       }
     } else {
       PlannedRangeSpec rangeSpec;
-      RangeRejection rangeEvidence;
       const auto rangePlan = part.payload.empty() ? RangePlan::Unplannable
-          : prepareRangeSpec(part, source, {}, rangeSpec, report, std::nullopt, &rangeEvidence);
+          : prepareRangeSpec(part, source, {}, rangeSpec, report, std::nullopt);
       if (rangePlan == RangePlan::TooLarge) return reject("range size exceeds supported allocation bounds");
       if (rangePlan == RangePlan::Planned) {
         auto range = builder.addRange("range", part.width, part.height,
-                                      rangeChannelsOf(rangeSpec.writePlan), "Range");
+                                      rangeSpec.channels, "Range");
         range.capture().time = captureTime;
-        std::string diagnostic;
-        if (!writeRangeSpec(rangeSpec, range, &diagnostic, nullptr, report))
-          return reject(diagnostic.empty() ? "range write failed" : diagnostic);
+        if (writeRangeSpec(rangeSpec, range, report) == RangeWrite::Invalid)
+          return reject("converted range layout is invalid");
         return finishFrame();
       }
     }

@@ -47,7 +47,6 @@ struct OneGenPlanarRejection {
     std::size_t minimumRowBytes = 0;
     std::size_t readableBytes = 0;
     std::size_t requiredBytes = 0; ///< Zero when the extent does not fit.
-    std::size_t requestedStorageBytes = 0; ///< Destination size for a rejected range writer.
 };
 
 /** @brief Bounded, allocation-free anomaly record of one frame.

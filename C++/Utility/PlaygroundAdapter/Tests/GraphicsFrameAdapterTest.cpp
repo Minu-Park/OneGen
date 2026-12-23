@@ -559,6 +559,25 @@ int main()
   const auto refusedScene = oneGenGraphicsFrame(multipart, 14, refuse);
   assert(!refusedScene);
 
+  // A frame that is one Range or one confidence map reports refused memory as such.
+  onegen::Frame oneRange;
+  oneRange.width = xyz.width;
+  oneRange.height = xyz.height;
+  oneRange.pixel_format = xyz.data_format;
+  oneRange.payload = xyz.payload;
+  oneRange.scan3d_geometry = multipart.scan3d_geometry;
+  assert(oneGenGraphicsFrame(oneRange, 15, localSource)->hasRangeFrame());
+  assert(!oneGenGraphicsFrame(oneRange, 15, refuse, nullptr, nullptr, nullptr, {}, &storageErr));
+  assert(storageErr == GraphicsFrameError::NoReadyCredit);
+  onegen::Frame oneConfidence;
+  oneConfidence.width = 2;
+  oneConfidence.height = 1;
+  oneConfidence.pixel_format = 0x012000c8;
+  oneConfidence.payload.resize(2 * sizeof(float));
+  assert(oneGenGraphicsFrame(oneConfidence, 16, localSource)->hasRangeFrame());
+  assert(!oneGenGraphicsFrame(oneConfidence, 16, refuse, nullptr, nullptr, nullptr, {}, &storageErr));
+  assert(storageErr == GraphicsFrameError::NoReadyCredit);
+
   onegen::Frame c16Frame;
   c16Frame.scan3d_geometry = multipart.scan3d_geometry;
   c16Frame.scan3d_geometry->invalid_enabled[2] = true;
@@ -923,7 +942,6 @@ int main()
 
       assert(!oneGenGraphicsFrame(coordinates, 45, refuse, nullptr, nullptr, &planarRejection));
       assert(planarRejection && planarRejection->reason == PlanarReason::RangeStorageRefused);
-      assert(planarRejection->requestedStorageBytes >= 4 * sizeof(float));
     }
     if (layout.components == 3) {
       coordinates.parts = {coordinatePart};
