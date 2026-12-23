@@ -246,6 +246,7 @@ if(ONEGEN_BUILD_PLAYGROUND_PLUGIN)
   playground_add_device_plugin(OneGenPlugin
     ID onegen
     NAME "GenICam"
+    SUBTITLE "GenTL / GenApi"
     VERSION 0.5.0
     DESCRIPTION "Discover devices through GenTL producers, edit GenApi features, and acquire image and multipart data."
     SOURCES Utility/PlaygroundAdapter/Plugin/OneGenDevicePlugin.cpp
