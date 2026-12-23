@@ -23,6 +23,7 @@ EXPECTED_COMMON_TESTS = {
     "test_xml_http",
     "test_direct_lease_sink",
     "test_producer",
+    "test_acquisition_stop",
     "test_logging",
 }
 EXPECTED_WINDOWS_EXTRA_TESTS = {
