@@ -54,7 +54,14 @@ if(ONEGEN_BUILD_TESTS)
   target_compile_features(SyntheticGenTL PRIVATE cxx_std_20)
   target_include_directories(SyntheticGenTL PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(SyntheticGenTL PRIVATE genicam::genicam)
-  set_target_properties(SyntheticGenTL PROPERTIES PREFIX "" SUFFIX ".cti")
+  # GCC's default STB_GNU_UNIQUE pins C++ shared objects in glibc so dlclose() becomes a no-op;
+  # keep SyntheticGenTL unloadable for test_gentl_init on Linux.
+  target_compile_options(SyntheticGenTL PRIVATE $<$<CXX_COMPILER_ID:GNU>:-fno-gnu-unique>)
+  set_target_properties(SyntheticGenTL PROPERTIES
+    PREFIX ""
+    SUFFIX ".cti"
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON)
   add_executable(test_gentl_init Tests/test_gentl_init.cpp)
   target_link_libraries(test_gentl_init PRIVATE onegen)
   add_dependencies(test_gentl_init FailingInitProducer SyntheticGenTL)
