@@ -140,7 +140,6 @@ private:
     std::atomic<bool> singleStop_{false};
     std::atomic<bool> modeSingle_{false};
     std::thread singleThread_;
-    std::atomic<std::uint64_t> sequence_{0};
 
     mutable std::mutex scopeMutex_;
     std::string streamScope_;

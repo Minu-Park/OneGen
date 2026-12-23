@@ -1115,7 +1115,6 @@ struct PlannedImageSpec
   bool sourceFormatKept = true; ///< False when the bytes are published as a substitute format.
   OneGenImageRejection::Conversion conversion = OneGenImageRejection::Conversion::Copy;
   GraphicsImagePixelFormat format = GraphicsImagePixelFormat::Unknown;
-  std::uint64_t sequence = 0;
 };
 
 /** Source of one 2D image: a single payload, a multipart part or a part published as raw bytes. */
@@ -1128,7 +1127,6 @@ struct ImageInput
   std::uint32_t height = 0;
   std::uint64_t stride = 0;
   std::uint64_t endianness = 0;
-  std::uint64_t sequence = 0;
   std::span<const std::uint8_t> payload;
 };
 
@@ -1178,7 +1176,6 @@ void planRawBytes(PlannedImageSpec& out, const std::size_t available)
 
   out = PlannedImageSpec{};
   out.pfnc = in.pfnc;
-  out.sequence = in.sequence;
   out.data = in.payload.data();
   out.size = available;
   if (in.payloadType != 0 && in.payloadType != 1 && in.payloadType != 4 && in.payloadType != kPayloadJpeg)
@@ -1321,7 +1318,6 @@ void finishImagePayload(GraphicsImage& image, const PlannedImageSpec& spec)
             && image.declaredMonoSourceBits > 0 && image.declaredMonoSourceBits < 16)
         ? GraphicsImageBitAlignment::LeastSignificant : GraphicsImageBitAlignment::Packed;
   }
-  image.frameSequence = spec.sequence;
 }
 
 /** Builder channel flags for one planned range layout. */
@@ -1491,8 +1487,7 @@ void noteRepairs(const Report& report, const onegen::Frame& source) noexcept
 } // namespace
 
 OneGenConversion oneGenFillFrame(
-    GraphicsFrameBuilder& builder, const onegen::Frame& source, std::uint64_t sequence,
-    const std::string& source_name)
+    GraphicsFrameBuilder& builder, const onegen::Frame& source)
 {
   OneGenConversion conversion;
   const Report report{&conversion.anomalies, &conversion.imageRejection, &conversion.planarRejection};
@@ -1505,10 +1500,7 @@ OneGenConversion oneGenFillFrame(
     return conversion;
   };
   const auto finishMetadata = [&] {
-    auto& metadata = builder.metadata();
-    if (!source_name.empty()) metadata.sourceName = source_name;
-    metadata.frameIndex = sequence;
-    if (source.frame_id) metadata.frameId = std::to_string(source.frame_id);
+    if (source.frame_id) builder.metadata().frameId = std::to_string(source.frame_id);
   };
 
   if (!source.parts.empty()) {
@@ -1590,7 +1582,6 @@ OneGenConversion oneGenFillFrame(
       input.height = part.height;
       input.stride = part.stride;
       input.endianness = source.pixel_endianness;
-      input.sequence = sequence;
       input.payload = part.payload;
       std::string imageDiagnostic;
       PlannedImageSpec imageSpec;
@@ -1842,7 +1833,6 @@ OneGenConversion oneGenFillFrame(
   input.height = source.height;
   input.stride = source.stride;
   input.endianness = source.pixel_endianness;
-  input.sequence = sequence;
   input.payload = source.payload;
   PlannedImageSpec imageSpec;
   if (!planImage(input, imageSpec, &conversion.rejection, report, std::nullopt)) return conversion;
@@ -1860,9 +1850,8 @@ OneGenConversion oneGenFillFrame(
 }
 
 OneGenConversion oneGenFillDirectFrame(
-    GraphicsFrameBuilder& builder, const onegen::Frame& source, std::uint64_t sequence,
-    std::uint8_t* reserved, std::size_t reserved_bytes, std::size_t used_bytes,
-    const std::string& source_name)
+    GraphicsFrameBuilder& builder, const onegen::Frame& source,
+    std::uint8_t* reserved, std::size_t reserved_bytes, std::size_t used_bytes)
 {
   OneGenConversion conversion;
   const Report report{&conversion.anomalies, &conversion.imageRejection, nullptr};
@@ -1981,15 +1970,11 @@ OneGenConversion oneGenFillDirectFrame(
             && payload.declaredMonoSourceBits > 0 && payload.declaredMonoSourceBits < 16)
         ? GraphicsImageBitAlignment::LeastSignificant : GraphicsImageBitAlignment::Packed;
   }
-  payload.frameSequence = sequence;
   image.capture().time = captureTime;
   (void)imageBytes;
   if (!payload.isValid()) return reject("image layout could not be fitted");
 
-  auto& metadata = builder.metadata();
-  if (!source_name.empty()) metadata.sourceName = source_name;
-  metadata.frameIndex = sequence;
-  if (source.frame_id) metadata.frameId = std::to_string(source.frame_id);
+  if (source.frame_id) builder.metadata().frameId = std::to_string(source.frame_id);
   conversion.frame = builder.publish();
   if (!conversion.frame) conversion.rejection.clear();
   return conversion;

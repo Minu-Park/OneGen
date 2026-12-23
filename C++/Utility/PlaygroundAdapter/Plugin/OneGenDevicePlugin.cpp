@@ -537,6 +537,9 @@ void CameraDevice::open()
         showError("The camera reported: " + text, false);
     });
     lease_->set_frame_callback([this](const Frame& frame) { onOwnedFrame(frame); });
+    lease_->set_live_ended_callback([this](std::string_view reason) {
+        captureFailed(std::string(reason));
+    });
     lease_->set_invalidate_callback([this](int module, std::string_view name) {
         const std::string scope = module == 1 ? streamScope() : std::string(kModuleNames[module]);
         parameterChanged(std::string(name), scope);
@@ -607,7 +610,7 @@ void CameraDevice::applyAcquisitionMode(bool single)
     if (previous != current)
     {
         std::ostringstream message;
-        message << "[GenICam] AcquisitionMode changed (" << (single ? "single" : "live") << "): "
+        message << "AcquisitionMode changed (" << (single ? "single" : "live") << "): "
                 << previous << " -> " << current;
         log(playground::LogLevel::Info, message.str());
     }
@@ -635,12 +638,12 @@ void CameraDevice::configureDirectSink()
     try {
         payload = lease_->payload_size();
     } catch (const std::exception& error) {
-        log(playground::LogLevel::Warning, std::string("[GenICam] direct frame path unavailable: ") + error.what());
+        log(playground::LogLevel::Warning, std::string("direct frame path unavailable: ") + error.what());
         return;
     }
     if (payload == 0U)
     {
-        log(playground::LogLevel::Warning, "[GenICam] direct frame path unavailable: Stream payload size is unavailable.");
+        log(playground::LogLevel::Warning, "direct frame path unavailable: Stream payload size is unavailable.");
         return;
     }
     auto provider = [this](std::size_t bytes) -> producer::DirectLeaseSink::DestinationReservation {
@@ -666,18 +669,20 @@ void CameraDevice::configureDirectSink()
         throw DeviceError(error.empty() ? "The direct frame path could not be attached." : error,
                           DeviceErrorKind::Failed);
     lease_->set_shared_frame_callback([this](const producer::SharedFrame& frame) { onDirectFrame(frame); });
+    lease_->set_slot_exhausted_callback(
+        [this] { frameFailed("The frame was dropped because all frame buffers are still in use."); });
 }
 
 void CameraDevice::handleConversion(const OneGenConversion& conversion, const Frame& source)
 {
     if (source.buffer_info.incomplete)
-        log(playground::LogLevel::Warning, "[GenICam] incomplete frame.");
+        log(playground::LogLevel::Warning, "incomplete frame.");
     if (conversion.frame)
     {
         if (conversion.anomalies.total() != 0U)
-            log(playground::LogLevel::Warning, "[GenICam] frame fitted and published with anomalies.");
+            log(playground::LogLevel::Warning, "frame fitted and published with anomalies.");
         if (!conversion.rejection.empty())
-            log(playground::LogLevel::Warning, "[GenICam] frame retained with rejected parts: " + conversion.rejection);
+            log(playground::LogLevel::Warning, "frame retained with rejected parts: " + conversion.rejection);
         deliver(conversion.frame);
         return;
     }
@@ -701,7 +706,7 @@ void CameraDevice::handleConversion(const OneGenConversion& conversion, const Fr
 void CameraDevice::onOwnedFrame(const Frame& frame)
 {
     GraphicsFrameBuilder builder = frameBuilder();
-    OneGenConversion conversion = oneGenFillFrame(builder, frame, sequence_.fetch_add(1));
+    OneGenConversion conversion = oneGenFillFrame(builder, frame);
     handleConversion(conversion, frame);
 }
 
@@ -712,7 +717,7 @@ void CameraDevice::onDirectFrame(const producer::SharedFrame& shared)
     if (!slot || !slot->builder || !slot->destination) return;
     const Frame& metadata = shared.lease->metadata();
     OneGenConversion conversion = oneGenFillDirectFrame(
-        *slot->builder, metadata, sequence_.fetch_add(1), slot->destination,
+        *slot->builder, metadata, slot->destination,
         slot->destinationBytes, shared.lease->bytes().size());
     handleConversion(conversion, metadata);
 }
@@ -859,12 +864,12 @@ void InterfaceDevice::open()
     if (interfaceObserved.state == producer::Coordinator::FeatureScopeState::Present)
         declareTree(3, interfaceObserved.root);
     else if (interfaceObserved.state == producer::Coordinator::FeatureScopeState::Failed)
-        log(playground::LogLevel::Warning, "[GenICam] Interface features unavailable: " + interfaceObserved.error);
+        log(playground::LogLevel::Warning, "Interface features unavailable: " + interfaceObserved.error);
     const auto systemObserved = shared_->coordinator->observe_system_features(info_, {});
     if (systemObserved.state == producer::Coordinator::FeatureScopeState::Present)
         declareTree(4, systemObserved.root);
     else if (systemObserved.state == producer::Coordinator::FeatureScopeState::Failed)
-        log(playground::LogLevel::Warning, "[GenICam] System/TL features unavailable: " + systemObserved.error);
+        log(playground::LogLevel::Warning, "System/TL features unavailable: " + systemObserved.error);
     addSettingsActions({"Interface", "System/TL"});
 }
 
@@ -893,7 +898,7 @@ void OneGenPlugin::forwardLog(onegen::LogLevel level, std::string_view message) 
         if (!logInstance_ || level == onegen::LogLevel::Debug) return;
         logInstance_->log(level == onegen::LogLevel::Warning ? playground::LogLevel::Warning
                                                              : playground::LogLevel::Info,
-                          "[GenICam] " + std::string(message));
+                          "" + std::string(message));
     } catch (...) {
     }
 }
@@ -936,7 +941,7 @@ std::vector<playground::DeviceInfo> OneGenPlugin::findDevices()
 
     {
         std::ostringstream summary;
-        summary << "[GenICam] camera search completed: status="
+        summary << "camera search completed: status="
                 << (result.failures.empty() ? "succeeded"
                     : result.devices.empty() && result.failures.size() >= result.total_producers
                           && result.total_producers != 0U ? "failed" : "partial")

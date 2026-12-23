@@ -104,8 +104,7 @@ struct OneGenConversion {
  * any bytes, or a storage request is refused in publish().
  */
 [[nodiscard]] OneGenConversion oneGenFillFrame(
-    GraphicsFrameBuilder& builder, const onegen::Frame& source, std::uint64_t sequence,
-    const std::string& source_name = {});
+    GraphicsFrameBuilder& builder, const onegen::Frame& source);
 
 /** @brief Completes a zero-copy live direct 2D frame from an already-reserved write region.
  *
@@ -113,6 +112,5 @@ struct OneGenConversion {
  * already written @p used_bytes transport bytes there. The builder has not added any resource yet.
  */
 [[nodiscard]] OneGenConversion oneGenFillDirectFrame(
-    GraphicsFrameBuilder& builder, const onegen::Frame& source, std::uint64_t sequence,
-    std::uint8_t* reserved, std::size_t reserved_bytes, std::size_t used_bytes,
-    const std::string& source_name = {});
+    GraphicsFrameBuilder& builder, const onegen::Frame& source,
+    std::uint8_t* reserved, std::size_t reserved_bytes, std::size_t used_bytes);

@@ -121,7 +121,8 @@ private:
     OneGenFrameAnomalies* anomalies = nullptr)
 {
   GraphicsFrameBuilder builder(context_source);
-  OneGenConversion conversion = oneGenFillFrame(builder, source, sequence, source_name);
+  (void)sequence; (void)source_name;
+  OneGenConversion conversion = oneGenFillFrame(builder, source);
   if (rejection_reason) *rejection_reason = conversion.rejection;
   if (image_rejection) *image_rejection = conversion.imageRejection;
   if (planar_rejection) *planar_rejection = conversion.planarRejection;
@@ -140,8 +141,10 @@ private:
     std::optional<OneGenImageRejection>* image_rejection = nullptr,
     const std::string& source_name = {}, OneGenFrameAnomalies* anomalies = nullptr)
 {
+  (void)sequence;
+  (void)source_name;
   OneGenConversion conversion =
-      oneGenFillDirectFrame(builder, source, sequence, reserved, reserved_bytes, used_bytes, source_name);
+      oneGenFillDirectFrame(builder, source, reserved, reserved_bytes, used_bytes);
   if (rejection_reason) *rejection_reason = conversion.rejection;
   if (image_rejection) *image_rejection = conversion.imageRejection;
   if (anomalies) *anomalies = conversion.anomalies;
@@ -166,7 +169,7 @@ int main()
   assert(frame && frame->hasImage());
   assert(frame->images().front().payload.pixelFormat == GraphicsImagePixelFormat::Mono8);
   assert(frame->images().front().payload.stride == 4);
-  assert(frame->images().front().payload.frameSequence == 7);
+  assert(frame->images().front().payload.frameSequence == 0); // Numbering is the SDK's, not the adapter's.
 
   // Direct destination path: the source is asked once for slotBytes; the frame uses the reserved bytes in place.
   {

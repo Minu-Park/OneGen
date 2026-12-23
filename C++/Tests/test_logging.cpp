@@ -41,13 +41,12 @@ int main(int argc, char** argv)
   assert(std::count(stage_output.begin(), stage_output.end(), '\n') == 83);
 
   // With a consumer sink, severity is preserved and nothing reaches the standard stream.
-  // The plugin sink drops Debug records and forwards Info/Warning with the [GenICam] prefix;
+  // The plugin sink drops Debug records and forwards Info/Warning unchanged;
   // this sink mirrors that mapping through Qt logging.
   const auto handler = qInstallMessageHandler(capture);
   onegen::set_log_sink([](onegen::LogLevel level, std::string_view message) noexcept {
     if (level == onegen::LogLevel::Debug) return;
-    const auto text = QStringLiteral("[GenICam] ")
-        + QString::fromUtf8(message.data(), static_cast<qsizetype>(message.size()));
+    const auto text = QString::fromUtf8(message.data(), static_cast<qsizetype>(message.size()));
     if (level == onegen::LogLevel::Warning) qWarning().noquote() << text;
     else qInfo().noquote() << text;
   });
@@ -58,8 +57,8 @@ int main(int argc, char** argv)
   onegen::stage_log_debug("trace");
   assert(records.size() == 2);
   assert(records[0].type == QtWarningMsg);
-  assert(records[0].text == QString::fromUtf8("[GenICam] read failed: \xec\x84\xbc\xec\x84\x9c"));
-  assert(records[1].type == QtInfoMsg && records[1].text == QStringLiteral("[GenICam] ready"));
+  assert(records[0].text == QString::fromUtf8("read failed: \xec\x84\xbc\xec\x84\x9c"));
+  assert(records[1].type == QtInfoMsg && records[1].text == QStringLiteral("ready"));
 
   // Discovery threads report scan detail at Debug, which the sink drops; the scan owner
   // reports outcomes at their own severity.
