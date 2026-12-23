@@ -50,7 +50,7 @@ int main() try {
       0x01100010, 0x01100011, 0x01100012, 0x01100013,
       0x0110002e, 0x0110002f, 0x01100030, 0x01100031,
       0x0210001f, 0x02100032,
-      0x010a0046, 0x010c0047, 0x010a0052, 0x010a0054, 0x010a0056, 0x010a0058,
+      0x010a0046, 0x010c0047, 0x010e0104, 0x010a0052, 0x010a0054, 0x010a0056, 0x010a0058,
       0x010c0053, 0x010c0055, 0x010c0057, 0x010c0059,
       0x021000a5, 0x021000a6, 0x021400a8, 0x021400aa, 0x022000a7, 0x022000a9,
       0x021800ac, 0x021800ae, 0x022000ab, 0x022000ad,
@@ -77,6 +77,8 @@ int main() try {
   }
 
   same(make(0x01100003, 4, 2, 2), RepresentVerdict::Ok, RepresentVerdict::Ok);
+  same(make(0x010e0104, 4, 2), RepresentVerdict::Ok, RepresentVerdict::Ok);
+  same(make(0x010e0104, 3, 2), RepresentVerdict::Ok, RepresentVerdict::PackedRowAlignment);
   same(make(0x010a0046, 64, 2), RepresentVerdict::Ok, RepresentVerdict::Ok);
   same(make(0x010c0059, 2, 2), RepresentVerdict::Ok, RepresentVerdict::Ok);
   same(make(0x02180014, 5, 2, 1), RepresentVerdict::Ok, RepresentVerdict::Ok);

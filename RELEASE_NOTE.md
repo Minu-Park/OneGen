@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve standard PFNC Mono14p as a typed 14-bit packed image in the Playground adapter, including the direct frame path when its rows are byte-aligned.
+
 - Add standalone core GitHub Actions validation across Linux, Windows and macOS (`core-validation.yml` and `.github/scripts/check_core.py`) covering the full core CTest roster with EMVA GenICam package caching.
 
 - Publish checked standard frame metadata with the standard revision-1 dictionary on device frames. `capture.frameId` and `capture.timestampTicks` come from the same GenTL buffer, preserve valid zero values, and are omitted when the producer does not report them; raw timestamp ticks remain distinct from normalized nanoseconds and the adapter sequence. Frame ID and timestamp facts require a valid GenTL integer type with its exact reported size, so pointer, boolean, zero-length and mismatched-size results are omitted while unrelated generic buffer fields keep their existing reading. The fields are attached on owned and direct frame delivery paths and survive child-to-composite source mapping.

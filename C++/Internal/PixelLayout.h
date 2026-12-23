@@ -85,6 +85,7 @@ inline PixelLayout pixel_layout(std::uint64_t pfnc) noexcept
     }
     case 0x010a0046:
     case 0x010c0047:
+    case 0x010e0104:  // PFNC Mono14p
     case 0x010a0052:
     case 0x010a0054:
     case 0x010a0056:

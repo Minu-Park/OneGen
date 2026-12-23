@@ -53,6 +53,7 @@ GraphicsImagePixelFormat pixelFormat(std::uint64_t pfnc) noexcept
     case 0x01100007: return GraphicsImagePixelFormat::Mono16;
     case 0x010a0046: return GraphicsImagePixelFormat::Mono10Packed;
     case 0x010c0047: return GraphicsImagePixelFormat::Mono12Packed;
+    case 0x010e0104: return GraphicsImagePixelFormat::Mono14Packed;
     case 0x02180014: return GraphicsImagePixelFormat::RGB24;
     case 0x02180015: return GraphicsImagePixelFormat::BGR24;
     case 0x02200016: return GraphicsImagePixelFormat::RGBA32;
@@ -113,7 +114,8 @@ std::uint8_t monoBits(std::uint64_t pfnc) noexcept
     case 0x010a0046: return 10;
     case 0x01100005:
     case 0x010c0047: return 12;
-    case 0x01100025: return 14;
+    case 0x01100025:
+    case 0x010e0104: return 14;
     case 0x01100007: return 16;
     default: return 0;
   }
