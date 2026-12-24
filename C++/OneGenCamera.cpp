@@ -301,8 +301,15 @@ struct Camera::Impl {
   void release_stream();
   /** Ends the acquisition with its whole cleanup. Returns what failed; empty after a clean end. */
   std::string stop_acquisition();
-  /** True only when the producer confirms that it has no access to the opened camera any more. */
-  bool camera_lost();
+  /** True when the producer reports that it has no access to the opened camera any more. */
+  bool no_access();
+  /** The camera answered a read since it was opened, so later silence means something. */
+  bool answered = false;
+  /** Reads in a row without an answer, and when the first of them ended. */
+  int silent_reads = 0;
+  std::chrono::steady_clock::time_point silent_since;
+  /** Set by Camera::lost(). Atomic because a stop on another thread asks for it. */
+  std::atomic<bool> lost{false};
   void prepare_stream();
   void start_stream(uint64_t n_frames);
   std::size_t payload_size();
@@ -594,6 +601,9 @@ void Camera::open_impl(std::string_view query, std::string_view producer, std::s
   impl_->hdev = hdev;
   impl_->info = hit->info;
   impl_->open_key = key;
+  impl_->answered = false;
+  impl_->silent_reads = 0;
+  impl_->lost = false;
   impl_->opened = true;
   og->open_keys.insert(key);
   if (camera_claim) hit->producer->camera_claims[key] = std::move(camera_claim);
@@ -641,8 +651,7 @@ void Camera::Impl::snapshot_scan3d_geometry() {
   catch (...) { throw Error("ComponentSelector could not be restored"); }
 }
 
-bool Camera::Impl::camera_lost() {
-  // A failed read or write is no proof: it may concern one transfer to a connected camera.
+bool Camera::Impl::no_access() {
   GenTL::INFO_DATATYPE type = GenTL::INFO_DATATYPE_UNKNOWN;
   std::int32_t status = GenTL::DEVICE_ACCESS_STATUS_UNKNOWN;
   std::size_t size = sizeof(status);
@@ -651,6 +660,36 @@ bool Camera::Impl::camera_lost() {
                             &size) == GenTL::GC_ERR_SUCCESS
       && type == GenTL::INFO_DATATYPE_INT32 && size == sizeof(status)
       && status == GenTL::DEVICE_ACCESS_STATUS_NOACCESS;
+}
+
+bool Camera::lost() {
+  auto& camera = *impl_;
+  if (!camera.opened || camera.lost) return camera.lost;
+  if (camera.no_access()) {
+    camera.lost = true;
+    return true;
+  }
+  if (!camera.hport) return false;
+  // Producers may keep listing a camera that is gone and report it as open, so the camera itself
+  // has to answer. Address 0 holds the version or standard register of GigE Vision, USB3 Vision,
+  // CoaXPress and GenCP cameras. The read goes past the GenApi caches.
+  std::uint32_t value = 0;
+  std::size_t size = sizeof(value);
+  const auto result = camera.g->GCReadPort(camera.hport, 0, &value, &size);
+  if (result == GenTL::GC_ERR_SUCCESS) camera.answered = true;
+  if (result == GenTL::GC_ERR_SUCCESS || result == GenTL::GC_ERR_BUSY) {
+    camera.silent_reads = 0;
+    return false;
+  }
+  if (!camera.answered) return false;
+  // One failed read may concern one transfer to a connected camera.
+  const auto now = std::chrono::steady_clock::now();
+  if (camera.silent_reads++ == 0) camera.silent_since = now;
+  if (camera.silent_reads < 3 || now - camera.silent_since < std::chrono::seconds(3)) return false;
+  stage_log_warning("camera lost: device=%s does not answer: error=%d", camera.info.id.c_str(),
+                    static_cast<int>(result));
+  camera.lost = true;
+  return true;
 }
 
 std::string Camera::Impl::stop_acquisition() {
@@ -705,7 +744,7 @@ std::string Camera::Impl::stop_acquisition() {
   attempt("TLParamsLocked", [this] { set_locked(0); });
   timing.mark("unlock-parameters");
   if (failures.empty()) return failures;
-  if (camera_lost()) {
+  if (lost || no_access()) {
     stage_log_warning("acquisition stop: device=%s is not accessible any more: %s", info.id.c_str(),
                       failures.c_str());
     return {};

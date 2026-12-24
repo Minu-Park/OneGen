@@ -536,6 +536,11 @@ void Lease::poll_features(std::uint32_t elapsed_ms) {
   camera().poll_features((std::min)(elapsed_ms, 60000U));
 }
 
+bool Lease::lost() {
+  std::lock_guard lock(producer_->mutex);
+  return camera().lost();
+}
+
 std::vector<std::uint8_t> Lease::read_register(int module, std::string_view name) {
   std::lock_guard lock(producer_->mutex);
   return camera().features(moduleFromIndex(module)).find(name).read_register();

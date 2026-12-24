@@ -164,13 +164,17 @@ if(ONEGEN_BUILD_TESTS)
   target_link_libraries(test_acquisition_stop PRIVATE OneGen::Producer ${CMAKE_DL_LIBS})
   add_dependencies(test_acquisition_stop SyntheticGenTL)
   add_test(NAME test_acquisition_stop COMMAND test_acquisition_stop $<TARGET_FILE:SyntheticGenTL>)
-  foreach(_test test_direct_lease_sink test_producer test_acquisition_stop)
+  add_executable(test_camera_lost Tests/test_camera_lost.cpp)
+  target_link_libraries(test_camera_lost PRIVATE OneGen::Producer ${CMAKE_DL_LIBS})
+  add_dependencies(test_camera_lost SyntheticGenTL)
+  add_test(NAME test_camera_lost COMMAND test_camera_lost $<TARGET_FILE:SyntheticGenTL>)
+  foreach(_test test_direct_lease_sink test_producer test_acquisition_stop test_camera_lost)
     target_compile_options(${_test} PRIVATE
       $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>
       $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
   endforeach()
   set_tests_properties(test_producer PROPERTIES TIMEOUT 300)
-  set_tests_properties(test_acquisition_stop PROPERTIES TIMEOUT 60)
+  set_tests_properties(test_acquisition_stop test_camera_lost PROPERTIES TIMEOUT 60)
   if(MSVC)
     foreach(_variant 1 2)
       add_library(ConflictDependency${_variant} SHARED Tests/ConflictDependency.cpp)
@@ -197,7 +201,7 @@ if(ONEGEN_BUILD_TESTS)
   endif()
 
   if(ONEGEN_GENICAM_RUNTIME_FILES)
-    set_tests_properties(test_producer test_acquisition_stop PROPERTIES ENVIRONMENT_MODIFICATION
+    set_tests_properties(test_producer test_acquisition_stop test_camera_lost PROPERTIES ENVIRONMENT_MODIFICATION
       "PATH=path_list_prepend:${_onegen_core_runtime_dir}")
   endif()
 endif()

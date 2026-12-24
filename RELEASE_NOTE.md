@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Notice a camera that loses its power or cable, while idle, during Live and during a waiting Single. It is shown as disconnected after about four seconds and can be connected again when it is back.
+
 - Ship the license files of the GenICam runtime (`License_ReadMe.txt`, `GenICam_License.pdf` and the licenses of its third-party code) next to its libraries in the plugin package. The GenICam license requires them.
 
 - Report a Single or Live that the camera or the producer did not end cleanly instead of showing a normal stop. The next start opens a new stream. Starting Live no longer ends at once when it had to open its stream anew, for example because the payload had grown.

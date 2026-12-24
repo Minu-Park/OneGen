@@ -73,6 +73,12 @@ public:
   NodeMap& features(Module module);
   /** Polls GenApi intervals and drains supported events on the owning worker thread. */
   void poll_features(std::int64_t elapsed_ms);
+  /**
+   * Asks the camera whether it still answers. Call it about once a second while the camera is open,
+   * also during an acquisition. True, until the camera is closed, once it has not answered for three
+   * seconds or the producer reports no access to it. A camera that waits for a trigger answers.
+   */
+  bool lost();
 
 private:
   void open_impl(std::string_view query, std::string_view producer, std::string_view interface_id);

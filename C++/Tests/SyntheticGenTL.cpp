@@ -303,6 +303,8 @@ enum class StopFailure : std::uint32_t {
 };
 StopFailure g_test_stop_failure = StopFailure::None;
 bool g_test_no_frames = false;
+/** Cameras without power or cable. The producer still lists them and reports them as open. */
+std::set<std::string> g_test_unplugged;
 
 void resetTestStateLocked() {
   g_test_read_counts.clear();
@@ -320,7 +322,8 @@ bool cameraIoFails() {
 
 /** True for the port of a camera whose transfers fail. */
 bool cameraIoFails(const HandleBase& handle) {
-  return cameraIoFails() && handle.tag == 4 && handle.module == "Device";
+  return (cameraIoFails() || g_test_unplugged.count(handle.id)) && handle.tag == 4
+      && handle.module == "Device";
 }
 
 void testReadBegin(const HandleBase& handle, const std::uint64_t address) {
@@ -978,7 +981,8 @@ GC_ERROR takeBuffer(std::unique_lock<std::mutex>& lock, EventData* event,
   }
 
   auto& stream = deviceData(event->device).stream;
-  const auto ready = [&] { return event->killed || acquireReady(stream); };
+  const auto delivers = [&] { return !g_test_unplugged.count(event->device) && acquireReady(stream); };
+  const auto ready = [&] { return event->killed || delivers(); };
   const auto deadline = timeout == GENTL_INFINITE
       ? std::chrono::steady_clock::time_point::max()
       : std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout);
@@ -994,7 +998,7 @@ GC_ERROR takeBuffer(std::unique_lock<std::mutex>& lock, EventData* event,
     }
   }
   if (event->killed) return GC_ERR_ABORT;
-  if (!acquireReady(stream)) {
+  if (!delivers()) {
     if (size) *size = 0;
     return GC_ERR_TIMEOUT;
   }
@@ -1269,6 +1273,11 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE GCReadPort(PORT_HANDLE port, std::uint64_t addr
   auto& handle = *static_cast<HandleBase*>(port);
   if (cameraIoFails(handle)) return GC_ERR_IO;
   testReadBegin(handle, address);
+  std::uint32_t version = 0x00020000;
+  if (address == 0 && handle.tag == 4 && buffer && size && *size == sizeof(version)) {
+    std::memcpy(buffer, &version, sizeof(version));
+    return GC_ERR_SUCCESS;
+  }
   if (address == 0) {
     const auto& xml = moduleXml(handle.module);
     if (xml.empty()) return GC_ERR_INVALID_HANDLE;
@@ -1796,7 +1805,7 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE DSStopAcquisition(DS_HANDLE stream, ACQ_STOP_FL
   state.trigger_pending = 0;
   g_condition.notify_all();
   if (g_test_stop_failure == StopFailure::AlreadyEnded) return GC_ERR_RESOURCE_IN_USE;
-  if (cameraIoFails()) return GC_ERR_IO;
+  if (cameraIoFails() || g_test_unplugged.count(static_cast<DsHandle*>(stream)->id)) return GC_ERR_IO;
   return GC_ERR_SUCCESS;
 }
 
@@ -2017,6 +2026,14 @@ TEST_EXPORT int onegen_synthetic_test_is_grabbing(const std::uint32_t device) {
 TEST_EXPORT void onegen_synthetic_test_set_no_frames(const int no_frames) {
   std::lock_guard lock(g_mutex);
   g_test_no_frames = no_frames != 0;
+  g_condition.notify_all();
+}
+
+/** Takes the power or the cable from one camera, or gives it back. */
+TEST_EXPORT void onegen_synthetic_test_set_unplugged(const std::uint32_t device, const int unplugged) {
+  std::lock_guard lock(g_mutex);
+  if (unplugged) g_test_unplugged.insert(deviceId(device));
+  else g_test_unplugged.erase(deviceId(device));
   g_condition.notify_all();
 }
 

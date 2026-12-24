@@ -117,6 +117,8 @@ public:
   bool alive() const;
   /** Advances GenApi polling and drains supported producer events. */
   void poll_features(std::uint32_t elapsed_ms);
+  /** Asks the camera whether it still answers; see Camera::lost(). */
+  bool lost();
   /** Reads an explicitly requested register from its owning module. */
   std::vector<std::uint8_t> read_register(int module, std::string_view name);
   /** Writes a register with access and length checks while acquisition is stopped. */

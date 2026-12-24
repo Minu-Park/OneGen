@@ -120,6 +120,8 @@ private:
     void setStreamScope(const std::string& scope);
     void declareCameraParameters();
     void evaluateCaptureAvailability();
+    /** Asks once a second whether the camera still answers. */
+    void watchCamera();
     void applyAcquisitionMode(bool single);
     void configureDirectSink();
     void runSingle();

@@ -548,6 +548,15 @@ void CameraDevice::open()
     });
     declareCameraParameters();
     evaluateCaptureAvailability();
+    watchCamera();
+}
+
+void CameraDevice::watchCamera()
+{
+    runLater([this] {
+        if (lease_->lost()) deviceLost("The camera does not answer any more.");
+        else watchCamera();
+    }, std::chrono::seconds(1));
 }
 
 void CameraDevice::close()
