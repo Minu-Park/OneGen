@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Mark a range without physical X/Y, and the preview of a confidence map, only as a pixel grid. They also carried X/Y scales that are not a number, which a `GraphicsFrame` refuses.
+
 - Notice a camera that loses its power or cable, while idle, during Live and during a waiting Single. It is shown as disconnected after about four seconds and can be connected again when it is back.
 
 - Ship the license files of the GenICam runtime (`License_ReadMe.txt`, `GenICam_License.pdf` and the licenses of its third-party code) next to its libraries in the plugin package. The GenICam license requires them.
