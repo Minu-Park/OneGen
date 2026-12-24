@@ -154,6 +154,18 @@ int main(int argc, char** argv) {
   setStopFailure(None);
   assert(lease->lost());
   lease->close();
+  assert(coordinator.discover().devices.size() == 2);
+
+  // A closed camera is not lost.
+  onegen::OneGen system;
+  system.loadCti(synthetic);
+  auto& camera = system.addCamera();
+  camera.open(found.devices[0]);
+  setStopFailure(Lost);
+  assert(camera.lost());
+  setStopFailure(None);
+  camera.close();
+  assert(!camera.lost());
 
   std::cout << "Camera loss passed.\n";
   return 0;

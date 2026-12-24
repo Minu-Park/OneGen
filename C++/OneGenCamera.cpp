@@ -811,6 +811,7 @@ void Camera::close() {
   impl_->hport = nullptr;
   impl_->g = nullptr;
   impl_->opened = false;
+  impl_->lost = false;
   impl_->info = {};
   impl_->stream_index = 0;
   impl_->stream_id.clear();
