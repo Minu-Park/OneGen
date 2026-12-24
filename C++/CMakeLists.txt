@@ -248,6 +248,12 @@ endif()
 
 if(ONEGEN_BUILD_PLAYGROUND_PLUGIN)
   find_package(PlaygroundPluginSDK CONFIG REQUIRED)
+  if(ONEGEN_GENICAM_RUNTIME_FILES AND NOT (
+      ONEGEN_GENICAM_LICENSE_FILES MATCHES "/License_ReadMe[.]txt" AND
+      ONEGEN_GENICAM_LICENSE_FILES MATCHES "/GenICam_License[.]pdf"))
+    message(FATAL_ERROR "The GenICam runtime has no license files, and the plugin package may not contain its "
+      "libraries without them. Set ONEGEN_GENICAM_RUNTIME_ROOT to the complete extracted runtime archive.")
+  endif()
   playground_add_device_plugin(OneGenPlugin
     ID onegen
     NAME "GenICam"
@@ -256,7 +262,7 @@ if(ONEGEN_BUILD_PLAYGROUND_PLUGIN)
     DESCRIPTION "Discover devices through GenTL producers, edit GenApi features, and acquire image and multipart data."
     SOURCES Utility/PlaygroundAdapter/Plugin/OneGenDevicePlugin.cpp
     LIBRARIES OneGen::PlaygroundAdapter OneGen::Producer
-    RUNTIME_FILES ${ONEGEN_GENICAM_RUNTIME_FILES}
+    RUNTIME_FILES ${ONEGEN_GENICAM_RUNTIME_FILES} ${ONEGEN_GENICAM_LICENSE_FILES}
     ICON "${CMAKE_CURRENT_SOURCE_DIR}/Utility/PlaygroundAdapter/Package/icon.png"
     SUPPORTS_3D
     GENTL_PRODUCERS)

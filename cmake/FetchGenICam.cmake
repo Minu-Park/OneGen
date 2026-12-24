@@ -253,6 +253,15 @@ if(DEFINED _rt_extract)
   endif()
 endif()
 
+# The GenICam license allows to distribute the runtime libraries only together
+# with these files: the notice itself, the GenICam license and the licenses of
+# the third-party code in the libraries. The official runtime archive has them.
+set(ONEGEN_GENICAM_LICENSE_FILES)
+if(ONEGEN_GENICAM_RUNTIME_FILES)
+  file(GLOB ONEGEN_GENICAM_LICENSE_FILES
+    "${_rt_extract}/License_ReadMe.txt" "${_rt_extract}/licenses/*")
+endif()
+
 if(NOT _genapi_libs)
   message(FATAL_ERROR "No GenApi libraries for ${_plat} under ${_sdk_root}")
 endif()

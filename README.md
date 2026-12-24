@@ -35,8 +35,10 @@ ctest --test-dir build/plugin -C Release --output-on-failure
 ```
 
 The generated package is `build/plugin/packages/Release/plugins/onegen/current`.
-It contains the module, the GenICam runtime libraries under `runtime/`, the
-manifest, the icon and the SDK build identity. The package declares
+It contains the module, the GenICam runtime libraries and their license files
+under `runtime/`, the manifest, the icon and the SDK build identity. The GenICam
+license allows to distribute the libraries only together with these files, so
+the build fails when the runtime does not have them. The package declares
 `per-genTL-producer` instancing with `genTLConsumer` and
 `genTLExternalProducers`, so the Host runs one worker per producer file the
 user chose and prefixes the device ids of each worker. Use a Release SDK with
