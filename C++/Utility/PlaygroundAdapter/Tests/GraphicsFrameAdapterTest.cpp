@@ -51,8 +51,10 @@ public:
         m_owner->sizes.push_back(bytes);
         auto allocation = GraphicsFrameContext::local().allocate(bytes, alignment);
         if (allocation) {
-          m_owner->buffers.push_back(reinterpret_cast<const std::uint8_t*>(
+          auto* const memory = reinterpret_cast<std::uint8_t*>(const_cast<std::byte*>(
               allocation.value().backing->base() + allocation.value().offset));
+          std::memset(memory, 0xA5, bytes); // Missing bytes must not show what an old frame left behind.
+          m_owner->buffers.push_back(memory);
         }
         return allocation;
       }
@@ -156,7 +158,7 @@ private:
 
 int main()
 {
-  GraphicsLocalFrameContextSource localSource;
+  RecordingContextSource localSource;
 
   onegen::Frame source;
   source.width = 2;

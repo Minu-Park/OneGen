@@ -1336,49 +1336,32 @@ void describeCapture(GraphicsCaptureInfo& capture, const onegen::Frame& source, 
     capture.attributes.setInteger("expectedBytes", static_cast<std::int64_t>(buffer.data_size), "B");
 }
 
-/** Copies what the source holds row by row, never past its end; the rest of the destination is zero. */
-void copyImageRows(std::uint8_t* target, const PlannedImageSpec& spec) noexcept
-{
-  for (std::size_t row = 0; row < spec.height; ++row) {
-    if (spec.sourceStride && row > kSizeMax / spec.sourceStride) break;
-    const auto offset = row * spec.sourceStride;
-    if (offset >= spec.size) break;
-    std::memcpy(target + row * spec.stride, spec.data + offset,
-                (std::min)({spec.minimum, spec.sourceStride, spec.size - offset}));
-  }
-  if (!spec.swapWord) return;
-  for (std::size_t row = 0; row < spec.height; ++row) {
-    auto* bytes = target + row * spec.stride;
-    for (std::size_t offset = 0; offset + spec.swapWord <= spec.minimum; offset += spec.swapWord)
-      std::reverse(bytes + offset, bytes + offset + spec.swapWord);
-  }
-}
-
-/** Writes rows into the reserved destination at @p target; the caller zeroed it. */
+/**
+ * Writes one planned image to @p target. Bytes that the source does not have become zero, and only those are
+ * cleared: clearing the whole image first would write every byte twice.
+ */
 void writeImageRows(std::uint8_t* target, const PlannedImageSpec& spec) noexcept
 {
   if (spec.isJpeg) {
     std::memcpy(target, spec.data, spec.bytes);
     return;
   }
-  if (!spec.clean) {
-    copyImageRows(target, spec);
-    return;
-  }
-  // A clean image keeps its delivered rows whole; byte order swaps whole words of the
-  // destination row, including a substituted wider word format.
+  // A clean image keeps its delivered rows whole, with their padding; a fitted one keeps its pixels only.
+  const auto delivered = spec.clean ? spec.stride : (std::min)(spec.minimum, spec.sourceStride);
+  const auto swapped = spec.clean ? spec.stride : spec.minimum;
+  std::size_t offset = 0;
   for (std::size_t row = 0; row < spec.height; ++row) {
-    if (spec.sourceStride && row > kSizeMax / spec.sourceStride) break;
-    const auto offset = row * spec.sourceStride;
-    if (offset >= spec.size) break;
-    std::memcpy(target + row * spec.stride, spec.data + offset,
-                (std::min)(spec.stride, spec.size - offset));
-  }
-  if (!spec.swapWord) return;
-  for (std::size_t row = 0; row < spec.height; ++row) {
-    auto* bytes = target + row * spec.stride;
-    for (std::size_t offset = 0; offset + spec.swapWord <= spec.stride; offset += spec.swapWord)
-      std::reverse(bytes + offset, bytes + offset + spec.swapWord);
+    auto* const bytes = target + row * spec.stride;
+    const auto left = spec.size - offset;
+    const auto copied = (std::min)(delivered, left);
+    if (copied) std::memcpy(bytes, spec.data + offset, copied);
+    if (copied < spec.stride) std::memset(bytes + copied, 0, spec.stride - copied);
+    // Byte order swaps whole words of the destination row, including a substituted wider word format.
+    if (spec.swapWord) {
+      for (std::size_t word = 0; word + spec.swapWord <= swapped; word += spec.swapWord)
+        std::reverse(bytes + word, bytes + word + spec.swapWord);
+    }
+    offset += (std::min)(spec.sourceStride, left);
   }
 }
 
@@ -1650,7 +1633,6 @@ OneGenConversion oneGenFillFrame(
     std::uint8_t* imageBase = nullptr;
     if (imagesTotal != 0U) imageBase = builder.reserve(imagesTotal);
     std::size_t written = 0;
-    if (imageBase) std::memset(imageBase, 0, imagesTotal);
     for (std::size_t index = 0; index < plannedImages.size(); ++index) {
       const auto& item = plannedImages[index];
       if (!imageFits[index]) {
@@ -1781,7 +1763,6 @@ OneGenConversion oneGenFillFrame(
         imageSpec.stride, imageSpec.minimum, imageSpec.bytes});
     return finishFrame();
   }
-  std::memset(target, 0, imageSpec.bytes);
   writeImageRows(target, imageSpec);
   describe(addPlacedImage(builder, imageSpec, target, "image", "Image", {}));
   return finishFrame();
