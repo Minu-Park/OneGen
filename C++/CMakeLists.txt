@@ -168,6 +168,10 @@ if(ONEGEN_BUILD_TESTS)
   target_link_libraries(test_camera_lost PRIVATE OneGen::Producer ${CMAKE_DL_LIBS})
   add_dependencies(test_camera_lost SyntheticGenTL)
   add_test(NAME test_camera_lost COMMAND test_camera_lost $<TARGET_FILE:SyntheticGenTL>)
+  add_executable(test_stream_selection Tests/test_stream_selection.cpp)
+  target_link_libraries(test_stream_selection PRIVATE OneGen::Producer)
+  add_dependencies(test_stream_selection SyntheticGenTL)
+  add_test(NAME test_stream_selection COMMAND test_stream_selection $<TARGET_FILE:SyntheticGenTL>)
   add_executable(test_capture_facts Tests/test_capture_facts.cpp)
   target_link_libraries(test_capture_facts PRIVATE OneGen::Producer)
   add_dependencies(test_capture_facts SyntheticGenTL)
@@ -175,14 +179,15 @@ if(ONEGEN_BUILD_TESTS)
     add_test(NAME test_capture_facts_${_scenario} COMMAND test_capture_facts
       $<TARGET_FILE:SyntheticGenTL> ${_scenario})
   endforeach()
-  foreach(_test test_direct_lease_sink test_producer test_acquisition_stop test_camera_lost test_capture_facts)
+  foreach(_test test_direct_lease_sink test_producer test_acquisition_stop test_camera_lost test_stream_selection
+      test_capture_facts)
     target_compile_options(${_test} PRIVATE
       $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>
       $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
   endforeach()
   set_tests_properties(test_producer PROPERTIES TIMEOUT 300)
-  set_tests_properties(test_acquisition_stop test_camera_lost test_capture_facts_M8 test_capture_facts_M16
-    PROPERTIES TIMEOUT 60)
+  set_tests_properties(test_acquisition_stop test_camera_lost test_stream_selection test_capture_facts_M8
+    test_capture_facts_M16 PROPERTIES TIMEOUT 60)
   if(MSVC)
     foreach(_variant 1 2)
       add_library(ConflictDependency${_variant} SHARED Tests/ConflictDependency.cpp)
@@ -209,8 +214,8 @@ if(ONEGEN_BUILD_TESTS)
   endif()
 
   if(ONEGEN_GENICAM_RUNTIME_FILES)
-    set_tests_properties(test_producer test_acquisition_stop test_camera_lost test_capture_facts_M8
-      test_capture_facts_M16 PROPERTIES ENVIRONMENT_MODIFICATION
+    set_tests_properties(test_producer test_acquisition_stop test_camera_lost test_stream_selection
+      test_capture_facts_M8 test_capture_facts_M16 PROPERTIES ENVIRONMENT_MODIFICATION
       "PATH=path_list_prepend:${_onegen_core_runtime_dir}")
   endif()
 endif()

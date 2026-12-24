@@ -70,7 +70,7 @@ When the camera or the producer does not end an acquisition cleanly, `Camera::st
 
 Live uses the direct frame path when the stream payload size is known: the GenTL buffer is written once into `GraphicsFrameBuilder` memory reserved in place (several builders can be open at a time), and when no memory or lease slot is free the buffer is requeued without copying and the drop is counted by the SDK. Layouts the direct path cannot represent use the owned path, which also serves Single.
 
-`metadata.frameIndex` and `metadata.frameId` are the frame number that the producer reported, zero included, so gaps show frames that did not arrive. Without a number neither is set here. While `frameIndex` is a plain integer in GraphicsEngine, Playground cannot tell a reported zero from no number and puts its own count there.
+`metadata.frameIndex` and `metadata.frameId` are the frame number that the producer reported, zero included, so gaps show frames that did not arrive. Without a number neither is set here, and Playground numbers the frames.
 
 Every image and range carries the same capture information; no value is invented where nothing was reported:
 

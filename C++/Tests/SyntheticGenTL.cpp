@@ -1712,6 +1712,13 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE DevOpenDataStream(DEV_HANDLE device, const char
       std::numeric_limits<std::uint64_t>::max());
   if (index >= g_stream_count || std::to_string(index) != requestedIndex)
     return GC_ERR_INVALID_ID;
+  // One refusal, as after a short disturbance of the link.
+  static bool refused = false;
+  const char* const refusedOnce = std::getenv("ONEGEN_SYNTHETIC_REFUSE_STREAM_ONCE");
+  if (refusedOnce && !refused && requested == refusedOnce) {
+    refused = true;
+    return GC_ERR_IO;
+  }
   const auto deviceIdValue = static_cast<DevHandle*>(device)->id;
   deviceData(deviceIdValue).stream = StreamData{};
   deviceData(deviceIdValue).stream.id = std::string(requested);

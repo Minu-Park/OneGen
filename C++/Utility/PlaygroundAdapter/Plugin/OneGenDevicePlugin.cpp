@@ -452,7 +452,10 @@ void CameraDevice::showError(const std::string& message, bool clear)
 
 void CameraDevice::declareStreamParameters()
 {
-    declareTree(1, lease_->parameter_scopes({1}).modules.front().root);
+    const auto snapshot = lease_->parameter_scopes({1});
+    const auto& stream = snapshot.modules.front();
+    declareTree(1, stream.root);
+    if (!stream.nodes.empty()) streamUndeclared_ = false;
 }
 
 void CameraDevice::declareCameraParameters()
@@ -500,15 +503,12 @@ void CameraDevice::declareCameraParameters()
                              [&index](const DataStreamInfo& info) { return info.index == index; }))
                 throw DeviceError("The stream value is not a declared data stream index.",
                                   DeviceErrorKind::InvalidValue);
-            // The parameters belong to the open stream, so none may be left when it closes. Whatever
-            // is selected afterwards, also after a failure, is declared under the same scope.
+            // The parameters belong to the open stream, so none may be left when it closes. The stream
+            // stays selected when it does not open, and the next capture or write tries again.
             removeParameters(scopeOf(1));
-            try {
-                lease_->select_data_stream(index);
-            } catch (...) {
-                declareStreamParameters();
-                throw;
-            }
+            streamUndeclared_ = true;
+            lease_->select_data_stream(index);
+            streamUndeclared_ = false;
             declareStreamParameters();
             evaluateCaptureAvailability();
             parameterChanged("SelectedDataStream", "Device");
@@ -547,8 +547,13 @@ void CameraDevice::open()
 void CameraDevice::watchCamera()
 {
     runLater([this] {
-        if (lease_->lost()) deviceLost("The camera does not answer any more.");
-        else watchCamera();
+        if (lease_->lost())
+        {
+            deviceLost("The camera does not answer any more.");
+            return;
+        }
+        if (streamUndeclared_) declareStreamParameters();
+        watchCamera();
     }, std::chrono::seconds(1));
 }
 

@@ -120,9 +120,13 @@ private:
     void loadFeatures(int module, const std::string& settings) override;
 
     void declareCameraParameters();
+    /** Declares what the open stream has. Without an open stream it is tried again until there is one. */
     void declareStreamParameters();
     void evaluateCaptureAvailability();
-    /** Asks once a second whether the camera still answers. */
+    /**
+     * Asks once a second whether the camera still answers, and declares the parameters of a stream that
+     * did not open when it was selected and is open now.
+     */
     void watchCamera();
     void applyAcquisitionMode(bool single);
     void configureDirectSink();
@@ -143,6 +147,8 @@ private:
     std::shared_ptr<producer::Lease> lease_;
     /** True only between this camera's successful open and its close. */
     bool counted_ = false;
+    /** The selected stream did not open, so its parameters are not declared yet. */
+    bool streamUndeclared_ = false;
 
     std::atomic<bool> capturing_{false};
     std::atomic<bool> singleStop_{false};
