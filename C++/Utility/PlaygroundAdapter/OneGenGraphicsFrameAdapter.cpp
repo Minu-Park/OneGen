@@ -706,8 +706,6 @@ enum class RangePlan {
       // SFNC CalibratedC guarantees calibrated C only, even if A/B nodes exist.
       // Pixel coordinates are not physical XY; display fitting belongs to the consumer.
       out.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
-      out.xScale = out.yScale = std::numeric_limits<double>::quiet_NaN();
-      out.xOffset = out.yOffset = std::numeric_limits<double>::quiet_NaN();
     }
   }
   if (disparity && project) out.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
@@ -1426,7 +1424,7 @@ GraphicsFrameBuilder::Image addPlacedImage(GraphicsFrameBuilder& builder, const 
   for (std::size_t i = 0; i < count; ++i)
     mask[i] = std::isfinite(values[i]) ? 1U : 0U;
   RangeFrame& preview = *range;
-  preview.xScale = preview.yScale = std::numeric_limits<double>::quiet_NaN();
+  preview.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
   preview.rangeBits = 32;
   preview.rangeField = {"gentl.confidence", "Confidence", "",
       MeasurementValueDomain::Native, MeasurementSampleKind::GridSample, 32};

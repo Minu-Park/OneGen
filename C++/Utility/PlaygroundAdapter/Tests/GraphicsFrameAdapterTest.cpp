@@ -633,7 +633,6 @@ int main()
   assert(native && native->hasRangeFrame() && rejectionReason.empty()
       && native->ranges().front().payload.canDeriveSurface()
       && !native->ranges().front().payload.canDerivePointCloud());
-  assert(!std::isfinite(c16Scene->ranges().front().payload.xScale));
   assert(c16Scene->ranges().front().payload.physicalZAt(0) == 2.0);
   assert(samplesEqual(c16Scene->ranges().front().payload.validMask, std::vector<std::uint8_t>({1, 0})));
   auto discardedParts = c16Frame;
@@ -668,7 +667,6 @@ int main()
   assert(floatScene && floatScene->hasRangeFrame());
   const auto& range = floatScene->ranges().front().payload;
   assert(range.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid);
-  assert(!std::isfinite(range.xScale) && !std::isfinite(range.yScale));
   assert(range.physicalZAt(0) == -1 && range.physicalZAt(1) == -2 && range.physicalZAt(3) == 2);
   assert(samplesEqual(range.validMask, std::vector<std::uint8_t>({1, 1, 0, 1})));
   assert(range.rangeRaw.empty() && range.confidenceRaw.empty());
@@ -701,7 +699,7 @@ int main()
   assert(confidencePreview && confidencePreview->hasRangeFrame());
   assert(confidencePreview->ranges().front().payload.rangeField.domain == MeasurementValueDomain::Native);
   assert(confidencePreview->ranges().front().payload.zValues[3] == 2);
-  assert(!std::isfinite(confidencePreview->ranges().front().payload.xScale));
+  assert(confidencePreview->ranges().front().payload.usesPixelGridXY());
   assert(samplesEqual(confidencePreview->ranges().front().payload.validMask, std::vector<std::uint8_t>({1, 1, 0, 1})));
   single.parts = {floating.parts[1]};
   assert(oneGenGraphicsFrame(single, 26, localSource)->ranges().front().payload.rangeField.displayName == "Confidence");
@@ -1019,7 +1017,7 @@ int main()
   rectifiedFrame.scan3d_geometry->distance_unit.clear();
   const auto rawScene = oneGenGraphicsFrame(rectifiedFrame, 41, localSource);
   assert(rawScene && rawScene->ranges().front().payload.rangeField.domain == MeasurementValueDomain::Native);
-  assert(rawScene->ranges().front().payload.zValues[3] == 3 && !std::isfinite(rawScene->ranges().front().payload.xScale));
+  assert(rawScene->ranges().front().payload.zValues[3] == 3 && rawScene->ranges().front().payload.usesPixelGridXY());
 
   rectifiedFrame.scan3d_geometry->output_mode = "CalibratedC";
   rectifiedFrame.scan3d_geometry->distance_unit = "Millimeter";
@@ -1071,7 +1069,6 @@ int main()
   const auto meterScene = oneGenGraphicsFrame(f64, 54, localSource);
   assert(meterScene && meterScene->ranges().front().payload.physicalZAt(0) == 1000);
   assert(meterScene->ranges().front().payload.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid);
-  assert(!std::isfinite(meterScene->ranges().front().payload.xScale));
   f64.scan3d_geometry->distance_unit = "Inch";
   assert(oneGenGraphicsFrame(f64, 60, localSource)->ranges().front().payload.physicalZAt(0) == 25.4F);
 
