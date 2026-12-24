@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Name the parameter scope of the selected stream `DataStream` in every session. It was `DataStream:<index>:<generation>`, which changed with every stream selection, so scripts and favorites lost their stream parameters. A failed stream selection no longer leaves the parameters of the closed stream behind.
+
+- Mark an incomplete frame in its capture information (`incomplete`, `receivedBytes`, `expectedBytes`). It is still shown, but no longer looks like a complete one to a consumer.
+
+- State the capture time in nanoseconds when the producer reports them, otherwise in device ticks with their rate when the device reports it. Fill in camera vendor, model and serial number, and the exposure time when the frame carries it as chunk data.
+
+- Send nothing to the standard streams from code that runs inside the plugin, because a user never sees them. Messages of closing the producers now reach the log. The `ONEGEN_SINGLE_DIAGNOSTICS_DIR` and `ONEGEN_DIAGNOSTIC_CHUNK_*` diagnostics are removed.
+
 - Mark a range without physical X/Y, and the preview of a confidence map, only as a pixel grid. They also carried X/Y scales that are not a number, which a `GraphicsFrame` refuses.
 
 - Notice a camera that loses its power or cable, while idle, during Live and during a waiting Single. It is shown as disconnected after about four seconds and can be connected again when it is back.

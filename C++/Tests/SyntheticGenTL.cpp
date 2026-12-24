@@ -51,6 +51,7 @@ enum class Scenario {
   M13,
   M14,
   M15,
+  M16,
   PlanarPartial,
 };
 
@@ -73,6 +74,7 @@ Scenario loadScenario() {
   if (name == "M13") return Scenario::M13;
   if (name == "M14") return Scenario::M14;
   if (name == "M15") return Scenario::M15;
+  if (name == "M16") return Scenario::M16;
   if (name == "PlanarPartial") return Scenario::PlanarPartial;
   return Scenario::Default;
 }
@@ -641,6 +643,24 @@ std::string makeXml() {
     <pValue>AcquisitionModeReg</pValue>
   </Enumeration>
 )XML";
+  if (g_scenario == Scenario::M16) {
+    // In no category: the value exists only in the chunk of a buffer.
+    out << R"XML(  <FloatReg Name="ChunkExposureTimeReg">
+    <Address>0</Address>
+    <Length>8</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>ChunkPort</pPort>
+    <Endianess>LittleEndian</Endianess>
+  </FloatReg>
+  <Float Name="ChunkExposureTime">
+    <pValue>ChunkExposureTimeReg</pValue>
+    <Unit>us</Unit>
+  </Float>
+  <Port Name="ChunkPort">
+    <ChunkID>E1</ChunkID>
+  </Port>
+)XML";
+  }
   for (std::uint32_t index = 0; index < g_extra_remote_features; ++index) {
     out << "  <IntReg Name=\"ExtraFeature" << std::setw(3) << std::setfill('0') << index
         << "Reg\">\n    <Address>" << (extra_feature_register_base + index * 4)
@@ -884,7 +904,9 @@ void fillFrame(BufferData& buffer, std::uint64_t frame, std::uint32_t device = 0
       buffer.image_present = (frame % 2) != 0;
       break;
     case Scenario::M8:
-      base(64, 4, mono8, PAYLOAD_TYPE_IMAGE, 256, 256);
+      // Half of the image arrived.
+      base(64, 4, mono8, PAYLOAD_TYPE_IMAGE, 128, 256);
+      buffer.data_size = 256;
       buffer.incomplete = true;
       buffer.delivered_height = 2;
       break;
@@ -936,6 +958,15 @@ void fillFrame(BufferData& buffer, std::uint64_t frame, std::uint32_t device = 0
         buffer.image_present = false;
         buffer.pixel_endianness = 0;
       }
+      break;
+    }
+    case Scenario::M16: {
+      // An image followed by its exposure time as a chunk.
+      base(64, 4, mono8, PAYLOAD_TYPE_IMAGE, 264, 264);
+      buffer.contains_chunk = true;
+      buffer.chunks.push_back({0xE1, 256, 8});
+      const double exposure = 1000.0 + static_cast<double>(frame);
+      std::memcpy(buffer.storage.data() + 256, &exposure, sizeof(exposure));
       break;
     }
     case Scenario::PlanarPartial: {

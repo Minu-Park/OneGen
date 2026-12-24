@@ -51,11 +51,16 @@ protected:
                            const playground::ParameterValue& value) = 0;
     /** Executes one command node. */
     virtual void runNode(int module, const std::string& name) = 0;
-    virtual std::string scopeFor(int module) = 0;
     virtual bool paramWritable(int module, const FeatureNode& node);
     virtual std::string saveFeatures(int module) = 0;
     virtual void loadFeatures(int module, const std::string& settings) = 0;
     virtual std::string restoreRefused(int module);
+
+    /**
+     * The module name is the scope of its parameters, the same in every session. DataStream is the
+     * selected stream: only that one has parameters, and SelectedDataStream names it.
+     */
+    [[nodiscard]] static std::string scopeOf(int module);
 
     void declareTree(int module, const FeatureNode& root);
     void declareNode(int module, const FeatureNode& node, const std::vector<std::string>& group);
@@ -78,7 +83,6 @@ private:
     void writeNode(int module, const std::string& name, playground::ParameterType type,
                    const playground::ParameterValue& value) override;
     void runNode(int module, const std::string& name) override;
-    std::string scopeFor(int module) override;
     bool paramWritable(int module, const FeatureNode& node) override;
     std::string saveFeatures(int module) override;
     void loadFeatures(int module, const std::string& settings) override;
@@ -112,13 +116,11 @@ private:
     void writeNode(int module, const std::string& name, playground::ParameterType type,
                    const playground::ParameterValue& value) override;
     void runNode(int module, const std::string& name) override;
-    std::string scopeFor(int module) override;
     std::string saveFeatures(int module) override;
     void loadFeatures(int module, const std::string& settings) override;
 
-    [[nodiscard]] std::string streamScope() const;
-    void setStreamScope(const std::string& scope);
     void declareCameraParameters();
+    void declareStreamParameters();
     void evaluateCaptureAvailability();
     /** Asks once a second whether the camera still answers. */
     void watchCamera();
@@ -136,6 +138,8 @@ private:
     std::shared_ptr<SharedState> shared_;
     DeviceInfo device_;
     InterfaceInfo interface_;
+    /** For the capture information of every frame; the search reported it and it cannot change. */
+    GraphicsCamera camera_;
     std::shared_ptr<producer::Lease> lease_;
     /** True only between this camera's successful open and its close. */
     bool counted_ = false;
@@ -144,9 +148,6 @@ private:
     std::atomic<bool> singleStop_{false};
     std::atomic<bool> modeSingle_{false};
     std::thread singleThread_;
-
-    mutable std::mutex scopeMutex_;
-    std::string streamScope_;
 };
 
 /** Finds GenTL Interfaces and cameras for the producer files the user chose. */

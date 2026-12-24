@@ -179,6 +179,10 @@ struct Frame {
   std::uint64_t timestamp_ns = 0;
   /** True when the same buffer reported normalized BUFFER_INFO_TIMESTAMP_NS; zero is valid. */
   bool timestamp_ns_present = false;
+  /** Ticks of `timestamp` per second as the producer reports them for this device; zero when unknown. */
+  std::uint64_t timestamp_frequency = 0;
+  /** Exposure of this buffer in microseconds from its ChunkExposureTime; empty without that chunk. */
+  std::optional<double> exposure_time_us;
   std::uint32_t stream_index = 0;
   std::string stream_id;
 };

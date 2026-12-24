@@ -25,6 +25,8 @@ EXPECTED_COMMON_TESTS = {
     "test_producer",
     "test_acquisition_stop",
     "test_camera_lost",
+    "test_capture_facts_M8",
+    "test_capture_facts_M16",
     "test_logging",
 }
 EXPECTED_WINDOWS_EXTRA_TESTS = {

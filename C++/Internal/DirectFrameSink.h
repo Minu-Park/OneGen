@@ -76,6 +76,8 @@ inline void reset_reusable_frame(Frame& dst) noexcept {
   dst.timestamp_present = false;
   dst.timestamp_ns = 0;
   dst.timestamp_ns_present = false;
+  dst.timestamp_frequency = 0;
+  dst.exposure_time_us.reset();
   dst.stream_index = 0;
 }
 
@@ -111,6 +113,8 @@ inline void copy_frame_metadata_reusing_capacity(Frame& dst, const Frame& src) {
   dst.timestamp_present = src.timestamp_present;
   dst.timestamp_ns = src.timestamp_ns;
   dst.timestamp_ns_present = src.timestamp_ns_present;
+  dst.timestamp_frequency = src.timestamp_frequency;
+  dst.exposure_time_us = src.exposure_time_us;
   dst.stream_index = src.stream_index;
   if (dst.stream_id != src.stream_id) dst.stream_id = src.stream_id;
 }

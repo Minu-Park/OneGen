@@ -517,10 +517,13 @@ void capture_identity_presence_and_zero() {
   reused.timestamp_present = true;
   reused.timestamp_ns = 3;
   reused.timestamp_ns_present = true;
+  reused.timestamp_frequency = 4;
+  reused.exposure_time_us = 5.0;
   onegen::detail::reset_reusable_frame(reused);
   assert(reused.frame_id == 0 && !reused.frame_id_present);
   assert(reused.timestamp == 0 && !reused.timestamp_present);
   assert(reused.timestamp_ns == 0 && !reused.timestamp_ns_present);
+  assert(reused.timestamp_frequency == 0 && !reused.exposure_time_us);
 
   onegen::Frame directSource;
   directSource.frame_id = 0;
@@ -529,11 +532,13 @@ void capture_identity_presence_and_zero() {
   directSource.timestamp_present = true;
   directSource.timestamp_ns = 777;
   directSource.timestamp_ns_present = false;
+  directSource.timestamp_frequency = 1000;
   onegen::Frame directCopy;
   onegen::detail::copy_frame_metadata_reusing_capacity(directCopy, directSource);
   assert(directCopy.frame_id == 0 && directCopy.frame_id_present);
   assert(directCopy.timestamp == 555 && directCopy.timestamp_present);
   assert(directCopy.timestamp_ns == 777 && !directCopy.timestamp_ns_present);
+  assert(directCopy.timestamp_frequency == 1000 && !directCopy.exposure_time_us);
 }
 
 void capture_metadata_requires_exact_numeric_facts() {

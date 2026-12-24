@@ -17,6 +17,10 @@ struct TestPlugin final : onegen::sdkplugin::OneGenPlugin {
     using onegen::sdkplugin::OneGenPlugin::setSearchFiles;
 };
 
+struct Scopes : onegen::sdkplugin::GenApiDevice {
+    using onegen::sdkplugin::GenApiDevice::scopeOf;
+};
+
 bool hasDetail(const playground::DeviceInfo& info, const std::string& name, const std::string& value)
 {
     for (const auto& detail : info.details)
@@ -33,6 +37,11 @@ int main(int argc, char** argv)
     const auto failing = std::filesystem::canonical(argv[2]).string();
     const char* interfaceType = std::getenv("ONEGEN_SYNTHETIC_INTERFACE_TYPE");
     const bool gev = interfaceType && std::string(interfaceType) == "GEV";
+
+    // Scripts and favorites keep these names, so no session and no stream selection may change them.
+    const char* const scopes[] = {"RemoteDevice", "DataStream", "Device", "Interface", "System/TL"};
+    for (int module = 0; module < 5; ++module)
+        assert(Scopes::scopeOf(module) == scopes[module]);
 
     TestPlugin plugin;
     plugin.setSearchFiles({synthetic});

@@ -21,7 +21,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <chrono>
-#include <iostream>
+#include <cmath>
 #include <cstring>
 #include <exception>
 #include <limits>
@@ -267,6 +267,8 @@ struct Camera::Impl {
   std::mutex acq_mu;
   std::string open_key;
   std::uint32_t stream_index = 0;
+  /** Read at open, because it cannot change; zero when the producer does not report it. */
+  std::uint64_t timestamp_frequency = 0;
   std::string stream_id;
   std::optional<Frame::Scan3dGeometry> scan3d_geometry;
   std::vector<Frame::ComponentIdentity> components;
@@ -603,6 +605,15 @@ void Camera::open_impl(std::string_view query, std::string_view producer, std::s
   impl_->hdev = hdev;
   impl_->info = hit->info;
   impl_->open_key = key;
+  {
+    GenTL::INFO_DATATYPE type = GenTL::INFO_DATATYPE_UNKNOWN;
+    std::uint64_t frequency = 0;
+    std::size_t size = sizeof(frequency);
+    const bool reported = g.IFGetDeviceInfo(hif, impl_->info.id.c_str(), GenTL::DEVICE_INFO_TIMESTAMP_FREQUENCY,
+                                            &type, &frequency, &size) == GenTL::GC_ERR_SUCCESS
+        && type == GenTL::INFO_DATATYPE_UINT64 && size == sizeof(frequency);
+    impl_->timestamp_frequency = reported ? frequency : 0;
+  }
   // Now, or a camera that disappears right after this would look like one without the register.
   impl_->answered = impl_->ask() == GenTL::GC_ERR_SUCCESS;
   impl_->silent_reads = 0;
@@ -964,6 +975,7 @@ detail::AcquisitionContext Camera::Impl::context() {
   out.stream_id = &stream_id;
   out.scan3d_geometry = &scan3d_geometry;
   out.components = &components;
+  out.timestamp_frequency = timestamp_frequency;
   return out;
 }
 
@@ -1238,6 +1250,7 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
     f.timestamp_ns = *timestampNs;
     f.timestamp_ns_present = true;
   }
+  f.timestamp_frequency = context.timestamp_frequency;
   f.stream_index = context.stream_index;
   if (!context.stream_id) {
     f.stream_id.clear();
@@ -1347,60 +1360,10 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
                 }
                 f.scan3d_geometry = std::move(geometry);
               }
-              // Harness-only diagnostics must read chunk nodes while the buffer is attached.
-              if (std::getenv("ONEGEN_SINGLE_DIAGNOSTICS_DIR")) {
-                const auto report = [&](const char* name, std::int64_t part) {
-                  try {
-                    auto node = context.features->find(name);
-                    if (!node.is_readable()) {
-                      std::cerr << "[INFO] chunk metadata: part=" << part << " node=" << name << " readable=false\n";
-                      return;
-                    }
-                    std::string value;
-                    switch (node.kind()) {
-                      case NodeKind::Integer: value = std::to_string(node.get_int()); break;
-                      case NodeKind::Float: { std::ostringstream out; out.precision(17); out << node.get_float(); value = out.str(); break; }
-                      case NodeKind::Boolean: value = node.get_bool() ? "true" : "false"; break;
-                      case NodeKind::Enumeration: value = node.get_enum(); break;
-                      case NodeKind::String: value = node.get_string(); break;
-                      default: value = "unsupported-value-kind"; break;
-                    }
-                    std::cerr << "[INFO] chunk metadata: frame=" << f.frame_id << " part=" << part
-                              << " node=" << name << " value=" << value << "\n";
-                  } catch (const std::exception& e) {
-                    std::cerr << "[WARNING] chunk metadata read failed: node=" << name << " reason=" << e.what() << "\n";
-                  }
-                };
-                // The consumer supplies vendor diagnostics; acquisition never interprets them.
-                const auto reportList = [&](const char* variable, std::int64_t part) {
-                  const auto* configured = std::getenv(variable);
-                  if (!configured) return;
-                  std::istringstream names(configured);
-                  std::string name;
-                  while (std::getline(names, name, ','))
-                    if (!name.empty()) report(name.c_str(), part);
-                };
-                reportList("ONEGEN_DIAGNOSTIC_CHUNK_NODES", -1);
-                const auto* selectorName = std::getenv("ONEGEN_DIAGNOSTIC_CHUNK_SELECTOR");
-                const auto* countName = std::getenv("ONEGEN_DIAGNOSTIC_CHUNK_COUNT");
-                auto selector = context.features->find(selectorName ? selectorName : "");
-                auto count = context.features->find(countName ? countName : "");
-                if (selector.is_readable() && selector.is_writable() && count.is_readable()
-                    && selector.kind() == NodeKind::Integer && count.kind() == NodeKind::Integer) {
-                  const auto original = selector.get_int();
-                  try {
-                    const auto parts = count.get_int();
-                    if (parts < 0 || parts > 256) throw Error("Diagnostic chunk part count is outside supported bounds");
-                    for (std::int64_t part = 0; part < parts; ++part) {
-                      selector.set_int(part);
-                      reportList("ONEGEN_DIAGNOSTIC_SELECTED_CHUNK_NODES", part);
-                    }
-                  } catch (...) {
-                    selector.set_int(original);
-                    throw;
-                  }
-                  selector.set_int(original);
-                }
+              // Readable only when this buffer carries the chunk, and only while it is attached.
+              if (auto exposure = context.features->find("ChunkExposureTime");
+                  exposure.is_readable() && exposure.kind() == NodeKind::Float) {
+                if (const auto value = exposure.get_float(); std::isfinite(value)) f.exposure_time_us = value;
               }
               adapter.DetachBuffer();
             } catch (...) {

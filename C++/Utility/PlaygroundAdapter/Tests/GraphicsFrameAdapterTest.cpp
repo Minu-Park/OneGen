@@ -1379,4 +1379,95 @@ int main()
     assert(rawAbc->images().front().payload.pixels.size() == 12);
     assert(abcCounted.partCount >= 1 && abcCounted.parts[0].reason == OneGenPlanarRejection::Reason::MissingCalibration);
   }
+  {
+    // The time in nanoseconds comes first, then the ticks with their rate, then the ticks alone.
+    onegen::Frame timed = source;
+    const auto captureOf = [&]() {
+      const auto result = oneGenGraphicsFrame(timed, 101, localSource);
+      assert(result);
+      return result->images().front().descriptor.capture;
+    };
+    assert(captureOf().time.clock == GraphicsClock::None);
+    assert(captureOf().attributes.empty() && captureOf().camera.model.empty());
+    timed.timestamp = 500;
+    timed.timestamp_present = true;
+    assert(captureOf().time.ticks == 500 && captureOf().time.ticksPerSecond == 0);
+    assert(captureOf().time.clock == GraphicsClock::Device && !captureOf().time.nanoseconds());
+    timed.timestamp_frequency = 1000;
+    assert(captureOf().time.ticksPerSecond == 1000 && captureOf().time.nanoseconds() == 500000000U);
+    timed.timestamp_ns = 1234;
+    timed.timestamp_ns_present = true;
+    assert(captureOf().time.ticks == 1234 && captureOf().time.ticksPerSecond == 1000000000U);
+
+    timed.exposure_time_us = 2500.5;
+    const auto exposed = captureOf();
+    const auto* exposure = exposed.attributes.find(GraphicsAttributeName::ExposureTime);
+    assert(exposure && exposure->real == 2500.5 && exposure->unit == "us");
+    assert(!exposed.attributes.find("incomplete"));
+  }
+  {
+    // The camera and an incomplete buffer are stated on every resource, on both paths.
+    const GraphicsCamera camera{"Maker", "Model", "SN-1", {}};
+    const auto marked = [](const GraphicsCaptureInfo& capture) {
+      const auto* incomplete = capture.attributes.find("incomplete");
+      const auto* received = capture.attributes.find("receivedBytes");
+      const auto* expected = capture.attributes.find("expectedBytes");
+      return incomplete && incomplete->integer == 1
+          && received && received->integer == 6 && received->unit == "B"
+          && expected && expected->integer == 8 && expected->unit == "B"
+          && capture.camera.vendor == "Maker" && capture.camera.model == "Model"
+          && capture.camera.serialNumber == "SN-1";
+    };
+    const auto incomplete = [](onegen::Frame& frame) {
+      frame.buffer_info.incomplete = true;
+      frame.buffer_info.size_filled = 6;
+      frame.buffer_info.data_size = 8;
+    };
+
+    onegen::Frame image = source;
+    incomplete(image);
+    GraphicsFrameBuilder imageBuilder(localSource);
+    const auto imageResult = oneGenFillFrame(imageBuilder, image, camera);
+    assert(imageResult.frame && marked(imageResult.frame.value().images().front().descriptor.capture));
+
+    onegen::Frame multipart;
+    incomplete(multipart);
+    multipart.scan3d_geometry.emplace();
+    multipart.scan3d_geometry->distance_unit = "Millimeter";
+    multipart.scan3d_geometry->output_mode = "CalibratedC";
+    onegen::Frame::Part c;
+    c.width = 2; c.height = 1; c.stride = 4; c.data_type = 5; c.data_format = 0x011000b8; c.payload = {1, 0, 2, 0};
+    onegen::Frame::Part intensity;
+    intensity.width = 2; intensity.height = 1; intensity.stride = 2; intensity.data_type = 1;
+    intensity.data_format = 0x01080001; intensity.payload = {3, 4};
+    multipart.parts = {c, intensity};
+    GraphicsFrameBuilder multipartBuilder(localSource);
+    const auto multipartResult = oneGenFillFrame(multipartBuilder, multipart, camera);
+    assert(multipartResult.frame);
+    const auto parts = multipartResult.frame.value();
+    assert(!parts.ranges().empty() && !parts.images().empty());
+    for (const auto& range : parts.ranges()) assert(marked(range.descriptor.capture));
+    for (const auto& partImage : parts.images()) assert(marked(partImage.descriptor.capture));
+
+    onegen::Frame directMeta;
+    directMeta.width = 4;
+    directMeta.height = 2;
+    directMeta.stride = 4;
+    directMeta.pixel_format = 0x01080001;
+    incomplete(directMeta);
+    GraphicsFrameBuilder directBuilder(localSource);
+    std::uint8_t* const reserved = directBuilder.reserve(8U);
+    assert(reserved);
+    std::memset(reserved, 1, 8U);
+    const auto direct = oneGenFillDirectFrame(directBuilder, directMeta, reserved, 8U, 8U, camera);
+    assert(direct.frame && marked(direct.frame.value().images().front().descriptor.capture));
+
+    // A count that the producer did not give is left out.
+    onegen::Frame unknown = source;
+    unknown.buffer_info.incomplete = true;
+    const auto flagged = oneGenGraphicsFrame(unknown, 102, localSource);
+    assert(flagged);
+    const auto& attributes = flagged->images().front().descriptor.capture.attributes;
+    assert(attributes.find("incomplete") && !attributes.find("receivedBytes") && !attributes.find("expectedBytes"));
+  }
 }

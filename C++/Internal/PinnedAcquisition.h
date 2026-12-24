@@ -30,6 +30,7 @@ struct AcquisitionContext {
   const std::string* stream_id = nullptr;
   const std::optional<Frame::Scan3dGeometry>* scan3d_geometry = nullptr;
   const std::vector<Frame::ComponentIdentity>* components = nullptr;
+  std::uint64_t timestamp_frequency = 0;
 };
 
 enum class PinnedExtraction : std::uint8_t { Owned, BorrowedImageOnly, DirectOrOwned };

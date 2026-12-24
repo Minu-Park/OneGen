@@ -101,9 +101,13 @@ struct OneGenConversion {
  * to raw Mono8 bytes, short buffers are zero-filled at the declared size, and a bad stride is rewritten
  * row by row. Every anomaly goes to the conversion record. Nothing is published only when no part has
  * any bytes, or a storage request is refused in publish().
+ *
+ * Every resource gets the same capture information: the device time, @p camera, the exposure time when the
+ * buffer carries it, and for an incomplete buffer the attributes `incomplete`, `receivedBytes` and
+ * `expectedBytes`, the last two as far as the producer reports them.
  */
 [[nodiscard]] OneGenConversion oneGenFillFrame(
-    GraphicsFrameBuilder& builder, const onegen::Frame& source);
+    GraphicsFrameBuilder& builder, const onegen::Frame& source, const GraphicsCamera& camera = {});
 
 /** @brief Completes a zero-copy live direct 2D frame from an already-reserved write region.
  *
@@ -112,4 +116,5 @@ struct OneGenConversion {
  */
 [[nodiscard]] OneGenConversion oneGenFillDirectFrame(
     GraphicsFrameBuilder& builder, const onegen::Frame& source,
-    std::uint8_t* reserved, std::size_t reserved_bytes, std::size_t used_bytes);
+    std::uint8_t* reserved, std::size_t reserved_bytes, std::size_t used_bytes,
+    const GraphicsCamera& camera = {});

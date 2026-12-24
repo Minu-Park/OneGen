@@ -247,6 +247,11 @@ std::string GenApiDevice::restoreRefused(int)
     return {};
 }
 
+std::string GenApiDevice::scopeOf(int module)
+{
+    return kModuleNames[static_cast<std::size_t>(module)];
+}
+
 void GenApiDevice::declareNode(int module, const FeatureNode& node, const std::vector<std::string>& group)
 {
     if (node.kind == NodeKind::Category)
@@ -267,7 +272,7 @@ void GenApiDevice::declareNode(int module, const FeatureNode& node, const std::v
         parameter.group = group;
         parameter.level = node.visible ? ParameterLevel::Basic : ParameterLevel::Hidden;
         parameter.editor = editorOf(node);
-        parameter.scope = scopeFor(module);
+        parameter.scope = scopeOf(module);
         parameter.shared = module == 4;
         for (const auto& selector : node.selecting_features) parameter.selectors.push_back(selector.name);
         const std::string name = node.name;
@@ -352,30 +357,13 @@ CameraDevice::CameraDevice(std::shared_ptr<SharedState> shared, DeviceInfo devic
     : shared_(std::move(shared))
     , device_(std::move(device))
     , interface_(std::move(interface))
+    , camera_{device_.vendor, device_.model, device_.serial, {}}
 {
-}
-
-std::string CameraDevice::streamScope() const
-{
-    std::lock_guard lock(scopeMutex_);
-    return streamScope_;
-}
-
-void CameraDevice::setStreamScope(const std::string& scope)
-{
-    std::lock_guard lock(scopeMutex_);
-    streamScope_ = scope;
 }
 
 InterfaceDevice* CameraDevice::interfaceDevice()
 {
     return dynamic_cast<InterfaceDevice*>(parent());
-}
-
-std::string CameraDevice::scopeFor(int module)
-{
-    if (module == 1) return streamScope();
-    return kModuleNames[static_cast<std::size_t>(module)];
 }
 
 FeatureNode CameraDevice::readNode(int module, const std::string& name)
@@ -462,11 +450,14 @@ void CameraDevice::showError(const std::string& message, bool clear)
     setStatus(std::move(status));
 }
 
+void CameraDevice::declareStreamParameters()
+{
+    declareTree(1, lease_->parameter_scopes({1}).modules.front().root);
+}
+
 void CameraDevice::declareCameraParameters()
 {
     const producer::ParameterScopeSnapshot snapshot = lease_->parameter_scopes({0, 1, 2});
-    setStreamScope("DataStream:" + std::to_string(snapshot.stream.index) + ":"
-                   + std::to_string(snapshot.stream.generation));
     for (int module = 0; module < 3; ++module)
         declareTree(module, snapshot.modules[static_cast<std::size_t>(module)].root);
 
@@ -509,13 +500,16 @@ void CameraDevice::declareCameraParameters()
                              [&index](const DataStreamInfo& info) { return info.index == index; }))
                 throw DeviceError("The stream value is not a declared data stream index.",
                                   DeviceErrorKind::InvalidValue);
-            const std::string previous = streamScope();
-            lease_->select_data_stream(index);
-            removeParameters(previous);
-            const producer::ParameterScopeSnapshot refreshed = lease_->parameter_scopes({1});
-            setStreamScope("DataStream:" + std::to_string(refreshed.stream.index) + ":"
-                           + std::to_string(refreshed.stream.generation));
-            declareTree(1, refreshed.modules.front().root);
+            // The parameters belong to the open stream, so none may be left when it closes. Whatever
+            // is selected afterwards, also after a failure, is declared under the same scope.
+            removeParameters(scopeOf(1));
+            try {
+                lease_->select_data_stream(index);
+            } catch (...) {
+                declareStreamParameters();
+                throw;
+            }
+            declareStreamParameters();
             evaluateCaptureAvailability();
             parameterChanged("SelectedDataStream", "Device");
         });
@@ -541,8 +535,7 @@ void CameraDevice::open()
         captureFailed(std::string(reason));
     });
     lease_->set_invalidate_callback([this](int module, std::string_view name) {
-        const std::string scope = module == 1 ? streamScope() : std::string(kModuleNames[module]);
-        parameterChanged(std::string(name), scope);
+        parameterChanged(std::string(name), scopeOf(module));
         if (module == 0 && name == "AcquisitionMode")
             runLater([this] { evaluateCaptureAvailability(); });
     });
@@ -704,7 +697,7 @@ void CameraDevice::handleConversion(const OneGenConversion& conversion, const Fr
 void CameraDevice::onOwnedFrame(const Frame& frame)
 {
     GraphicsFrameBuilder builder = frameBuilder();
-    OneGenConversion conversion = oneGenFillFrame(builder, frame);
+    OneGenConversion conversion = oneGenFillFrame(builder, frame, camera_);
     handleConversion(conversion, frame);
 }
 
@@ -716,7 +709,7 @@ void CameraDevice::onDirectFrame(const producer::SharedFrame& shared)
     const Frame& metadata = shared.lease->metadata();
     OneGenConversion conversion = oneGenFillDirectFrame(
         slot->builder, metadata, slot->destination,
-        slot->destinationBytes, shared.lease->bytes().size());
+        slot->destinationBytes, shared.lease->bytes().size(), camera_);
     handleConversion(conversion, metadata);
 }
 
@@ -800,11 +793,6 @@ InterfaceDevice::InterfaceDevice(std::shared_ptr<SharedState> shared, InterfaceI
     : shared_(std::move(shared))
     , info_(std::move(info))
 {
-}
-
-std::string InterfaceDevice::scopeFor(int module)
-{
-    return kModuleNames[static_cast<std::size_t>(module)];
 }
 
 bool InterfaceDevice::paramWritable(int module, const FeatureNode& node)
@@ -940,6 +928,8 @@ OneGenPlugin::OneGenPlugin()
 
 OneGenPlugin::~OneGenPlugin()
 {
+    // Closing the producers still has something to say, so they close while it can be heard.
+    shared_->coordinator.reset();
     set_log_sink(nullptr);
     logInstance_ = nullptr;
 }

@@ -1308,15 +1308,32 @@ void finishImagePayload(GraphicsImage& image, const PlannedImageSpec& spec)
 [[nodiscard]] GraphicsCaptureTime captureTimeOf(const onegen::Frame& source) noexcept
 {
   GraphicsCaptureTime time;
-  if (source.timestamp_present) {
-    time.ticks = source.timestamp;
-    time.clock = GraphicsClock::Device;
-  } else if (source.timestamp_ns_present) {
+  if (source.timestamp_ns_present) {
     time.ticks = source.timestamp_ns;
     time.ticksPerSecond = 1000000000ULL;
     time.clock = GraphicsClock::Device;
+  } else if (source.timestamp_present) {
+    time.ticks = source.timestamp;
+    time.ticksPerSecond = source.timestamp_frequency;
+    time.clock = GraphicsClock::Device;
   }
   return time;
+}
+
+/** What is known about the capture of one buffer; every resource of its frame gets the same. */
+void describeCapture(GraphicsCaptureInfo& capture, const onegen::Frame& source, const GraphicsCamera& camera)
+{
+  capture.time = captureTimeOf(source);
+  capture.camera = camera;
+  if (source.exposure_time_us)
+    capture.attributes.setReal(GraphicsAttributeName::ExposureTime, *source.exposure_time_us, "us");
+  const auto& buffer = source.buffer_info;
+  if (!buffer.incomplete) return;
+  capture.attributes.setBoolean("incomplete", true);
+  if (buffer.size_filled)
+    capture.attributes.setInteger("receivedBytes", static_cast<std::int64_t>(buffer.size_filled), "B");
+  if (buffer.data_size)
+    capture.attributes.setInteger("expectedBytes", static_cast<std::int64_t>(buffer.data_size), "B");
 }
 
 /** Copies what the source holds row by row, never past its end; the rest of the destination is zero. */
@@ -1368,8 +1385,7 @@ void writeImageRows(std::uint8_t* target, const PlannedImageSpec& spec) noexcept
 /** Adds one image whose samples already lie in the builder's reserved memory at @p target. */
 GraphicsFrameBuilder::Image addPlacedImage(GraphicsFrameBuilder& builder, const PlannedImageSpec& spec,
                                            std::uint8_t* target, const std::string& id,
-                                           const std::string& displayName, const std::string& group,
-                                           const GraphicsCaptureTime& captureTime)
+                                           const std::string& displayName, const std::string& group)
 {
   GraphicsImageSource source;
   source.data = target;
@@ -1382,7 +1398,6 @@ GraphicsFrameBuilder::Image addPlacedImage(GraphicsFrameBuilder& builder, const 
   source.significantBits = spec.sourceFormatKept ? monoBits(spec.pfnc) : static_cast<std::uint8_t>(0);
   auto image = builder.addImage(id, source, displayName, group);
   finishImagePayload(*image, spec);
-  image.capture().time = captureTime;
   return image;
 }
 
@@ -1444,12 +1459,12 @@ void noteRepairs(const Report& report, const onegen::Frame& source) noexcept
 } // namespace
 
 OneGenConversion oneGenFillFrame(
-    GraphicsFrameBuilder& builder, const onegen::Frame& source)
+    GraphicsFrameBuilder& builder, const onegen::Frame& source, const GraphicsCamera& camera)
 {
   OneGenConversion conversion;
   const Report report{&conversion.anomalies, &conversion.imageRejection, &conversion.planarRejection};
   noteRepairs(report, source);
-  const auto captureTime = captureTimeOf(source);
+  const auto describe = [&](const auto& resource) { describeCapture(resource.capture(), source, camera); };
 
   const auto reject = [&conversion](const std::string& reason) {
     conversion.rejection = reason;
@@ -1614,7 +1629,7 @@ OneGenConversion oneGenFillFrame(
     for (const auto& item : plannedRanges) {
       auto range = builder.addRange(item.id, item.spec.part.width, item.spec.part.height,
                                     item.spec.channels, item.displayName, item.group);
-      range.capture().time = captureTime;
+      describe(range);
       rangeHandles.push_back(range);
     }
     std::vector<GraphicsFrameBuilder::Range> confidenceHandles;
@@ -1623,7 +1638,7 @@ OneGenConversion oneGenFillFrame(
       const auto& part = source.parts[item.partIndex];
       auto range = builder.addRange(item.id, part.width, part.height,
                                     GraphicsRangeChannel::ValidMask, "Confidence", item.group);
-      range.capture().time = captureTime;
+      describe(range);
       confidenceHandles.push_back(range);
     }
 
@@ -1654,7 +1669,7 @@ OneGenConversion oneGenFillFrame(
       }
       std::uint8_t* target = imageBase + imageOffsets[index];
       writeImageRows(target, item.spec);
-      (void)addPlacedImage(builder, item.spec, target, item.id, item.displayName, item.group, captureTime);
+      describe(addPlacedImage(builder, item.spec, target, item.id, item.displayName, item.group));
       ++written;
     }
     for (std::size_t index = 0; index < plannedRanges.size(); ++index) {
@@ -1729,7 +1744,7 @@ OneGenConversion oneGenFillFrame(
       if (!part.payload.empty() && prepareConfidencePreviewSpec(part, source.pixel_endianness, report, std::nullopt)) {
         auto range = builder.addRange("confidence", part.width, part.height,
                                       GraphicsRangeChannel::ValidMask, "Confidence");
-        range.capture().time = captureTime;
+        describe(range);
         // Without memory nothing is written, and publish() returns the reason.
         (void)writeConfidencePreview(part, source.pixel_endianness, range);
         return finishFrame();
@@ -1742,7 +1757,7 @@ OneGenConversion oneGenFillFrame(
       if (rangePlan == RangePlan::Planned) {
         auto range = builder.addRange("range", part.width, part.height,
                                       rangeSpec.channels, "Range");
-        range.capture().time = captureTime;
+        describe(range);
         if (writeRangeSpec(rangeSpec, range, report) == RangeWrite::Invalid)
           return reject("converted range layout is invalid");
         return finishFrame();
@@ -1771,18 +1786,17 @@ OneGenConversion oneGenFillFrame(
   }
   std::memset(target, 0, imageSpec.bytes);
   writeImageRows(target, imageSpec);
-  (void)addPlacedImage(builder, imageSpec, target, "image", "Image", {}, captureTime);
+  describe(addPlacedImage(builder, imageSpec, target, "image", "Image", {}));
   return finishFrame();
 }
 
 OneGenConversion oneGenFillDirectFrame(
     GraphicsFrameBuilder& builder, const onegen::Frame& source,
-    std::uint8_t* reserved, std::size_t reserved_bytes, std::size_t used_bytes)
+    std::uint8_t* reserved, std::size_t reserved_bytes, std::size_t used_bytes, const GraphicsCamera& camera)
 {
   OneGenConversion conversion;
   const Report report{&conversion.anomalies, &conversion.imageRejection, nullptr};
   noteRepairs(report, source);
-  const auto captureTime = captureTimeOf(source);
 
   using Conversion = OneGenImageRejection::Conversion;
   const auto reject = [&conversion](const std::string& reason) {
@@ -1896,7 +1910,7 @@ OneGenConversion oneGenFillDirectFrame(
             && payload.declaredMonoSourceBits > 0 && payload.declaredMonoSourceBits < 16)
         ? GraphicsImageBitAlignment::LeastSignificant : GraphicsImageBitAlignment::Packed;
   }
-  image.capture().time = captureTime;
+  describeCapture(image.capture(), source, camera);
   (void)imageBytes;
   if (!payload.isValid()) return reject("image layout could not be fitted");
 
