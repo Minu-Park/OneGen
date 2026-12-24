@@ -330,11 +330,22 @@ int main()
   source.height = 1;
   source.stride = 8;
   source.frame_id = 42;
+  source.frame_id_present = true;
   source.pixel_format = 0x0110000d;
   source.payload.resize(8);
   const auto bayer = oneGenGraphicsFrame(source, 8, localSource);
   assert(bayer && bayer->images().front().payload.pixelFormat == GraphicsImagePixelFormat::BayerRG10);
-  assert(bayer->metadata().frameId == "42");
+  assert(bayer->metadata().frameId == "42" && bayer->metadata().frameIndex == 42U);
+  // Zero is a frame number like any other; without one from the device none is made up.
+  source.frame_id = 0;
+  const auto numberZero = oneGenGraphicsFrame(source, 8, localSource);
+  assert(numberZero && numberZero->metadata().frameId == "0" && numberZero->metadata().frameIndex == 0U);
+  source.frame_id_present = false;
+  source.frame_id = 42;
+  const auto unnumbered = oneGenGraphicsFrame(source, 8, localSource);
+  assert(unnumbered && unnumbered->metadata().frameId.empty()
+      && unnumbered->metadata().frameIndex == GraphicsFrameMetadata{}.frameIndex);
+  source.frame_id_present = true;
 
   source.stride = 5;
   source.pixel_format = 0x010a0046;
@@ -510,6 +521,7 @@ int main()
 
   onegen::Frame multipart;
   multipart.frame_id = 77;
+  multipart.frame_id_present = true;
   multipart.scan3d_geometry.emplace();
   multipart.scan3d_geometry->scale = {1.0, 1.0, 0.5};
   multipart.scan3d_geometry->offset = {0.0, 0.0, -1.0};
@@ -539,7 +551,8 @@ int main()
   assert(scene->ranges().front().payload.xyCoordinateMode == RangeFrameXYCoordinateMode::ExplicitXY);
   assert(scene->ranges().front().payload.zValues[0] == 2.0F);
   assert(samplesEqual(scene->ranges().front().payload.confidence, std::vector<float>({10.0F, 20.0F})));
-  assert(scene->metadata().frameId == "77");
+  assert(scene->metadata().frameId == "77" && scene->metadata().frameIndex == 77U);
+  assert(scene->ranges().front().payload.frameId == "77");
 
   // Provided storage receives every range channel once; the sealed spans share the block.
   RecordingContextSource rangeStorage;
@@ -995,6 +1008,11 @@ int main()
   assert(rectifiedScene && rectifiedScene->ranges().front().payload.xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical);
   assert(rectifiedScene->ranges().front().payload.xScale == 2 && rectifiedScene->ranges().front().payload.yScale == -3);
   assert(rectifiedScene->ranges().front().payload.xOffset == 10 && rectifiedScene->ranges().front().payload.yOffset == 20);
+  rectifiedFrame.scan3d_geometry->distance_unit = "Meter";
+  const auto meterRectified = oneGenGraphicsFrame(rectifiedFrame, 35, localSource);
+  assert(meterRectified && meterRectified->ranges().front().payload.xScale == 2000
+      && meterRectified->ranges().front().payload.yOffset == 20000);
+  rectifiedFrame.scan3d_geometry->distance_unit = "Millimeter";
   rectifiedFrame.scan3d_geometry->calibrated_axes[0] = false;
   // Rectified C without all axes is fitted as an uncalibrated pixel grid; each fit is counted.
   const auto reasonOf = [&](std::uint64_t sequence) {
@@ -1125,6 +1143,9 @@ int main()
   assert(meterRange.lengthUnit == GraphicsLengthUnit::Millimeter);
   assert(meterRange.xValues[0] == 1000 && meterRange.yValues[0] == 2000);
   assert(meterRange.physicalZAt(0) == 3000);
+  // Explicit X/Y are converted themselves; a pitch would claim a grid that the range does not have.
+  assert(meterRange.xyCoordinateMode == RangeFrameXYCoordinateMode::ExplicitXY);
+  assert(meterRange.xScale == 1 && meterRange.yScale == 1 && meterRange.xOffset == 0 && meterRange.yOffset == 0);
 
   onegen::Frame confidenceBits;
   confidenceBits.parts = {scalarPart(0x012000bf, 5, {0, 1, 2, 3}), {}};
@@ -1187,11 +1208,14 @@ int main()
   sphereRectified.scan3d_geometry->output_mode = "RectifiedC";
   sphereRectified.scan3d_geometry->coordinate_system = "Spherical";
   sphereRectified.scan3d_geometry->distance_unit = "Millimeter";
-  sphereRectified.scan3d_geometry->scale = {1, 1, 1};
+  sphereRectified.scan3d_geometry->scale = {2, 3, 1};
   sphereRectified.scan3d_geometry->offset = {0, 0, 0};
   const auto sphereGrid = oneGenGraphicsFrame(sphereRectified, 65, localSource);
   assert(sphereGrid && sphereGrid->ranges().front().payload.xValues[0] == 0);
   assert(sphereGrid->ranges().front().payload.yValues[0] == 0 && sphereGrid->ranges().front().payload.zValues[0] == 2);
+  // The angles per column and row are not a pitch of X/Y.
+  assert(sphereGrid->ranges().front().payload.xyCoordinateMode == RangeFrameXYCoordinateMode::ExplicitXY);
+  assert(sphereGrid->ranges().front().payload.xScale == 1 && sphereGrid->ranges().front().payload.yScale == 1);
 
   multipart.scan3d_geometry->distance_unit.clear();
   {

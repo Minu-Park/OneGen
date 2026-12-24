@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Give a frame the number that the device reports as its frame index, zero included, and set none without one.
+
+- State X/Y scales and offsets only for a range with a uniform physical grid. Ranges with explicit X/Y from a device that measures in meters or inches, and rectified polar ranges, carried a pitch that did not apply.
+
 - Name the parameter scope of the selected stream `DataStream` in every session. It was `DataStream:<index>:<generation>`, which changed with every stream selection, so scripts and favorites lost their stream parameters. A failed stream selection no longer leaves the parameters of the closed stream behind.
 
 - Mark an incomplete frame in its capture information (`incomplete`, `receivedBytes`, `expectedBytes`). It is still shown, but no longer looks like a complete one to a consumer.

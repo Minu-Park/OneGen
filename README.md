@@ -70,7 +70,9 @@ When the camera or the producer does not end an acquisition cleanly, `Camera::st
 
 Live uses the direct frame path when the stream payload size is known: the GenTL buffer is written once into `GraphicsFrameBuilder` memory reserved in place (several builders can be open at a time), and when no memory or lease slot is free the buffer is requeued without copying and the drop is counted by the SDK. Layouts the direct path cannot represent use the owned path, which also serves Single.
 
-`metadata.frameId` is set when the producer reported a nonzero frame id, and every image and range carries the same capture information; no value is invented where nothing was reported:
+`metadata.frameIndex` and `metadata.frameId` are the frame number that the producer reported, zero included, so gaps show frames that did not arrive. Without a number neither is set here. While `frameIndex` is a plain integer in GraphicsEngine, Playground cannot tell a reported zero from no number and puts its own count there.
+
+Every image and range carries the same capture information; no value is invented where nothing was reported:
 
 - `time`, on the device clock: nanoseconds when the producer reports them, otherwise the raw ticks with the tick rate of the device (`DEVICE_INFO_TIMESTAMP_FREQUENCY`, read once at open). `ticksPerSecond` is zero when the rate is unknown, and the ticks then only give an order.
 - `camera`: vendor, model and serial number as the device search reported them.
@@ -183,7 +185,9 @@ still requires captured-buffer validation.
 float depth, plus packed 10/12-bit `p` layouts. AC/ABC support interleaved and planar
 storage in either byte order. CalibratedC needs only C calibration, including a readable
 C-only selector or selector-free scalar calibration identified by an explicit CalibratedC
-mode. RectifiedC requires all three calibrated axes and applies physical XY sampling.
+mode. RectifiedC requires all three calibrated axes and applies physical XY sampling. Only such a
+range is `UniformPhysical` with X/Y scales and offsets; explicit X/Y values and pixel grids leave
+them at their defaults.
 CalibratedAC reconstructs B from the declared uniform row scale/offset. ABC grid
 payloads retain explicit XYZ; CalibratedABC_PointCloud produces only unorganized
 points from the RangeFrame world domain so meter/inch conversion cannot split Z

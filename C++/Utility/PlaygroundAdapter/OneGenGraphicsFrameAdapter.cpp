@@ -518,10 +518,11 @@ struct PlannedRangeSpec
   double xOffset = 0.0;
   double yOffset = 0.0;
   double zOffset = 0.0;
-  RangeFrameXYCoordinateMode xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+  /** X/Y scales and offsets count only in UniformPhysical mode. */
+  RangeFrameXYCoordinateMode xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
   double unitScale = 1.0;
   std::uint64_t pixelEndianness = 0;
-  std::uint64_t frameId = 0;
+  std::string frameId;
   std::size_t rowBytes = 0;
   std::string system;
 };
@@ -692,23 +693,21 @@ enum class RangePlan {
   out.lengthUnit = lengthUnit;
   out.unitScale = unitScale;
   out.pixelEndianness = endianness;
-  out.frameId = source.frame_id;
+  if (source.frame_id_present) out.frameId = std::to_string(source.frame_id);
   out.rowBytes = row_bytes;
-  if (layout.components > 1) {
-    out.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
-  } else {
+  if (layout.components == 1) {
     out.zScale = native ? 1.0 : geometry.scale[2];
     out.zOffset = native ? 0.0 : geometry.offset[2];
-    if (mode == "RectifiedC") {
-      out.xScale = geometry.scale[0]; out.xOffset = geometry.offset[0];
-      out.yScale = geometry.scale[1]; out.yOffset = geometry.offset[1];
-    } else {
-      // SFNC CalibratedC guarantees calibrated C only, even if A/B nodes exist.
-      // Pixel coordinates are not physical XY; display fitting belongs to the consumer.
-      out.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
-    }
   }
-  if (disparity && project) out.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+  // SFNC CalibratedC guarantees calibrated C only, even if A/B nodes exist. Pixel coordinates
+  // are not physical XY, so the mode stays PixelGrid; display fitting belongs to the consumer.
+  if (explicitXY) {
+    out.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+  } else if (mode == "RectifiedC") {
+    out.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    out.xScale = geometry.scale[0]; out.xOffset = geometry.offset[0];
+    out.yScale = geometry.scale[1]; out.yOffset = geometry.offset[1];
+  }
   return RangePlan::Planned;
 }
 
@@ -738,13 +737,8 @@ enum class RangeWrite {
   std::uint8_t* const validMask = range.validMask();
   std::uint16_t* const rangeRaw = range.rangeRaw();
 
-  double xScale = spec.xScale;
-  double yScale = spec.yScale;
   double zScale = spec.zScale;
-  double xOffset = spec.xOffset;
-  double yOffset = spec.yOffset;
   double zOffset = spec.zOffset;
-  RangeFrameXYCoordinateMode xyCoordinateMode = spec.xyCoordinateMode;
   const auto& system = spec.system;
 
   for (std::uint32_t y = 0; y < part.height; ++y) {
@@ -806,7 +800,6 @@ enum class RangeWrite {
       }
     }
   } else if (spec.polar) {
-    xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
     zScale = 1;
     zOffset = 0;
     for (std::uint32_t y = 0; y < part.height; ++y) {
@@ -845,11 +838,7 @@ enum class RangeWrite {
   if (spec.unitScale != 1.0) {
     zScale *= spec.unitScale;
     zOffset *= spec.unitScale;
-    if (xyCoordinateMode != RangeFrameXYCoordinateMode::PixelGrid) {
-      xScale *= spec.unitScale;
-      xOffset *= spec.unitScale;
-      yScale *= spec.unitScale;
-      yOffset *= spec.unitScale;
+    if (spec.xyCoordinateMode == RangeFrameXYCoordinateMode::ExplicitXY) {
       if (xValues)
         for (std::size_t index = 0; index < count; ++index)
           xValues[index] = static_cast<float>(xValues[index] * spec.unitScale);
@@ -872,15 +861,18 @@ enum class RangeWrite {
 
   RangeFrame& payload = *range;
   payload.lengthUnit = spec.lengthUnit;
-  payload.xScale = xScale;
-  payload.yScale = yScale;
+  payload.xyCoordinateMode = spec.xyCoordinateMode;
+  // In the other modes X/Y have no pitch, and their scales and offsets stay at the defaults.
+  if (spec.xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical) {
+    payload.xScale = spec.xScale * spec.unitScale;
+    payload.yScale = spec.yScale * spec.unitScale;
+    payload.xOffset = spec.xOffset * spec.unitScale;
+    payload.yOffset = spec.yOffset * spec.unitScale;
+  }
   payload.zScale = zScale;
-  payload.xOffset = xOffset;
-  payload.yOffset = yOffset;
   payload.zOffset = zOffset;
-  payload.xyCoordinateMode = xyCoordinateMode;
   payload.sensorType = spec.native ? "GenTL 3D (native scalar preview)" : "GenTL 3D";
-  payload.frameId = spec.frameId ? std::to_string(spec.frameId) : std::string{};
+  payload.frameId = spec.frameId;
   payload.rangeBits = static_cast<std::uint8_t>(layout.sample_bits);
   payload.rangeField = {"gentl.coord3d-c", spec.native ? "Coordinate C (uncalibrated)" : "Coordinate C", "",
       spec.native ? MeasurementValueDomain::Native : MeasurementValueDomain::Calibrated,
@@ -1320,6 +1312,14 @@ void finishImagePayload(GraphicsImage& image, const PlannedImageSpec& spec)
   return time;
 }
 
+/** The number the device gave the frame; zero is a number like any other. */
+void numberFrame(GraphicsFrameMetadata& metadata, const onegen::Frame& source)
+{
+  if (!source.frame_id_present) return;
+  metadata.frameIndex = source.frame_id;
+  metadata.frameId = std::to_string(source.frame_id);
+}
+
 /** What is known about the capture of one buffer; every resource of its frame gets the same. */
 void describeCapture(GraphicsCaptureInfo& capture, const onegen::Frame& source, const GraphicsCamera& camera)
 {
@@ -1470,9 +1470,6 @@ OneGenConversion oneGenFillFrame(
     conversion.rejection = reason;
     conversion.frame = GraphicsFrameError::InvalidInput;
     return conversion;
-  };
-  const auto finishMetadata = [&] {
-    if (source.frame_id) builder.metadata().frameId = std::to_string(source.frame_id);
   };
 
   if (!source.parts.empty()) {
@@ -1706,7 +1703,7 @@ OneGenConversion oneGenFillFrame(
       return reject("multipart payload has no part with data");
     }
     conversion.rejection = droppedParts;
-    finishMetadata();
+    numberFrame(builder.metadata(), source);
     conversion.frame = builder.publish();
     if (!conversion.frame) conversion.rejection.clear();
     return conversion;
@@ -1720,7 +1717,7 @@ OneGenConversion oneGenFillFrame(
   }
 
   const auto finishFrame = [&]() {
-    finishMetadata();
+    numberFrame(builder.metadata(), source);
     conversion.frame = builder.publish();
     if (!conversion.frame) conversion.rejection.clear();
     return conversion;
@@ -1914,7 +1911,7 @@ OneGenConversion oneGenFillDirectFrame(
   (void)imageBytes;
   if (!payload.isValid()) return reject("image layout could not be fitted");
 
-  if (source.frame_id) builder.metadata().frameId = std::to_string(source.frame_id);
+  numberFrame(builder.metadata(), source);
   conversion.frame = builder.publish();
   if (!conversion.frame) conversion.rejection.clear();
   return conversion;
