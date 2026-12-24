@@ -55,7 +55,7 @@ int main(int argc, char** argv)
     {
         // A GigE camera is claimed per serial; its Interface stays shared.
         assert(interfaceInfo->exclusiveKey.empty());
-        assert(cameraInfo->exclusiveKey == "camera:synth-0001");
+        assert(cameraInfo->exclusiveKey == playground::cameraKey("SYNTH-0001"));
     }
     else
     {
