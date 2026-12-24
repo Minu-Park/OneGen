@@ -303,7 +303,9 @@ struct Camera::Impl {
   std::string stop_acquisition();
   /** True when the producer reports that it has no access to the opened camera any more. */
   bool no_access();
-  /** The camera answered a read since it was opened, so later silence means something. */
+  /** Reads the register that every camera standard puts at address 0, past the GenApi caches. */
+  GenTL::GC_ERROR ask();
+  /** The camera answered ask() when it was opened or later, so silence means that it is gone. */
   bool answered = false;
   /** Reads in a row without an answer, and when the first of them ended. */
   int silent_reads = 0;
@@ -601,7 +603,8 @@ void Camera::open_impl(std::string_view query, std::string_view producer, std::s
   impl_->hdev = hdev;
   impl_->info = hit->info;
   impl_->open_key = key;
-  impl_->answered = false;
+  // Now, or a camera that disappears right after this would look like one without the register.
+  impl_->answered = impl_->ask() == GenTL::GC_ERR_SUCCESS;
   impl_->silent_reads = 0;
   impl_->lost = false;
   impl_->opened = true;
@@ -662,6 +665,12 @@ bool Camera::Impl::no_access() {
       && status == GenTL::DEVICE_ACCESS_STATUS_NOACCESS;
 }
 
+GenTL::GC_ERROR Camera::Impl::ask() {
+  std::uint32_t value = 0;
+  std::size_t size = sizeof(value);
+  return hport ? g->GCReadPort(hport, 0, &value, &size) : GenTL::GC_ERR_NOT_AVAILABLE;
+}
+
 bool Camera::lost() {
   auto& camera = *impl_;
   if (!camera.opened || camera.lost) return camera.lost;
@@ -669,13 +678,9 @@ bool Camera::lost() {
     camera.lost = true;
     return true;
   }
-  if (!camera.hport) return false;
   // Producers may keep listing a camera that is gone and report it as open, so the camera itself
-  // has to answer. Address 0 holds the version or standard register of GigE Vision, USB3 Vision,
-  // CoaXPress and GenCP cameras. The read goes past the GenApi caches.
-  std::uint32_t value = 0;
-  std::size_t size = sizeof(value);
-  const auto result = camera.g->GCReadPort(camera.hport, 0, &value, &size);
+  // has to answer.
+  const auto result = camera.ask();
   if (result == GenTL::GC_ERR_SUCCESS) camera.answered = true;
   if (result == GenTL::GC_ERR_SUCCESS || result == GenTL::GC_ERR_BUSY) {
     camera.silent_reads = 0;

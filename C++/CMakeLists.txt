@@ -252,11 +252,16 @@ endif()
 
 if(ONEGEN_BUILD_PLAYGROUND_PLUGIN)
   find_package(PlaygroundPluginSDK CONFIG REQUIRED)
-  if(ONEGEN_GENICAM_RUNTIME_FILES AND NOT (
-      ONEGEN_GENICAM_LICENSE_FILES MATCHES "/License_ReadMe[.]txt" AND
-      ONEGEN_GENICAM_LICENSE_FILES MATCHES "/GenICam_License[.]pdf"))
-    message(FATAL_ERROR "The GenICam runtime has no license files, and the plugin package may not contain its "
-      "libraries without them. Set ONEGEN_GENICAM_RUNTIME_ROOT to the complete extracted runtime archive.")
+  if(ONEGEN_GENICAM_RUNTIME_FILES)
+    # The license, its notice, and the licenses that the notice lists for the third-party code in
+    # the libraries of the package.
+    foreach(_onegen_license License_ReadMe.txt GenICam_License.pdf MIT_License.txt expat-COPYING.txt
+        genx-LICENSE.txt miniz_LICENSE.txt xxhash_License.txt)
+      if(NOT "${ONEGEN_GENICAM_LICENSE_FILES};" MATCHES "/${_onegen_license};")
+        message(FATAL_ERROR "The GenICam runtime has no ${_onegen_license}, and the plugin package may not contain "
+          "its libraries without it. Set ONEGEN_GENICAM_RUNTIME_ROOT to the complete extracted runtime archive.")
+      endif()
+    endforeach()
   endif()
   playground_add_device_plugin(OneGenPlugin
     ID onegen

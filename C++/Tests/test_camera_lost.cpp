@@ -122,7 +122,14 @@ int main(int argc, char** argv) {
   setUnplugged(0, 0);
   lease = coordinator.open(found.devices[0]);
   lease->set_frame_callback([&](const onegen::Frame&) { ++frames; });
-  assert(!lease->lost());
+
+  // Also a camera that disappears before it is asked for the first time is noticed.
+  setUnplugged(0, 1);
+  assert(lostWithin(*lease, 5s));
+  lease->close();
+  setUnplugged(0, 0);
+  lease = coordinator.open(found.devices[0]);
+  lease->set_frame_callback([&](const onegen::Frame&) { ++frames; });
 
   // The same during Live. Another camera of the producer goes on.
   lease->live();
