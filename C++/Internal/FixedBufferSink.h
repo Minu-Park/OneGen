@@ -58,12 +58,13 @@ public:
    *
    * @p metadata says everything that a copied frame says, `incomplete` included; only the payload,
    * the part payloads and the raw chunks are empty.
+   * @param payload The bytes a copied frame would hold as its payload; empty for a multipart buffer.
    * @param parts Non-empty for multipart GenTL buffers; each part points inside buffer @p buffer_index.
    * @return True when the consumer accepted the buffer and will invoke @p reuse(buffer_index) once.
    *         False when the buffer was not delivered and OneGen must queue it back immediately.
    */
   [[nodiscard]] virtual bool deliver_fixed(std::size_t buffer_index, const Frame& metadata,
-                                           std::size_t filled_bytes,
+                                           std::span<const std::uint8_t> payload,
                                            std::span<const FixedBufferPart> parts = {}) = 0;
 
   /** @brief Releases the buffer set AFTER OneGen has stopped the stream and revoked every buffer. */

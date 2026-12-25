@@ -38,9 +38,9 @@ public:
     }
     return set;
   }
-  bool deliver_fixed(std::size_t index, const onegen::Frame& frame, std::size_t filled,
+  bool deliver_fixed(std::size_t index, const onegen::Frame& frame, std::span<const std::uint8_t> payload,
                      std::span<const onegen::detail::FixedBufferPart>) override {
-    check_(frame, filled);
+    check_(frame, payload.size());
     ++delivered;
     reuse_(index);
     return true;
@@ -92,9 +92,11 @@ int main(int argc, char** argv) {
 
   std::atomic<int> single{0};
   std::vector<onegen::Frame::ComponentIdentity> components;
+  std::size_t payload_bytes = 0;
   lease->grab_one([&](const onegen::Frame& frame) {
     check(frame);
     components = frame.components;
+    payload_bytes = frame.payload.size();
     ++single;
   });
   assert(single == 1);
@@ -113,9 +115,9 @@ int main(int argc, char** argv) {
   lease->stop();
 
   // Live into buffers of the consumer says the same about every buffer as the copied frames do.
-  const auto sink = std::make_shared<InPlaceSink>([&](const onegen::Frame& frame, std::size_t filled) {
+  const auto sink = std::make_shared<InPlaceSink>([&](const onegen::Frame& frame, std::size_t payload) {
     check(frame, true);
-    assert(filled == frame.buffer_info.size_filled && frame.payload.empty());
+    assert(payload == payload_bytes && frame.payload.empty());
     assert(frame.components.size() == components.size());
     for (std::size_t index = 0; index < components.size(); ++index)
       assert(frame.components[index].id == components[index].id

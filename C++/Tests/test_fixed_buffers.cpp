@@ -88,20 +88,20 @@ struct TestFixedSink final : public onegen::detail::FixedBufferSink {
   }
 
   bool deliver_fixed(const std::size_t buffer_index, const onegen::Frame& metadata,
-                     const std::size_t filled_bytes,
+                     const std::span<const std::uint8_t> payload,
                      std::span<const onegen::detail::FixedBufferPart> /*parts*/) override {
     std::function<void(std::size_t)> toReuse;
     {
       std::lock_guard<std::mutex> lock(mu);
       assert(!released);
       assert(buffer_index < storage.size());
-      assert(filled_bytes > 0U && filled_bytes <= slotBytes);
       assert(metadata.width > 0U && metadata.height > 0U);
       const auto* const ptr = storage[buffer_index].get();
+      assert(payload.data() == ptr && !payload.empty() && payload.size() <= slotBytes);
       if (holdFirst && !hasHeld) {
         hasHeld = true;
         heldIndex = buffer_index;
-        heldSnapshot.assign(ptr, ptr + filled_bytes);
+        heldSnapshot.assign(ptr, ptr + payload.size());
       } else {
         // While heldIndex is held by a reader, the producer must NEVER overwrite it.
         if (hasHeld) {

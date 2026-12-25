@@ -650,7 +650,7 @@ struct CameraDevice::FixedSink final : public detail::FixedBufferSink
     }
 
     bool deliver_fixed(const std::size_t buffer_index, const Frame& metadata,
-                       const std::size_t filled_bytes,
+                       const std::span<const std::uint8_t> payload,
                        const std::span<const detail::FixedBufferPart> parts) override
     {
         if (!buffers_ || buffer_index >= buffers_.size()) return false;
@@ -661,7 +661,7 @@ struct CameraDevice::FixedSink final : public detail::FixedBufferSink
         for (const auto& part : parts) partViews.push_back({&part.metadata, part.data, part.size});
         auto builder = device_.frameBuilder(buffers_, buffer_index);
         const OneGenConversion conversion = oneGenFillFixedFrame(
-            builder, metadata, ptr, buffers_.bytes(), filled_bytes, partViews, device_.camera_);
+            builder, metadata, ptr, buffers_.bytes(), payload, partViews, device_.camera_);
         // deliver() of a valid frame makes Playground call reuse(buffer_index) once; the stream queues every
         // other buffer again itself.
         device_.handleConversion(conversion, metadata);

@@ -103,20 +103,24 @@ inline ImageSpan fitted_image_span(const Frame& frame, std::size_t filled) noexc
   return {offset, end};
 }
 
+/** Bytes of a buffer without parts that belong to its frame: the image, or everything when it holds none. */
+inline std::span<const std::uint8_t> single_payload(const Frame& frame, std::span<const std::uint8_t> transport) noexcept
+{
+  const bool image = frame.payload_type == GenTL::PAYLOAD_TYPE_IMAGE
+      || frame.payload_type == GenTL::PAYLOAD_TYPE_JPEG
+      || (frame.payload_type == GenTL::PAYLOAD_TYPE_CHUNK_DATA && frame.buffer_info.image_present);
+  if (!image) return transport;
+  const auto span = fitted_image_span(frame, transport.size());
+  return transport.subspan(span.offset, span.end - span.offset);
+}
+
 /** Copy a single image from its transport offset, retaining raw non-image payloads. */
 inline void copy_single_payload(Frame& frame, const std::uint8_t* base, std::size_t filled)
 {
   if (!filled) return;
   if (!base) throw Error("grab: null payload storage");
-  const bool image = frame.payload_type == GenTL::PAYLOAD_TYPE_IMAGE
-      || frame.payload_type == GenTL::PAYLOAD_TYPE_JPEG
-      || (frame.payload_type == GenTL::PAYLOAD_TYPE_CHUNK_DATA && frame.buffer_info.image_present);
-  if (!image) {
-    frame.payload.assign(base, base + filled);
-    return;
-  }
-  const auto span = fitted_image_span(frame, filled);
-  frame.payload.assign(base + span.offset, base + span.end);
+  const auto payload = single_payload(frame, {base, filled});
+  frame.payload.assign(payload.begin(), payload.end());
 }
 
 /** Caller-owned writable storage; ownership never moves into acquisition. */

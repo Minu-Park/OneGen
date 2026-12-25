@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <string>
 
 /** @brief Rule and layout observed for the single 2D image path; the frame is still fitted and published. */
@@ -119,9 +120,6 @@ struct OneGenConversion {
     std::uint8_t* reserved, std::size_t reserved_bytes, std::size_t used_bytes,
     const GraphicsCamera& camera = {});
 
-/** @brief True when PFNC @p pfnc is a direct, non-packed 2D layout stored unchanged in a fixed buffer. */
-[[nodiscard]] bool oneGenSupportsFixedBufferPixelFormat(std::uint64_t pfnc) noexcept;
-
 /** @brief Non-owning view of one multipart buffer part inside an announced fixed buffer. */
 struct OneGenFixedPartView
 {
@@ -131,20 +129,16 @@ struct OneGenFixedPartView
 };
 
 /**
- * @brief Completes a frame already written by the producer into a fixed buffer.
+ * @brief Builds the frame of a buffer that the producer wrote into the memory of the frame itself.
  *
- * Unconverted, aligned 2D images (single-payload or multipart image parts) stay in place (zero copy)
- * with short payloads and row padding cleared; converted, packed, big-endian, misaligned, or range
- * parts are built on the same fixed-buffer builder so GraphicsFrameBuilder falls back cleanly with
- * one copy. Incomplete buffers are rejected without publishing older-frame leftovers.
+ * The frame says the same as oneGenFillFrame() does for a copy of the buffer. An image that needs no conversion
+ * stays where it is, with row padding and missing bytes cleared, as long as everything that has to be converted
+ * fits next to it; otherwise the builder moves the whole frame into other memory.
+ *
+ * @param payload The image bytes inside @p buffer; empty when @p parts are given.
  */
 [[nodiscard]] OneGenConversion oneGenFillFixedFrame(
     GraphicsFrameBuilder& builder, const onegen::Frame& source,
-    void* buffer, std::size_t buffer_bytes, std::size_t used_bytes,
-    const std::vector<OneGenFixedPartView>& parts,
-    const GraphicsCamera& camera = {});
-
-[[nodiscard]] OneGenConversion oneGenFillFixedFrame(
-    GraphicsFrameBuilder& builder, const onegen::Frame& source,
-    void* buffer, std::size_t buffer_bytes, std::size_t used_bytes,
+    void* buffer, std::size_t buffer_bytes, std::span<const std::uint8_t> payload,
+    const std::vector<OneGenFixedPartView>& parts = {},
     const GraphicsCamera& camera = {});

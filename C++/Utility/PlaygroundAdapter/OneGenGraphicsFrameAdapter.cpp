@@ -137,25 +137,28 @@ std::string lower(std::string value)
   return value;
 }
 
-onegen::Frame partFrame(const onegen::Frame::Part& part, const onegen::Frame& source)
+/** One part of a buffer: how the producer describes it, and its bytes, which stay where they are. */
+struct PartView
 {
-  onegen::Frame frame;
-  frame.payload = part.payload;
-  frame.width = part.width;
-  frame.height = part.height;
-  frame.stride = part.stride;
-  frame.pixel_format = part.data_format;
-  frame.format_namespace = part.format_namespace;
-  frame.pixel_endianness = source.pixel_endianness;
-  frame.frame_id = source.frame_id;
-  frame.frame_id_present = source.frame_id_present;
-  frame.timestamp = source.timestamp;
-  frame.timestamp_present = source.timestamp_present;
-  frame.timestamp_ns = source.timestamp_ns;
-  frame.timestamp_ns_present = source.timestamp_ns_present;
-  frame.scan3d_geometry = source.scan3d_geometry;
-  return frame;
+  std::span<const std::uint8_t> payload;
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  std::size_t stride = 0;
+  std::uint64_t data_type = 0;
+  std::uint64_t data_format = 0;
+  std::uint64_t format_namespace = 0;
+  std::uint64_t source_id = 0;
+  std::uint64_t region_id = 0;
+  std::uint64_t purpose_id = 0;
+};
+
+[[nodiscard]] PartView viewOf(const onegen::Frame::Part& part, const std::span<const std::uint8_t> payload) noexcept
+{
+  return {payload, part.width, part.height, part.stride, part.data_type, part.data_format,
+          part.format_namespace, part.source_id, part.region_id, part.purpose_id};
 }
+
+using PartViews = std::vector<PartView>;
 
 template <typename T>
 T readSample(const std::uint8_t* bytes, const std::uint64_t endianness)
@@ -278,7 +281,7 @@ double readCoordinateUnchecked(const std::uint8_t* bytes, const onegen::Coordina
  * Reads one sample of a part. Returns false, leaving @p value zero, when the sample is not backed by
  * bytes the part actually holds: beyond the payload, or beyond the row bytes the stride delivers.
  */
-bool readCoordinate(const onegen::Frame::Part& part, const onegen::CoordinateFormat& layout,
+bool readCoordinate(const PartView& part, const onegen::CoordinateFormat& layout,
                     const std::size_t stride, const std::size_t row_bytes, const std::size_t plane_bytes,
                     const std::uint32_t x, const std::uint32_t y, const unsigned component,
                     const std::uint64_t endianness, double& value)
@@ -316,7 +319,7 @@ enum class AuxiliaryFormat { Unsupported, Float, MaskBit, PackedBit, Byte, Word 
 
 struct AuxiliaryPart
 {
-  const onegen::Frame::Part* part = nullptr;
+  const PartView* part = nullptr;
   bool confidence = false;
   std::size_t index = 0;
 };
@@ -335,7 +338,7 @@ struct AuxiliaryPlan
   std::uint8_t confidence_bits = 0;
 };
 
-[[nodiscard]] AuxiliaryFormat auxiliaryFormat(const onegen::Frame::Part& part,
+[[nodiscard]] AuxiliaryFormat auxiliaryFormat(const PartView& part,
                                               bool& confidence, std::uint8_t& bits)
 {
   confidence = part.data_type == kPartConfidence
@@ -355,14 +358,14 @@ struct AuxiliaryPlan
 }
 
 /** Plans the auxiliary parts that match a range's source, region and extent; unmatched parts stay unused. */
-[[nodiscard]] AuxiliaryPlan planAuxiliary(const onegen::Frame& source,
-                                          const onegen::Frame::Part& selected,
+[[nodiscard]] AuxiliaryPlan planAuxiliary(const PartViews& parts,
+                                          const PartView& selected,
                                           const std::uint32_t width,
                                           const std::uint32_t height)
 {
   AuxiliaryPlan plan;
-  for (std::size_t index = 0; index < source.parts.size(); ++index) {
-    const auto& part = source.parts[index];
+  for (std::size_t index = 0; index < parts.size(); ++index) {
+    const auto& part = parts[index];
     if (part.data_type != kPartConfidence && part.data_type != kPart2dImage) continue;
     if (part.source_id != selected.source_id || part.region_id != selected.region_id
         || part.width != width || part.height != height || part.payload.empty()) continue;
@@ -395,7 +398,7 @@ struct ScalarLayout
   std::size_t stride = 0;
 };
 
-[[nodiscard]] bool scalarLayout(const onegen::Frame::Part& part, const std::size_t sampleBytes,
+[[nodiscard]] bool scalarLayout(const PartView& part, const std::size_t sampleBytes,
                                 ScalarLayout& out) noexcept
 {
   if (!part.width || !part.height || part.width > kSizeMax / sampleBytes) return false;
@@ -409,7 +412,7 @@ struct ScalarLayout
  * Returns false when the stride is below the row size or the payload is shorter than its layout.
  */
 template <typename T>
-bool copyScalarPart(const onegen::Frame::Part& part, float* values,
+bool copyScalarPart(const PartView& part, float* values,
                     std::uint16_t* raw, std::uint64_t endianness)
 {
   const auto count = static_cast<std::size_t>(part.width) * part.height;
@@ -502,7 +505,9 @@ void writeAuxiliary(const AuxiliaryPart& source, const RangeChannels& channels,
 
 struct PlannedRangeSpec
 {
-  onegen::Frame::Part part;
+  PartView part;
+  /** Holds the bytes of `part` when they were joined from several parts; otherwise they lie in the source. */
+  std::shared_ptr<const std::vector<std::uint8_t>> joinedBytes;
   onegen::CoordinateFormat layout;
   onegen::Frame::Scan3dGeometry geometry;
   bool native = false;
@@ -528,7 +533,7 @@ struct PlannedRangeSpec
 };
 
 /** A RangeFrame counts its samples in an int. The caller has checked that no dimension is zero. */
-[[nodiscard]] bool isRangeExtent(const onegen::Frame::Part& part) noexcept
+[[nodiscard]] bool isRangeExtent(const PartView& part) noexcept
 {
   return part.height <= kIntMax / part.width;
 }
@@ -546,7 +551,7 @@ enum class RangePlan {
  * the data: scalar coordinates fall back to an uncalibrated pixel grid, an unknown unit keeps the
  * values as millimeters, and a multi-axis part without usable calibration is published as raw bytes.
  */
-[[nodiscard]] RangePlan prepareRangeSpec(const onegen::Frame::Part& part,
+[[nodiscard]] RangePlan prepareRangeSpec(const PartView& part,
                                          const onegen::Frame& source,
                                          const AuxiliaryPlan& auxiliary,
                                          PlannedRangeSpec& out,
@@ -905,7 +910,7 @@ const std::array<std::uint64_t, 4>* planarFamily(std::uint64_t format)
   return nullptr;
 }
 
-bool samePlanarSource(const onegen::Frame::Part& first, const onegen::Frame::Part& second)
+bool samePlanarSource(const PartView& first, const PartView& second)
 {
   return is3dPart(second.data_type) && first.source_id == second.source_id
       && first.region_id == second.region_id;
@@ -927,30 +932,30 @@ struct PlannedPlanarRange
  * which keeps zeros where the plane has no bytes.
  */
 [[nodiscard]] std::vector<PlannedPlanarRange> preparePlanarRangeSpecs(
-    const onegen::Frame& source, const Report& report)
+    const onegen::Frame& source, const PartViews& parts, const Report& report)
 {
   std::vector<PlannedPlanarRange> assemblies;
   bool groupAnomalyReported = false;
-  for (std::size_t base_index = 0; base_index < source.parts.size(); ++base_index) {
-    const auto& a = source.parts[base_index];
+  for (std::size_t base_index = 0; base_index < parts.size(); ++base_index) {
+    const auto& a = parts[base_index];
     if (!is3dPart(a.data_type)) continue;
     const auto* family = planarFamily(a.data_format);
     if (!family) continue;
     const auto& formats = *family;
     const bool primaryAxis = a.data_format == formats[0];
     if (!primaryAxis && (!report.enabled() || groupAnomalyReported)) continue;
-    std::array<const onegen::Frame::Part*, 3> planes{};
+    std::array<const PartView*, 3> planes{};
     std::array<std::size_t, 3> plane_indices{};
-    const auto axisFor = [&](const onegen::Frame::Part& part) {
+    const auto axisFor = [&](const PartView& part) {
       if (part.data_format == formats[0]) return 0;
       if (part.data_format == formats[1]) return 1;
       if (part.data_format == formats[2]) return 2;
       return -1;
     };
-    const auto sameGroup = [&](const onegen::Frame::Part& part) {
+    const auto sameGroup = [&](const PartView& part) {
       return samePlanarSource(a, part);
     };
-    const auto sameShape = [&](const onegen::Frame::Part& part) {
+    const auto sameShape = [&](const PartView& part) {
       return part.width == a.width && part.height == a.height;
     };
     const auto record = [&](PlanarReason reason, std::optional<std::size_t> affectedAxis = std::nullopt,
@@ -963,8 +968,8 @@ struct PlannedPlanarRange
         if (planes[axis]) evidence.matchedAxes |= 1U << axis;
       if (reason == PlanarReason::MissingAxis || reason == PlanarReason::DuplicateAxis) {
         unsigned seenAxes = 0;
-        for (std::size_t i = 0; i < source.parts.size(); ++i) {
-          const auto& part = source.parts[i];
+        for (std::size_t i = 0; i < parts.size(); ++i) {
+          const auto& part = parts[i];
           if (!sameGroup(part)) continue;
           const auto axis = axisFor(part);
           if (axis < 0) continue;
@@ -995,8 +1000,8 @@ struct PlannedPlanarRange
       report.part(evidence);
     };
     bool ambiguous = false;
-    for (std::size_t part_index = 0; part_index < source.parts.size(); ++part_index) {
-      const auto& part = source.parts[part_index];
+    for (std::size_t part_index = 0; part_index < parts.size(); ++part_index) {
+      const auto& part = parts[part_index];
       if (!sameGroup(part) || part.format_namespace != a.format_namespace || !sameShape(part)) continue;
       const auto axis = axisFor(part);
       if (axis < 0) continue;
@@ -1018,7 +1023,7 @@ struct PlannedPlanarRange
       record(PlanarReason::InvalidLayout);
       continue;
     }
-    onegen::Frame::Part joined;
+    PartView joined;
     joined.width = a.width;
     joined.height = a.height;
     joined.data_type = kPart3dImage;
@@ -1027,14 +1032,15 @@ struct PlannedPlanarRange
     joined.format_namespace = a.format_namespace;
     joined.source_id = a.source_id;
     joined.region_id = a.region_id;
-    joined.payload.assign(row_bytes * a.height * planes.size(), 0);
+    const auto joinedBytes = std::make_shared<std::vector<std::uint8_t>>(row_bytes * a.height * planes.size());
+    joined.payload = *joinedBytes;
     for (std::size_t axis = 0; axis < planes.size(); ++axis) {
       const auto* plane = planes[axis];
       const auto stride = plane->stride ? plane->stride : row_bytes;
       const auto required = checkedExtent(stride, plane->height);
       if (stride < row_bytes) record(PlanarReason::StrideBelowMinimum, axis, row_bytes);
       if (!required || plane->payload.size() < required) record(PlanarReason::TruncatedPlane, axis, row_bytes);
-      auto* target = joined.payload.data() + axis * row_bytes * a.height;
+      auto* target = joinedBytes->data() + axis * row_bytes * a.height;
       for (std::uint32_t row = 0; row < plane->height; ++row) {
         if (stride && row > kSizeMax / stride) break;
         const auto offset = static_cast<std::size_t>(row) * stride;
@@ -1043,13 +1049,14 @@ struct PlannedPlanarRange
                     (std::min)({row_bytes, stride, plane->payload.size() - offset}));
       }
     }
-    const auto auxiliary = planAuxiliary(source, a, a.width, a.height);
+    const auto auxiliary = planAuxiliary(parts, a, a.width, a.height);
     PlannedRangeSpec rangeSpec;
     Report groupReport = report;
     groupReport.groupAnchor = base_index;
     groupReport.groupAxes = 0b111U;
     if (prepareRangeSpec(joined, source, auxiliary, rangeSpec, groupReport, base_index)
         == RangePlan::Planned) {
+      rangeSpec.joinedBytes = joinedBytes;
       assemblies.push_back({std::move(rangeSpec), base_index, plane_indices,
                             auxiliary.used_indices, base_index});
     }
@@ -1365,31 +1372,71 @@ void writeImageRows(std::uint8_t* target, const PlannedImageSpec& spec) noexcept
   }
 }
 
-/** Adds one image whose samples already lie in the builder's reserved memory at @p target. */
+/**
+ * Adds one image whose samples already lie at @p data with the planned stride. In the memory of the builder
+ * they stay there, unless @p conversion changes them; the builder clears what lies behind the @p available bytes.
+ */
 GraphicsFrameBuilder::Image addPlacedImage(GraphicsFrameBuilder& builder, const PlannedImageSpec& spec,
-                                           std::uint8_t* target, const std::string& id,
-                                           const std::string& displayName, const std::string& group)
+                                           const std::uint8_t* data, const std::size_t available,
+                                           const std::string& id, const std::string& displayName,
+                                           const std::string& group,
+                                           const GraphicsImageConversion conversion = GraphicsImageConversion::Copy)
 {
   GraphicsImageSource source;
-  source.data = target;
+  source.data = data;
   source.width = static_cast<int>(spec.width);
   source.height = static_cast<int>(spec.height);
   source.format = spec.format;
   source.stride = static_cast<int>(spec.stride);
-  source.bytes = spec.bytes;
-  source.conversion = GraphicsImageConversion::Copy;
+  source.bytes = (std::min)(available, spec.bytes);
+  source.conversion = conversion;
   source.significantBits = spec.sourceFormatKept ? monoBits(spec.pfnc) : static_cast<std::uint8_t>(0);
   auto image = builder.addImage(id, source, displayName, group);
   finishImagePayload(*image, spec);
   return image;
 }
 
+/** The buffer a producer wrote, when it is the memory of the frame itself. */
+struct FixedBuffer
+{
+  const std::uint8_t* data = nullptr;
+  std::size_t bytes = 0;
+};
+
+/**
+ * True when the builder can take the planned image from where it lies in @p buffer: its rows already have the
+ * planned layout, and at most their byte order changes.
+ */
+[[nodiscard]] bool liesInBuffer(const PlannedImageSpec& spec, const FixedBuffer& buffer, const PartViews& parts)
+{
+  if (!spec.isJpeg && spec.stride != spec.sourceStride) return false;
+  const auto begin = reinterpret_cast<std::uintptr_t>(spec.data);
+  const auto base = reinterpret_cast<std::uintptr_t>(buffer.data);
+  if (begin < base || begin - base > buffer.bytes || spec.bytes > buffer.bytes - (begin - base)) return false;
+  if (spec.size >= spec.bytes) return true;
+  // The missing end of the image is cleared, which must not reach into another part.
+  return std::none_of(parts.begin(), parts.end(), [&](const PartView& part) {
+    const auto other = reinterpret_cast<std::uintptr_t>(part.payload.data());
+    return !part.payload.empty() && other < begin + spec.bytes && other + part.payload.size() > begin + spec.size;
+  });
+}
+
+/** One image of a frame and where it comes from. */
+struct PlannedImage
+{
+  PlannedImageSpec spec;
+  std::string id;
+  std::string displayName;
+  std::string group;
+  std::size_t partIndex = 0;
+};
+
 /**
  * Plans a scalar float confidence part as a native preview range. Missing samples stay zero and the
  * shortfall is counted. Returns false only when the extent cannot be a range, so the bytes are
  * published as an image instead.
  */
-[[nodiscard]] bool prepareConfidencePreviewSpec(const onegen::Frame::Part& part,
+[[nodiscard]] bool prepareConfidencePreviewSpec(const PartView& part,
                                                 std::uint64_t pixel_endianness,
                                                 const Report& report,
                                                 const std::optional<std::size_t> partIndex)
@@ -1412,7 +1459,7 @@ GraphicsFrameBuilder::Image addPlacedImage(GraphicsFrameBuilder& builder, const 
 
 /** False when the frame got no memory. */
 [[nodiscard]] bool writeConfidencePreview(
-    const onegen::Frame::Part& part, std::uint64_t pixel_endianness, GraphicsFrameBuilder::Range& range)
+    const PartView& part, std::uint64_t pixel_endianness, GraphicsFrameBuilder::Range& range)
 {
   float* const values = range.z();
   std::uint8_t* const mask = range.validMask();
@@ -1441,8 +1488,16 @@ void noteRepairs(const Report& report, const onegen::Frame& source) noexcept
 
 } // namespace
 
-OneGenConversion oneGenFillFrame(
-    GraphicsFrameBuilder& builder, const onegen::Frame& source, const GraphicsCamera& camera)
+namespace {
+
+/**
+ * Builds the frame of one buffer. @p payload or @p parts hold its bytes, and @p source describes them. Every way
+ * a buffer arrives ends here, so its frame does not depend on that way. With @p fixed the bytes lie in the memory
+ * of the frame, and an image that needs no conversion stays there.
+ */
+[[nodiscard]] OneGenConversion fillFrame(
+    GraphicsFrameBuilder& builder, const onegen::Frame& source, const std::span<const std::uint8_t> payload,
+    const PartViews& parts, const GraphicsCamera& camera, const std::optional<FixedBuffer>& fixed)
 {
   OneGenConversion conversion;
   const Report report{&conversion.anomalies, &conversion.imageRejection, &conversion.planarRejection};
@@ -1455,11 +1510,60 @@ OneGenConversion oneGenFillFrame(
     return conversion;
   };
 
-  if (!source.parts.empty()) {
+  enum class ImageWrite { Written, NoMemory, TooLarge };
+  const auto addImages = [&](const std::vector<PlannedImage>& images) {
+    std::vector<ImageWrite> results(images.size(), ImageWrite::Written);
+    if (fixed) {
+      // Every resource is declared before the first sample is written.
+      std::vector<std::optional<GraphicsFrameBuilder::Image>> converted(images.size());
+      for (std::size_t index = 0; index < images.size(); ++index) {
+        const auto& [spec, id, displayName, group, partIndex] = images[index];
+        if (spec.isJpeg || liesInBuffer(spec, *fixed, parts)) {
+          describe(addPlacedImage(builder, spec, spec.data, spec.size, id, displayName, group,
+              spec.swapWord ? GraphicsImageConversion::SwapByteOrder : GraphicsImageConversion::Copy));
+          continue;
+        }
+        converted[index] = builder.addImage(id, static_cast<int>(spec.width), static_cast<int>(spec.height),
+                                            spec.format, displayName, group, static_cast<int>(spec.stride));
+        finishImagePayload(**converted[index], spec);
+        describe(*converted[index]);
+      }
+      for (std::size_t index = 0; index < images.size(); ++index) {
+        if (!converted[index]) continue;
+        if (auto* const target = converted[index]->data()) writeImageRows(target, images[index].spec);
+        else results[index] = ImageWrite::NoMemory;
+      }
+      return results;
+    }
+    // The images share one reserved block.
+    std::size_t total = 0;
+    std::vector<std::size_t> offsets(images.size(), 0);
+    for (std::size_t index = 0; index < images.size(); ++index) {
+      const auto& spec = images[index].spec;
+      if (const auto offset = appendAligned(total, spec.bytes, spec.alignment)) offsets[index] = *offset;
+      else results[index] = ImageWrite::TooLarge;
+    }
+    std::uint8_t* const block = total != 0U ? builder.reserve(total) : nullptr;
+    for (std::size_t index = 0; index < images.size(); ++index) {
+      if (results[index] != ImageWrite::Written) continue;
+      if (!block) {
+        results[index] = ImageWrite::NoMemory;
+        continue;
+      }
+      const auto& image = images[index];
+      std::uint8_t* const target = block + offsets[index];
+      writeImageRows(target, image.spec);
+      describe(addPlacedImage(builder, image.spec, target, image.spec.bytes, image.id, image.displayName,
+                              image.group));
+    }
+    return results;
+  };
+
+  if (!parts.empty()) {
     // Only a part without bytes, or one whose extent cannot be represented, is omitted and described.
     std::string droppedParts;
     const auto dropped = [&](std::size_t index, const std::string& reason) {
-      const auto& part = source.parts[index];
+      const auto& part = parts[index];
       std::ostringstream detail;
       detail << "part=" << index << " type=" << part.data_type << " PFNC=0x" << std::hex
           << part.data_format << std::dec << " namespace=" << part.format_namespace
@@ -1479,14 +1583,6 @@ OneGenConversion oneGenFillFrame(
       bool planar = false;
       std::size_t anchorPart = 0;
     };
-    struct MultipartImageItem
-    {
-      PlannedImageSpec spec;
-      std::string id;
-      std::string displayName;
-      std::string group;
-      std::size_t partIndex = 0;
-    };
     struct MultipartConfidenceItem
     {
       std::size_t partIndex = 0;
@@ -1495,17 +1591,17 @@ OneGenConversion oneGenFillFrame(
     };
 
     std::vector<MultipartRangeItem> plannedRanges;
-    std::vector<MultipartImageItem> plannedImages;
+    std::vector<PlannedImage> plannedImages;
     std::vector<MultipartConfidenceItem> plannedConfidences;
-    std::vector<bool> consumed_parts(source.parts.size(), false);
-    std::vector<bool> confidence_used(source.parts.size(), false);
-    std::vector<bool> represented(source.parts.size(), false);
+    std::vector<bool> consumed_parts(parts.size(), false);
+    std::vector<bool> confidence_used(parts.size(), false);
+    std::vector<bool> represented(parts.size(), false);
 
-    const auto groupOf = [&](const onegen::Frame::Part& part) {
+    const auto groupOf = [&](const PartView& part) {
       return std::to_string(part.source_id) + ":" + std::to_string(part.region_id);
     };
     const auto addImage = [&](std::size_t index, PlannedImageSpec&& imageSpec) {
-      const auto& part = source.parts[index];
+      const auto& part = parts[index];
       const auto group = groupOf(part);
       std::string displayName = "Image";
       const onegen::Frame::ComponentIdentity* matched = nullptr;
@@ -1522,7 +1618,7 @@ OneGenConversion oneGenFillFrame(
     };
     // Plans a part as an image; an extent the allocation bounds cannot hold is the only omission.
     const auto planPartImage = [&](std::size_t index) {
-      const auto& part = source.parts[index];
+      const auto& part = parts[index];
       ImageInput input;
       input.pfnc = part.data_format;
       input.width = part.width;
@@ -1540,19 +1636,19 @@ OneGenConversion oneGenFillFrame(
       addImage(index, std::move(imageSpec));
     };
 
-    for (auto& assembly : preparePlanarRangeSpecs(source, report)) {
+    for (auto& assembly : preparePlanarRangeSpecs(source, parts, report)) {
       for (const std::size_t index : assembly.consumed_indices) { consumed_parts[index] = true; represented[index] = true; }
-      const auto& selected = source.parts[assembly.selected_index];
+      const auto& selected = parts[assembly.selected_index];
       const auto group = groupOf(selected);
       const auto id = "range." + group + "." + std::to_string(assembly.selected_index);
       for (const std::size_t index : assembly.used_auxiliary_indices) confidence_used[index] = true;
       plannedRanges.push_back({std::move(assembly.range), id, "Range", group, true, assembly.anchor_part});
     }
 
-    for (std::size_t index = 0; index < source.parts.size(); ++index) {
-      const auto& part = source.parts[index];
+    for (std::size_t index = 0; index < parts.size(); ++index) {
+      const auto& part = parts[index];
       if (!consumed_parts[index]) {
-        const auto auxiliary = planAuxiliary(source, part, part.width, part.height);
+        const auto auxiliary = planAuxiliary(parts, part, part.width, part.height);
         PlannedRangeSpec spec;
         const auto rangePlan = prepareRangeSpec(part, source, auxiliary, spec, report, index);
         if (rangePlan == RangePlan::Planned) {
@@ -1576,8 +1672,8 @@ OneGenConversion oneGenFillFrame(
         plannedImages[imageIndex].displayName = "Image " + std::to_string(imageIndex + 1);
 
     if (plannedRanges.empty() && plannedImages.empty()) {
-      for (std::size_t index = 0; index < source.parts.size(); ++index) {
-        const auto& part = source.parts[index];
+      for (std::size_t index = 0; index < parts.size(); ++index) {
+        const auto& part = parts[index];
         if (part.data_format != kConfidence32f || represented[index] || part.payload.empty()) continue;
         if (prepareConfidencePreviewSpec(part, source.pixel_endianness, report, index)) {
           confidence_used[index] = true;
@@ -1588,9 +1684,9 @@ OneGenConversion oneGenFillFrame(
       }
     }
     // Everything else that holds bytes is published as an image fitted to the nearest format.
-    for (std::size_t index = 0; index < source.parts.size(); ++index) {
+    for (std::size_t index = 0; index < parts.size(); ++index) {
       if (represented[index] || confidence_used[index]) continue;
-      if (source.parts[index].payload.empty()) {
+      if (parts[index].payload.empty()) {
         dropped(index, "part has no data");
         continue;
       }
@@ -1615,41 +1711,31 @@ OneGenConversion oneGenFillFrame(
     std::vector<GraphicsFrameBuilder::Range> confidenceHandles;
     confidenceHandles.reserve(plannedConfidences.size());
     for (const auto& item : plannedConfidences) {
-      const auto& part = source.parts[item.partIndex];
+      const auto& part = parts[item.partIndex];
       auto range = builder.addRange(item.id, part.width, part.height,
                                     GraphicsRangeChannel::ValidMask, "Confidence", item.group);
       describe(range);
       confidenceHandles.push_back(range);
     }
 
-    std::size_t imagesTotal = 0;
-    std::vector<std::size_t> imageOffsets(plannedImages.size(), 0);
-    std::vector<bool> imageFits(plannedImages.size(), true);
-    for (std::size_t index = 0; index < plannedImages.size(); ++index) {
-      const auto& spec = plannedImages[index].spec;
-      if (const auto offset = appendAligned(imagesTotal, spec.bytes, spec.alignment)) imageOffsets[index] = *offset;
-      else imageFits[index] = false;
-    }
-    std::uint8_t* imageBase = nullptr;
-    if (imagesTotal != 0U) imageBase = builder.reserve(imagesTotal);
     std::size_t written = 0;
+    const auto imageResults = addImages(plannedImages);
     for (std::size_t index = 0; index < plannedImages.size(); ++index) {
-      const auto& item = plannedImages[index];
-      if (!imageFits[index]) {
-        notePart(report, PlanarReason::RangeSizeLimitExceeded, item.partIndex);
-        dropped(item.partIndex, "image size exceeds supported allocation bounds");
-        continue;
+      const auto& [spec, id, displayName, group, partIndex] = plannedImages[index];
+      switch (imageResults[index]) {
+        case ImageWrite::Written:
+          ++written;
+          break;
+        case ImageWrite::TooLarge:
+          notePart(report, PlanarReason::RangeSizeLimitExceeded, partIndex);
+          dropped(partIndex, "image size exceeds supported allocation bounds");
+          break;
+        case ImageWrite::NoMemory:
+          noteImage(report, partIndex, GraphicsImageFailure::StorageRefused, spec.conversion,
+                    spec.sourceStride, spec.stride, spec.minimum, spec.size, spec.bytes);
+          dropped(partIndex, "image storage refused");
+          break;
       }
-      if (!imageBase) {
-        noteImage(report, item.partIndex, GraphicsImageFailure::StorageRefused, item.spec.conversion,
-                  item.spec.sourceStride, item.spec.stride, item.spec.minimum, item.spec.size, item.spec.bytes);
-        dropped(item.partIndex, "image storage refused");
-        continue;
-      }
-      std::uint8_t* target = imageBase + imageOffsets[index];
-      writeImageRows(target, item.spec);
-      describe(addPlacedImage(builder, item.spec, target, item.id, item.displayName, item.group));
-      ++written;
     }
     for (std::size_t index = 0; index < plannedRanges.size(); ++index) {
       const auto& item = plannedRanges[index];
@@ -1669,7 +1755,7 @@ OneGenConversion oneGenFillFrame(
     }
     for (std::size_t index = 0; index < plannedConfidences.size(); ++index) {
       const auto& item = plannedConfidences[index];
-      if (writeConfidencePreview(source.parts[item.partIndex], source.pixel_endianness, confidenceHandles[index]))
+      if (writeConfidencePreview(parts[item.partIndex], source.pixel_endianness, confidenceHandles[index]))
         ++written;
       else
         dropped(item.partIndex, "confidence storage refused");
@@ -1691,7 +1777,7 @@ OneGenConversion oneGenFillFrame(
     return conversion;
   }
 
-  // Single-payload frame: fit and plan first, then take the one memory block.
+  // Single-payload frame.
   const auto coordinateLayout = onegen::coordinate_format(source.pixel_format);
   if (source.payload_type == 4 && !source.buffer_info.image_present) {
     report.image(OneGenImageRejection{std::nullopt, OneGenImageRejection::Conversion::None, 0, 0, 0});
@@ -1711,8 +1797,8 @@ OneGenConversion oneGenFillFrame(
         : (static_cast<std::uint64_t>(source.width)
                > static_cast<std::uint64_t>(kSizeMax / 4U)
             ? 0 : static_cast<std::size_t>(source.width) * 4U);
-    onegen::Frame::Part part;
-    part.payload = source.payload;
+    PartView part;
+    part.payload = payload;
     part.width = source.width;
     part.height = source.height;
     part.stride = source.stride ? source.stride : row_bytes;
@@ -1753,19 +1839,27 @@ OneGenConversion oneGenFillFrame(
   input.height = source.height;
   input.stride = source.stride;
   input.endianness = source.pixel_endianness;
-  input.payload = source.payload;
-  PlannedImageSpec imageSpec;
-  if (!planImage(input, imageSpec, &conversion.rejection, report, std::nullopt)) return conversion;
-
-  std::uint8_t* target = builder.reserve(imageSpec.bytes);
-  if (!target) {
-    report.image(OneGenImageRejection{GraphicsImageFailure::StorageRefused, imageSpec.conversion,
-        imageSpec.stride, imageSpec.minimum, imageSpec.bytes});
-    return finishFrame();
-  }
-  writeImageRows(target, imageSpec);
-  describe(addPlacedImage(builder, imageSpec, target, "image", "Image", {}));
+  input.payload = payload;
+  std::vector<PlannedImage> images(1);
+  auto& spec = images.front().spec;
+  images.front().id = "image";
+  images.front().displayName = "Image";
+  if (!planImage(input, spec, &conversion.rejection, report, std::nullopt)) return conversion;
+  if (addImages(images).front() != ImageWrite::Written)
+    report.image(OneGenImageRejection{GraphicsImageFailure::StorageRefused, spec.conversion,
+        spec.stride, spec.minimum, spec.bytes});
   return finishFrame();
+}
+
+} // namespace
+
+OneGenConversion oneGenFillFrame(
+    GraphicsFrameBuilder& builder, const onegen::Frame& source, const GraphicsCamera& camera)
+{
+  PartViews parts;
+  parts.reserve(source.parts.size());
+  for (const auto& part : source.parts) parts.push_back(viewOf(part, part.payload));
+  return fillFrame(builder, source, source.payload, parts, camera, std::nullopt);
 }
 
 OneGenConversion oneGenFillDirectFrame(
@@ -1898,424 +1992,16 @@ OneGenConversion oneGenFillDirectFrame(
   return conversion;
 }
 
-bool oneGenSupportsFixedBufferPixelFormat(const std::uint64_t pfnc) noexcept
-{
-  switch (static_cast<std::uint32_t>(pfnc)) {
-    case 0x01080001: // Mono8
-    case 0x01100003: // Mono10 (16-bit container, LSB)
-    case 0x01100005: // Mono12 (16-bit container, LSB)
-    case 0x01100025: // Mono14 (16-bit container, LSB)
-    case 0x01100007: // Mono16
-    case 0x02180014: // RGB24
-    case 0x02180015: // BGR24
-    case 0x02200016: // RGBA32
-    case 0x02200017: // BGRA32
-    case 0x02300033: // RGB48
-    case 0x0210001f: // YCbCr422_8_CbYCrY
-    case 0x02100032: // YCbCr422_8
-    case 0x01080008: // BayerGR8
-    case 0x01080009: // BayerRG8
-    case 0x0108000a: // BayerGB8
-    case 0x0108000b: // BayerBG8
-    case 0x0110002e: // BayerGR16
-    case 0x0110002f: // BayerRG16
-    case 0x01100030: // BayerGB16
-    case 0x01100031: // BayerBG16
-      return true;
-    default:
-      return false;
-  }
-}
-
 OneGenConversion oneGenFillFixedFrame(
     GraphicsFrameBuilder& builder, const onegen::Frame& source,
-    void* const buffer, const std::size_t buffer_bytes, const std::size_t used_bytes,
+    void* const buffer, const std::size_t buffer_bytes, const std::span<const std::uint8_t> payload,
     const std::vector<OneGenFixedPartView>& parts,
     const GraphicsCamera& camera)
 {
-  OneGenConversion conversion;
-  const Report report{&conversion.anomalies, &conversion.imageRejection, &conversion.planarRejection};
-  noteRepairs(report, source);
-  const auto describe = [&](const auto& resource) { describeCapture(resource.capture(), source, camera); };
-  const auto reject = [&conversion](const std::string& reason) {
-    conversion.rejection = reason;
-    conversion.frame = GraphicsFrameError::InvalidInput;
-    return conversion;
-  };
-  if (!buffer || buffer_bytes == 0U || (used_bytes == 0U && parts.empty()))
-    return reject("empty fixed buffer payload");
-
-  const auto* const bufStart = static_cast<const std::uint8_t*>(buffer);
-  const auto bufAddr = reinterpret_cast<std::uintptr_t>(bufStart);
-
-  // Helper: adds a 2D image via GraphicsImageSource (zero-copy when aligned & Copy inside the fixed
-  // buffer; 1-copy fallback when converted/misaligned) or via addImage(w,h,fmt) + writeImageRows
-  // without calling builder.reserve().
-  const auto tryPlaceDirectImage = [&](const std::string& id, const std::string& displayName,
-                                       const std::string& group, const std::uint64_t pfnc,
-                                       const std::uint32_t width, const std::uint32_t height,
-                                       const std::uint64_t declaredStride,
-                                       const std::uint8_t* const data, const std::size_t availBytes) -> bool {
-    if (!data || availBytes == 0U || !oneGenSupportsFixedBufferPixelFormat(pfnc)) return false;
-    const GraphicsImagePixelFormat format = pixelFormat(pfnc);
-    if (format == GraphicsImagePixelFormat::Unknown) return false;
-    if (!width || !height || width > kIntMax || height > kIntMax) return false;
-    if (GraphicsImageValidation::requiresEvenWidth(format) && (width & 1U) != 0U) return false;
-    const std::size_t minimum = GraphicsImageValidation::minimumRowBytes(format, static_cast<int>(width));
-    if (minimum == 0U) return false;
-    const std::size_t stride = declaredStride ? static_cast<std::size_t>(declaredStride) : minimum;
-    if (stride < minimum || stride > kIntMax || height > kSizeMax / stride) return false;
-    const std::size_t layoutBytes = stride * static_cast<std::size_t>(height);
-    const auto dataAddr = reinterpret_cast<std::uintptr_t>(data);
-    if (dataAddr < bufAddr || dataAddr - bufAddr > buffer_bytes
-        || layoutBytes > buffer_bytes - (dataAddr - bufAddr))
-      return false;
-
-    const bool bigEndianSwap = source.pixel_endianness == 2 && !isByteOrdered(format);
-    GraphicsImageSource imageSource;
-    imageSource.data = data;
-    imageSource.width = static_cast<int>(width);
-    imageSource.height = static_cast<int>(height);
-    imageSource.format = format;
-    imageSource.stride = static_cast<int>(stride);
-    // Exact written bytes: GraphicsFrameBuilder clears any short-payload tail and row padding.
-    imageSource.bytes = (std::min)(availBytes, layoutBytes);
-    imageSource.conversion = bigEndianSwap ? GraphicsImageConversion::SwapByteOrder
-                                           : GraphicsImageConversion::Copy;
-    imageSource.significantBits = monoBits(pfnc);
-
-    auto image = builder.addImage(id, imageSource, displayName, group);
-    GraphicsImage& payload = *image;
-    payload.bitsPerPixel = GraphicsImageValidation::packedBitsPerPixel(format);
-    payload.sourceFormat = static_cast<int>(pfnc);
-    const auto containerBits = static_cast<int>((pfnc >> 16U) & 0xffU);
-    if (containerBits > payload.bitsPerPixel
-        || (format == GraphicsImagePixelFormat::Mono16
-            && payload.declaredMonoSourceBits > 0 && payload.declaredMonoSourceBits < 16)) {
-      payload.bitAlignment = GraphicsImageBitAlignment::LeastSignificant;
-    } else {
-      payload.bitAlignment = GraphicsImageBitAlignment::Packed;
-    }
-    describe(image);
-    return true;
-  };
-
-  const auto addFittedImageNoReserve = [&](const PlannedImageSpec& spec, const std::string& id,
-                                           const std::string& displayName, const std::string& group) -> bool {
-    if (spec.isJpeg) {
-      GraphicsImageSource src;
-      src.data = spec.data;
-      src.width = static_cast<int>(spec.width);
-      src.height = static_cast<int>(spec.height);
-      src.format = GraphicsImagePixelFormat::Jpeg;
-      src.stride = static_cast<int>(spec.stride);
-      src.bytes = spec.bytes;
-      src.conversion = GraphicsImageConversion::Copy;
-      auto image = builder.addImage(id, src, displayName, group);
-      finishImagePayload(*image, spec);
-      describe(image);
-      return true;
-    }
-    auto image = builder.addImage(id, static_cast<int>(spec.width), static_cast<int>(spec.height),
-                                  spec.format, displayName, group, static_cast<int>(spec.stride));
-    finishImagePayload(*image, spec);
-    describe(image);
-    std::uint8_t* const target = image.data();
-    if (!target) return false;
-    writeImageRows(target, spec);
-    return true;
-  };
-
-  // Multi-part fixed buffer: aligned unconverted 2D image parts stay IN PLACE inside
-  // the announced buffer; only non-direct / range / confidence parts are copied onto the same builder.
-  if (!parts.empty()) {
-    const auto groupOf = [&](const onegen::Frame::Part& part) {
-      return std::to_string(part.source_id) + ":" + std::to_string(part.region_id);
-    };
-    const auto displayNameOf = [&](const onegen::Frame::Part& part) {
-      std::string displayName = "Image";
-      const onegen::Frame::ComponentIdentity* matched = nullptr;
-      std::size_t matches = 0;
-      for (const auto& component : source.components) {
-        if (component.id == part.purpose_id && !component.name.empty()) {
-          matched = &component;
-          ++matches;
-        }
-      }
-      if (matches == 1) displayName = matched->name;
-      return displayName;
-    };
-
-    bool hasNonDirectParts = false;
-    for (const auto& pv : parts) {
-      if (!pv.metadata || !pv.data || pv.size == 0U) continue;
-      const auto& pm = *pv.metadata;
-      if (pm.data_type != kPart2dImage || onegen::coordinate_format(pm.data_format).components) {
-        hasNonDirectParts = true;
-        break;
-      }
-    }
-
-    // Build an owned view ONLY when range/planar/confidence parts exist so existing planar/auxiliary
-    // range planners can inspect them; 2D image parts that qualify still stay in place inside buffer!
-    onegen::Frame ownedPartsFrame;
-    std::vector<bool> consumed(parts.size(), false);
-    std::vector<bool> confidenceUsed(parts.size(), false);
-    std::vector<bool> represented(parts.size(), false);
-    struct MultipartRangeItem {
-      PlannedRangeSpec spec;
-      std::string id;
-      std::string displayName;
-      std::string group;
-      std::size_t anchorPart = 0;
-    };
-    struct MultipartConfidenceItem {
-      std::size_t partIndex = 0;
-      std::string id;
-      std::string group;
-    };
-    std::vector<MultipartRangeItem> plannedRanges;
-    std::vector<MultipartConfidenceItem> plannedConfidences;
-    std::string droppedParts;
-    const auto dropped = [&](const std::size_t index, const std::string& reason) {
-      const auto& pm = *parts[index].metadata;
-      std::ostringstream detail;
-      detail << "part=" << index << " type=" << pm.data_type << " PFNC=0x" << std::hex
-             << pm.data_format << std::dec << " shape=" << pm.width << 'x' << pm.height
-             << " bytes=" << parts[index].size << " cause=" << reason;
-      if (!droppedParts.empty()) droppedParts += "; ";
-      droppedParts += detail.str();
-    };
-
-    if (hasNonDirectParts) {
-      ownedPartsFrame = source;
-      ownedPartsFrame.payload.clear();
-      ownedPartsFrame.parts.resize(parts.size());
-      for (std::size_t i = 0; i < parts.size(); ++i) {
-        if (!parts[i].metadata) continue;
-        ownedPartsFrame.parts[i] = *parts[i].metadata;
-        if (parts[i].data && parts[i].size > 0U)
-          ownedPartsFrame.parts[i].payload.assign(parts[i].data, parts[i].data + parts[i].size);
-      }
-      for (auto& assembly : preparePlanarRangeSpecs(ownedPartsFrame, report)) {
-        for (const std::size_t idx : assembly.consumed_indices) {
-          consumed[idx] = true;
-          represented[idx] = true;
-        }
-        const auto& selected = ownedPartsFrame.parts[assembly.selected_index];
-        const auto group = groupOf(selected);
-        const auto id = "range." + group + "." + std::to_string(assembly.selected_index);
-        for (const std::size_t idx : assembly.used_auxiliary_indices) confidenceUsed[idx] = true;
-        plannedRanges.push_back({std::move(assembly.range), id, "Range", group, assembly.anchor_part});
-      }
-      for (std::size_t i = 0; i < ownedPartsFrame.parts.size(); ++i) {
-        if (consumed[i]) continue;
-        const auto& pm = ownedPartsFrame.parts[i];
-        const auto auxiliary = planAuxiliary(ownedPartsFrame, pm, pm.width, pm.height);
-        PlannedRangeSpec spec;
-        const auto rangePlan = prepareRangeSpec(pm, ownedPartsFrame, auxiliary, spec, report, i);
-        if (rangePlan == RangePlan::Planned) {
-          const auto group = groupOf(pm);
-          const auto id = "range." + group + "." + std::to_string(i);
-          for (const std::size_t auxIdx : auxiliary.used_indices) confidenceUsed[auxIdx] = true;
-          plannedRanges.push_back({std::move(spec), id, "Range", group, i});
-          represented[i] = true;
-        } else if (rangePlan == RangePlan::TooLarge) {
-          dropped(i, "range size exceeds supported allocation bounds");
-          represented[i] = true;
-        }
-      }
-    }
-
-    std::size_t written = 0U;
-    std::vector<std::size_t> fittedImageIndices;
-    std::vector<PlannedImageSpec> fittedImageSpecs;
-    std::vector<std::string> fittedImageIds, fittedImageNames, fittedImageGroups;
-
-    for (std::size_t i = 0; i < parts.size(); ++i) {
-      if (represented[i] || confidenceUsed[i] || !parts[i].metadata) continue;
-      const auto& pm = *parts[i].metadata;
-      if (!parts[i].data || parts[i].size == 0U) {
-        dropped(i, "part has no data");
-        continue;
-      }
-      if (pm.data_format == kConfidence32f && plannedRanges.empty() && written == 0U
-          && hasNonDirectParts
-          && prepareConfidencePreviewSpec(ownedPartsFrame.parts[i], source.pixel_endianness, report, i)) {
-        confidenceUsed[i] = true;
-        represented[i] = true;
-        const auto group = groupOf(pm);
-        plannedConfidences.push_back({i, "confidence." + group + "." + std::to_string(i), group});
-        continue;
-      }
-      const auto group = groupOf(pm);
-      const auto id = "image." + group + "." + std::to_string(i);
-      const auto displayName = displayNameOf(pm);
-      represented[i] = true;
-      if (tryPlaceDirectImage(id, displayName, group, pm.data_format, pm.width, pm.height,
-                              pm.stride, parts[i].data, parts[i].size)) {
-        ++written;
-        continue;
-      }
-      ImageInput input;
-      input.pfnc = pm.data_format;
-      input.width = pm.width;
-      input.height = pm.height;
-      input.stride = pm.stride;
-      input.endianness = source.pixel_endianness;
-      input.payload = std::span<const std::uint8_t>(parts[i].data, parts[i].size);
-      std::string diag;
-      PlannedImageSpec spec;
-      if (!planImage(input, spec, &diag, report, i)) {
-        dropped(i, diag);
-        continue;
-      }
-      fittedImageIndices.push_back(i);
-      fittedImageSpecs.push_back(std::move(spec));
-      fittedImageIds.push_back(id);
-      fittedImageNames.push_back(displayName);
-      fittedImageGroups.push_back(group);
-    }
-
-    // Declare ranges and fitted images on the same fixed-buffer builder.
-    std::vector<GraphicsFrameBuilder::Range> rangeHandles;
-    rangeHandles.reserve(plannedRanges.size());
-    for (const auto& item : plannedRanges) {
-      auto range = builder.addRange(item.id, item.spec.part.width, item.spec.part.height,
-                                    item.spec.channels, item.displayName, item.group);
-      describe(range);
-      rangeHandles.push_back(range);
-    }
-    std::vector<GraphicsFrameBuilder::Range> confidenceHandles;
-    confidenceHandles.reserve(plannedConfidences.size());
-    for (const auto& item : plannedConfidences) {
-      const auto& pm = ownedPartsFrame.parts[item.partIndex];
-      auto range = builder.addRange(item.id, pm.width, pm.height,
-                                    GraphicsRangeChannel::ValidMask, "Confidence", item.group);
-      describe(range);
-      confidenceHandles.push_back(range);
-    }
-    for (std::size_t k = 0; k < fittedImageSpecs.size(); ++k) {
-      if (addFittedImageNoReserve(fittedImageSpecs[k], fittedImageIds[k], fittedImageNames[k], fittedImageGroups[k]))
-        ++written;
-      else
-        dropped(fittedImageIndices[k], "image storage refused");
-    }
-    for (std::size_t k = 0; k < plannedRanges.size(); ++k) {
-      switch (writeRangeSpec(plannedRanges[k].spec, rangeHandles[k], report)) {
-        case RangeWrite::Written: ++written; break;
-        case RangeWrite::NoMemory: dropped(plannedRanges[k].anchorPart, "range storage refused"); break;
-        case RangeWrite::Invalid: dropped(plannedRanges[k].anchorPart, "converted range layout is invalid"); break;
-      }
-    }
-    for (std::size_t k = 0; k < plannedConfidences.size(); ++k) {
-      if (writeConfidencePreview(ownedPartsFrame.parts[plannedConfidences[k].partIndex],
-                                 source.pixel_endianness, confidenceHandles[k]))
-        ++written;
-      else
-        dropped(plannedConfidences[k].partIndex, "confidence storage refused");
-    }
-    if (written == 0U)
-      return reject(droppedParts.empty() ? "multipart payload has no part with data"
-                                         : "multipart payload has no part with data; " + droppedParts);
-    conversion.rejection = droppedParts;
-    numberFrame(builder.metadata(), source);
-    conversion.frame = builder.publish();
-    if (!conversion.frame) conversion.rejection.clear();
-    return conversion;
-  }
-
-  // Single-payload fixed buffer (2D, chunk-with-image, big-endian, packed, JPEG, or 3D range).
-  if (source.payload_type == 4 && !source.buffer_info.image_present) {
-    report.image(OneGenImageRejection{std::nullopt, OneGenImageRejection::Conversion::None, 0, 0, 0});
-    return reject("chunk payload contains no image");
-  }
-  const std::size_t clampedUsed = (std::min)(used_bytes, buffer_bytes);
-  const std::size_t imgOffset = source.buffer_info.image_offset <= clampedUsed
-      ? static_cast<std::size_t>(source.buffer_info.image_offset) : 0U;
-  const std::uint8_t* const imgPtr = bufStart + imgOffset;
-  const std::size_t imgAvail = clampedUsed - imgOffset;
-  if (imgAvail == 0U) return reject("empty fixed buffer image payload");
-
-  // Fast path: direct in-place (zero copy) or in-buffer big-endian SwapByteOrder (one copy).
-  if (source.payload_type != kPayloadJpeg
-      && !onegen::coordinate_format(source.pixel_format).components
-      && source.pixel_format != kConfidence32f
-      && tryPlaceDirectImage("image", "Image", {}, source.pixel_format, source.width, source.height,
-                             source.stride, imgPtr, imgAvail)) {
-    numberFrame(builder.metadata(), source);
-    conversion.frame = builder.publish();
-    if (!conversion.frame) conversion.rejection.clear();
-    return conversion;
-  }
-
-  // Single-payload 3D coordinate or confidence stream on the same fixed-buffer builder.
-  const auto coordLayout = onegen::coordinate_format(source.pixel_format);
-  if (coordLayout.components || source.pixel_format == kConfidence32f) {
-    const auto rowBytes = coordLayout.components
-        ? onegen::coordinate_row_bytes(coordLayout, source.width)
-        : (static_cast<std::uint64_t>(source.width) > static_cast<std::uint64_t>(kSizeMax / 4U)
-               ? 0U : static_cast<std::size_t>(source.width) * 4U);
-    onegen::Frame::Part part;
-    part.payload.assign(imgPtr, imgPtr + imgAvail);
-    part.width = source.width;
-    part.height = source.height;
-    part.stride = source.stride ? source.stride : rowBytes;
-    part.data_format = source.pixel_format;
-    part.data_type = kPart3dImage;
-    if (source.pixel_format == kConfidence32f
-        && prepareConfidencePreviewSpec(part, source.pixel_endianness, report, std::nullopt)) {
-      auto range = builder.addRange("confidence", part.width, part.height,
-                                    GraphicsRangeChannel::ValidMask, "Confidence");
-      describe(range);
-      (void)writeConfidencePreview(part, source.pixel_endianness, range);
-      numberFrame(builder.metadata(), source);
-      conversion.frame = builder.publish();
-      if (!conversion.frame) conversion.rejection.clear();
-      return conversion;
-    }
-    PlannedRangeSpec rangeSpec;
-    const auto rangePlan = prepareRangeSpec(part, source, {}, rangeSpec, report, std::nullopt);
-    if (rangePlan == RangePlan::TooLarge) return reject("range size exceeds supported allocation bounds");
-    if (rangePlan == RangePlan::Planned) {
-      auto range = builder.addRange("range", part.width, part.height, rangeSpec.channels, "Range");
-      describe(range);
-      if (writeRangeSpec(rangeSpec, range, report) == RangeWrite::Invalid)
-        return reject("converted range layout is invalid");
-      numberFrame(builder.metadata(), source);
-      conversion.frame = builder.publish();
-      if (!conversion.frame) conversion.rejection.clear();
-      return conversion;
-    }
-  }
-
-  // Packed, JPEG, odd-width, or fitted 2D format on the same fixed-buffer builder (no reserve()).
-  ImageInput input;
-  input.payloadType = source.payload_type;
-  input.imagePresent = source.buffer_info.image_present;
-  input.pfnc = source.pixel_format;
-  input.width = source.width;
-  input.height = source.height;
-  input.stride = source.stride;
-  input.endianness = source.pixel_endianness;
-  input.payload = std::span<const std::uint8_t>(imgPtr, imgAvail);
-  PlannedImageSpec imageSpec;
-  if (!planImage(input, imageSpec, &conversion.rejection, report, std::nullopt)) return conversion;
-  if (!addFittedImageNoReserve(imageSpec, "image", "Image", {})) {
-    report.image(OneGenImageRejection{GraphicsImageFailure::StorageRefused, imageSpec.conversion,
-        imageSpec.stride, imageSpec.minimum, imageSpec.bytes});
-  }
-  numberFrame(builder.metadata(), source);
-  conversion.frame = builder.publish();
-  if (!conversion.frame) conversion.rejection.clear();
-  return conversion;
-}
-
-OneGenConversion oneGenFillFixedFrame(
-    GraphicsFrameBuilder& builder, const onegen::Frame& source,
-    void* const buffer, const std::size_t buffer_bytes, const std::size_t used_bytes,
-    const GraphicsCamera& camera)
-{
-  const std::vector<OneGenFixedPartView> emptyParts;
-  return oneGenFillFixedFrame(builder, source, buffer, buffer_bytes, used_bytes, emptyParts, camera);
+  PartViews views;
+  views.reserve(parts.size());
+  for (const auto& part : parts)
+    views.push_back(viewOf(*part.metadata, {part.data, part.data ? part.size : 0U}));
+  return fillFrame(builder, source, payload, views, camera,
+                   FixedBuffer{static_cast<const std::uint8_t*>(buffer), buffer_bytes});
 }

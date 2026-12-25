@@ -9,10 +9,60 @@
 #include <cassert>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 #include <limits>
+#include <new>
 #include <vector>
 
 namespace {
+/** Largest block requested from operator new since it was set to zero; shows whether an image was copied. */
+std::size_t g_largestAllocation = 0;
+}
+
+void* operator new(const std::size_t bytes)
+{
+  g_largestAllocation = (std::max)(g_largestAllocation, bytes);
+  if (void* const memory = std::malloc(bytes ? bytes : 1U)) return memory;
+  throw std::bad_alloc();
+}
+void operator delete(void* const memory) noexcept { std::free(memory); }
+void operator delete(void* const memory, std::size_t) noexcept { std::free(memory); }
+
+namespace {
+
+/** Asserts that two frames of the same buffer show the same, wherever their samples lie. */
+void assertSameFrame(const GraphicsFrame& copied, const GraphicsFrame& fixed)
+{
+  const auto same = [](const auto& a, const auto& b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin());
+  };
+  assert(copied.images().size() == fixed.images().size() && copied.ranges().size() == fixed.ranges().size());
+  for (std::size_t i = 0; i < copied.images().size(); ++i) {
+    const auto& a = copied.images()[i];
+    const auto& b = fixed.images()[i];
+    assert(a.descriptor.id == b.descriptor.id && a.descriptor.displayName == b.descriptor.displayName);
+    assert(a.payload.width == b.payload.width && a.payload.height == b.payload.height);
+    assert(a.payload.pixelFormat == b.payload.pixelFormat && a.payload.sourceFormat == b.payload.sourceFormat);
+    assert(a.payload.bitAlignment == b.payload.bitAlignment
+           && a.payload.declaredMonoSourceBits == b.payload.declaredMonoSourceBits);
+    const auto row = GraphicsImageValidation::minimumRowBytes(a.payload.pixelFormat, a.payload.width);
+    for (int y = 0; y < a.payload.height; ++y)
+      assert(std::memcmp(a.payload.pixels.data() + y * a.payload.stride,
+                         b.payload.pixels.data() + y * b.payload.stride, row) == 0);
+  }
+  for (std::size_t i = 0; i < copied.ranges().size(); ++i) {
+    const auto& a = copied.ranges()[i];
+    const auto& b = fixed.ranges()[i];
+    assert(a.descriptor.id == b.descriptor.id && a.descriptor.displayName == b.descriptor.displayName);
+    assert(a.payload.width == b.payload.width && a.payload.height == b.payload.height);
+    assert(a.payload.zScale == b.payload.zScale && a.payload.zOffset == b.payload.zOffset);
+    assert(a.payload.xyCoordinateMode == b.payload.xyCoordinateMode);
+    assert(same(a.payload.zValues, b.payload.zValues) && same(a.payload.xValues, b.payload.xValues));
+    assert(same(a.payload.yValues, b.payload.yValues) && same(a.payload.validMask, b.payload.validMask));
+    assert(same(a.payload.rangeRaw, b.payload.rangeRaw) && same(a.payload.intensity, b.payload.intensity));
+    assert(same(a.payload.confidence, b.payload.confidence));
+  }
+}
 
 using graphics_frame_detail::GraphicsAllocationSlice;
 using graphics_frame_detail::GraphicsFrameAllocator;
@@ -1497,17 +1547,7 @@ int main()
     assert(attributes.find("incomplete") && !attributes.find("receivedBytes") && !attributes.find("expectedBytes"));
   }
   {
-    // Fixed buffer eligibility and zero-copy placement, including Mono12 LSB and short-payload tail clearing.
-    assert(oneGenSupportsFixedBufferPixelFormat(0x01080001)); // Mono8
-    assert(oneGenSupportsFixedBufferPixelFormat(0x01100003)); // Mono10
-    assert(oneGenSupportsFixedBufferPixelFormat(0x01100005)); // Mono12
-    assert(oneGenSupportsFixedBufferPixelFormat(0x01100007)); // Mono16
-    assert(oneGenSupportsFixedBufferPixelFormat(0x02180014)); // RGB24
-    assert(!oneGenSupportsFixedBufferPixelFormat(0x010a0046)); // Mono10Packed
-    assert(!oneGenSupportsFixedBufferPixelFormat(0x010c0047)); // Mono12Packed
-    assert(!oneGenSupportsFixedBufferPixelFormat(0x011000b8)); // Coord3D_C16
-    assert(!oneGenSupportsFixedBufferPixelFormat(0x00000000)); // Unknown
-
+    // Zero-copy placement, including Mono12 LSB and short-payload tail clearing.
     GraphicsFrameBuilder mono12Builder(localSource);
     std::uint8_t* const mono12Buf = mono12Builder.reserve(16U);
     assert(mono12Buf);
@@ -1519,7 +1559,7 @@ int main()
     mono12Meta.height = 2;
     mono12Meta.stride = 4;
     mono12Meta.pixel_format = 0x01100005; // Mono12 in 16-bit container
-    const auto mono12Conv = oneGenFillFixedFrame(mono12Builder, mono12Meta, mono12Buf, 16U, 6U);
+    const auto mono12Conv = oneGenFillFixedFrame(mono12Builder, mono12Meta, mono12Buf, 16U, {mono12Buf, 6U});
     assert(mono12Conv.frame);
     const GraphicsImage& mono12Img = mono12Conv.frame.value().firstImage()->payload;
     assert(mono12Img.pixelFormat == GraphicsImagePixelFormat::Mono16);
@@ -1535,7 +1575,7 @@ int main()
     assert(incBuf);
     onegen::Frame incMeta = mono12Meta;
     incMeta.buffer_info.incomplete = true;
-    const auto incConv = oneGenFillFixedFrame(incompleteBuilder, incMeta, incBuf, 16U, 6U);
+    const auto incConv = oneGenFillFixedFrame(incompleteBuilder, incMeta, incBuf, 16U, {incBuf, 6U});
     assert(incConv.frame && incConv.rejection.empty());
     const GraphicsImage& incImg = incConv.frame.value().firstImage()->payload;
     assert(incImg.pixels.data() == incBuf);
@@ -1589,7 +1629,7 @@ int main()
     GraphicsFrameBuilder beBuilder(beFixed);
     onegen::Frame beMeta = mono12Meta;
     beMeta.pixel_endianness = 2;
-    const auto beConv = oneGenFillFixedFrame(beBuilder, beMeta, beFixed.data(), beFixed.size(), 8U);
+    const auto beConv = oneGenFillFixedFrame(beBuilder, beMeta, beFixed.data(), beFixed.size(), {beFixed.data(), 8U});
     assert(beConv.frame);
     const GraphicsImage& beImg = beConv.frame.value().firstImage()->payload;
     assert(beImg.pixels.data() != beFixed.data()); // Converted into ordinary frame memory.
@@ -1608,9 +1648,86 @@ int main()
     imgPart.stride = 4U;
     std::vector<OneGenFixedPartView> mpViews{{&imgPart, mpFixed.data(), 16U}};
     GraphicsFrameBuilder mpBuilder(mpFixed);
-    const auto mpConv = oneGenFillFixedFrame(mpBuilder, mpMeta, mpFixed.data(), mpFixed.size(), 16U, mpViews);
+    const auto mpConv = oneGenFillFixedFrame(mpBuilder, mpMeta, mpFixed.data(), mpFixed.size(), {}, mpViews);
     assert(mpConv.frame && mpConv.frame.value().firstImage() != nullptr);
     assert(mpConv.frame.value().firstImage()->payload.pixels.data() == mpFixed.data());
     assert(mpConv.frame.value().firstImage()->payload.pixels[0] == 0x50U);
+
+    // A buffer with many kinds of parts gives the same frame in place as from a copy, in either byte order.
+    struct PartShape { std::uint64_t type, format; std::uint32_t width, height; std::size_t stride, bytes; std::uint64_t region; };
+    // What is converted shares the memory of the frame, so images stay in place only with @p spare bytes for it.
+    const auto compare = [&](const std::vector<PartShape>& shapes, const std::uint32_t endianness,
+                             const std::size_t spare, const std::vector<std::size_t>& inPlace) {
+      std::size_t total = 0;
+      for (const auto& shape : shapes) total += shape.bytes;
+      FixedTestSource buffer(total + spare);
+      for (std::size_t i = 0; i < total; ++i) buffer.data()[i] = static_cast<std::uint8_t>(i * 7U + 3U);
+      onegen::Frame meta;
+      meta.pixel_endianness = endianness;
+      meta.scan3d_geometry.emplace();
+      meta.scan3d_geometry->output_mode = "CalibratedABC_Grid";
+      meta.scan3d_geometry->distance_unit = "Millimeter";
+      meta.scan3d_geometry->calibrated_axes = {true, true, true};
+      meta.scan3d_geometry->scale = {0.5, 0.25, 2.0};
+      onegen::Frame copy = meta;
+      std::vector<onegen::Frame::Part> described;
+      std::vector<OneGenFixedPartView> views;
+      std::size_t offset = 0;
+      for (const auto& shape : shapes) {
+        onegen::Frame::Part part;
+        part.data_type = shape.type;
+        part.data_format = shape.format;
+        part.width = shape.width;
+        part.height = shape.height;
+        part.stride = shape.stride;
+        part.region_id = shape.region;
+        described.push_back(part);
+        part.payload.assign(buffer.data() + offset, buffer.data() + offset + shape.bytes);
+        copy.parts.push_back(std::move(part));
+        offset += shape.bytes;
+      }
+      offset = 0;
+      for (std::size_t i = 0; i < shapes.size(); offset += shapes[i++].bytes)
+        views.push_back({&described[i], buffer.data() + offset, shapes[i].bytes});
+
+      GraphicsFrameBuilder copyBuilder(localSource);
+      const auto copied = oneGenFillFrame(copyBuilder, copy);
+      assert(copied.frame);
+      GraphicsFrameBuilder fixedBuilder(buffer);
+      g_largestAllocation = 0;
+      const auto fixed = oneGenFillFixedFrame(fixedBuilder, meta, buffer.data(), buffer.size(), {}, views);
+      const auto largest = g_largestAllocation;
+      assert(fixed.frame && fixed.rejection == copied.rejection);
+      assert(fixed.anomalies.total() == copied.anomalies.total());
+      assertSameFrame(copied.frame.value(), fixed.frame.value());
+      std::vector<std::size_t> kept;
+      for (std::size_t i = 0; i < fixed.frame.value().images().size(); ++i) {
+        const auto* const pixels = fixed.frame.value().images()[i].payload.pixels.data();
+        for (const auto& view : views)
+          if (view.data == pixels) kept.push_back(i);
+      }
+      assert(kept == inPlace);
+      return largest;
+    };
+    constexpr std::uint64_t image = 1, range = 5, confidence = 9; // PART_DATATYPE_*
+    constexpr std::size_t big = 1024U * 1024U;
+    const std::vector<PartShape> mixed{
+        {image, 0x01080001, 1024, 1024, 1024, big, 1},   // Mono8, stays in place
+        {image, 0x01080001, 4, 4, 4, 10, 2},             // ends early, directly in front of the next part
+        {image, 0x01080001, 4, 4, 0, 18, 3},             // complete, with bytes behind it
+        {range, 0x011000b8, 8, 4, 16, 64, 4},            // Coord3D_C16
+        {confidence, 0x010800c6, 8, 4, 8, 32, 4},        // its Confidence8
+        {range, 0x011000b6, 8, 4, 16, 64, 5},            // Coord3D_A16, B16 and C16 of one region
+        {range, 0x011000b7, 8, 4, 16, 64, 5},
+        {range, 0x011000b8, 8, 4, 16, 60, 5},            // ends early
+        {image, 0x01100005, 8, 4, 20, 80, 6},            // Mono12 with row padding
+        {image, 0x010c0047, 8, 4, 12, 48, 7}};           // Mono12Packed, shown as it is
+    // Neither the big image nor any other image passes through memory of its own on the way.
+    assert(compare(mixed, 1, 8192, {0, 2, 3, 4}) < big);
+    assert(compare(mixed, 2, 8192, {}) < big); // Mono12 changes its byte order, so the frame moves.
+    assert(compare(mixed, 1, 0, {}) < big);
+    // Confidence alone is shown as a range; next to an image it is an image as well, in whichever order.
+    compare({{confidence, 0x012000c8, 4, 4, 16, 64, 1}}, 1, 0, {});
+    compare({{confidence, 0x012000c8, 4, 4, 16, 64, 1}, {image, 0x01080001, 4, 4, 4, 16, 2}}, 1, 0, {0, 1});
   }
 }

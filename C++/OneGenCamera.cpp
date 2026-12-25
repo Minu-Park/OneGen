@@ -1029,7 +1029,8 @@ bool Camera::Impl::deliver_in_place(FixedStreamState& state, detail::PinnedBuffe
   parts.reserve(buffer.parts().size());
   for (std::size_t part = 0; part < buffer.parts().size(); ++part)
     parts.push_back({buffer.metadata().parts[part], buffer.parts()[part].base, buffer.parts()[part].size});
-  return state.sink->deliver_fixed(index, buffer.metadata(), transport.size(), parts);
+  const auto payload = parts.empty() ? single_payload(buffer.metadata(), transport) : std::span<const std::uint8_t>{};
+  return state.sink->deliver_fixed(index, buffer.metadata(), payload, parts);
 }
 
 void Camera::Impl::prepare_stream() {
