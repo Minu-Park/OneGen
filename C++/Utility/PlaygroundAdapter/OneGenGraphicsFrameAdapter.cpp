@@ -1266,12 +1266,14 @@ void planRawBytes(PlannedImageSpec& out, const std::size_t available)
     planRawBytes(out, available);
     return true;
   }
-  // Without padding, the first bit of a row of 10, 12 or 14-bit samples follows the last bit of the row before.
-  // The buffer is then shorter than rows that start at a byte, by exactly the bits left over in each row.
+  // PFNC (section 6.7) lets a row of 10, 12 or 14-bit samples start at the bit after the row before, or at the next
+  // byte. No GenTL value names the choice, but the delivered size does: a producer that starts rows at a byte delivers
+  // that many bytes. Only for two or three rows can both take the same size. The bits then follow each other, as
+  // pylon defines it for a buffer without line padding, which is what XPADDING zero reports.
   const std::uint64_t rowBits = std::uint64_t{imageWidth}
       * static_cast<unsigned>(GraphicsImageValidation::storedBitsPerPixel(format, packing));
   const bool continuousRows = isBitStream(format, packing) && rowBits % 8U != 0U && sourceStride == minimum
-      && available < requiredBytes && requiredBytes <= kSizeMax / 8U && available == (rowBits * height + 7U) / 8U;
+      && height > 1U && requiredBytes <= kSizeMax / 8U && available == (rowBits * height + 7U) / 8U;
   bool clean = !continuousRows;
   if (sourceStride > kIntMax) {
     note(GraphicsImageFailure::InvalidStride, Conversion::None, sourceStride, minimum, requiredBytes);

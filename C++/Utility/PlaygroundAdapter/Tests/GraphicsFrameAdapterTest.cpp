@@ -1792,10 +1792,12 @@ int main()
       std::uint64_t pfnc;
       unsigned bits;    // Of one sample.
       unsigned samples; // In one of the three pixels of a row.
+      std::size_t count = 5U; // Enough rows that the missing bits make the buffer shorter.
     };
+    // Two or three rows of three Mono10p samples take the same size either way: the bits then follow each other.
     for (const auto& rows : {Rows{0x010c0047, 12U, 1U}, Rows{0x010a0046, 10U, 1U}, Rows{0x010e0104, 14U, 1U},
-                             Rows{0x021400a8, 10U, 2U}, Rows{0x021800ac, 12U, 2U}}) {
-      constexpr std::size_t kRows = 5U; // Enough rows that the missing bits make the buffer shorter.
+                             Rows{0x021400a8, 10U, 2U}, Rows{0x021800ac, 12U, 2U}, Rows{0x010a0046, 10U, 1U, 1U},
+                             Rows{0x010a0046, 10U, 1U, 2U}, Rows{0x010a0046, 10U, 1U, 3U}}) {
       const std::size_t rowSamples = 3U * rows.samples;
       const std::size_t rowBits = rowSamples * rows.bits;
       const std::size_t rowBytes = (rowBits + 7U) / 8U;
@@ -1804,16 +1806,17 @@ int main()
         for (unsigned i = 0; i < rows.bits; ++i)
           bytes[(bit + i) / 8U] |= static_cast<std::uint8_t>(((value >> i) & 1U) << ((bit + i) % 8U));
       };
-      std::vector<std::uint8_t> continuous((rowBits * kRows + 7U) / 8U), padded(rowBytes * kRows);
-      for (std::size_t i = 0; i < rowSamples * kRows; ++i) {
+      std::vector<std::uint8_t> continuous((rowBits * rows.count + 7U) / 8U), padded(rowBytes * rows.count);
+      for (std::size_t i = 0; i < rowSamples * rows.count; ++i) {
         put(continuous.data(), i * rows.bits, i);
         put(padded.data() + i / rowSamples * rowBytes, i % rowSamples * rows.bits, i);
       }
       for (const auto* const payload : {&continuous, &padded}) {
+        if (payload == &padded && padded.size() == continuous.size()) continue;
         onegen::Frame meta;
         meta.payload_type = 1;
         meta.width = 3;
-        meta.height = kRows;
+        meta.height = static_cast<std::uint32_t>(rows.count);
         meta.pixel_format = rows.pfnc;
         meta.stride = rowBytes;
         meta.payload = *payload;
