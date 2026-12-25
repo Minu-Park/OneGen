@@ -1539,7 +1539,7 @@ int main()
     assert(incConv.frame && incConv.rejection.empty());
     const GraphicsImage& incImg = incConv.frame.value().firstImage()->payload;
     assert(incImg.pixels.data() == incBuf);
-    assert(std::all_of(incImg.pixels.data() + 6, incImg.pixels.data() + 16, [](std::uint8_t byte) { return byte == 0U; }));
+    assert(incImg.pixels.size() == 8U && incImg.pixels[6] == 0U && incImg.pixels[7] == 0U);
     const auto* const incMark = incConv.frame.value().firstImage()->descriptor.capture.attributes.find("incomplete");
     assert(incMark && incMark->integer == 1);
 
