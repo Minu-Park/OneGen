@@ -52,6 +52,8 @@ int main() try {
       0x0210001f, 0x02100032,
       0x010a0046, 0x010c0047, 0x010e0104, 0x010a0052, 0x010a0054, 0x010a0056, 0x010a0058,
       0x010c0053, 0x010c0055, 0x010c0057, 0x010c0059,
+      0x010c0004, 0x010c0006, 0x010c0026, 0x010c0027, 0x010c0028, 0x010c0029,
+      0x010c002a, 0x010c002b, 0x010c002c, 0x010c002d,
       0x021000a5, 0x021000a6, 0x021400a8, 0x021400aa, 0x022000a7, 0x022000a9,
       0x021800ac, 0x021800ae, 0x022000ab, 0x022000ad,
       0x02180014, 0x02180015, 0x02200016, 0x02200017,
@@ -94,7 +96,8 @@ int main() try {
   same(make(0x026000c1, 2, 2), RepresentVerdict::Planar, RepresentVerdict::Planar);
   same(make(0x010800b1, 4, 2), RepresentVerdict::HostUnsupported, RepresentVerdict::HostUnsupported);
   same(make(0x0220001d, 4, 2), RepresentVerdict::HostUnsupported, RepresentVerdict::HostUnsupported);
-  same(make(0x010c0006, 4, 2), RepresentVerdict::HostUnsupported, RepresentVerdict::HostUnsupported);
+  same(make(0x010c0006, 4, 2), RepresentVerdict::Ok, RepresentVerdict::Ok);
+  same(make(0x010c0006, 3, 2), RepresentVerdict::Ok, RepresentVerdict::LayoutConstraint);
   same(make(0x020c001e, 4, 2), RepresentVerdict::HostUnsupported, RepresentVerdict::HostUnsupported);
   same(make(0x01010037, 8, 2), RepresentVerdict::HostUnsupported, RepresentVerdict::HostUnsupported);
   same(make(0x01100004, 4, 2), RepresentVerdict::UnknownLayout, RepresentVerdict::UnknownLayout);

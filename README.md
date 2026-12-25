@@ -102,7 +102,7 @@ device-family profile before removing their SDK paths.
 | Existing module capability | GenICam replacement in OneGen | Status |
 | --- | --- | --- |
 | Camera discovery, connection, feature tree, Single/Live/Stop | GenTL system/interface/device/stream plus remote GenApi | Implemented |
-| Camera 2D image delivery | PFNC image payload, standard GenTL JPEG payload, and owned buffer copy | Implemented; unpacked multi-byte pixels convert both byte orders; packed `p` stays LSB-first |
+| Camera 2D image delivery | PFNC image payload, standard GenTL JPEG payload, and owned buffer copy | Implemented; unpacked multi-byte pixels convert both byte orders; packed `p` stays LSB-first and GigE `Packed` 10/12-bit samples keep their own layout, both without unpacking; `p` rows that start inside a byte are rewritten to start on one |
 | Camera multipart XYZ, intensity, confidence | GenTL parts plus PFNC and SFNC Scan3d metadata | Implemented for unpacked/packed C/AC/ABC, 64f, disparity, RectifiedAC, and spherical/cylindrical reconstruction |
 | Camera stereo DisparityC | SFNC baseline, focal length, and optional principal-point reconstruction | Implemented; hardware pending |
 | Camera GenDC | GenDC descriptor parsing | Pending payload evidence |

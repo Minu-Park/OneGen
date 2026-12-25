@@ -43,9 +43,9 @@ void assertSameFrame(const GraphicsFrame& copied, const GraphicsFrame& fixed)
     assert(a.descriptor.id == b.descriptor.id && a.descriptor.displayName == b.descriptor.displayName);
     assert(a.payload.width == b.payload.width && a.payload.height == b.payload.height);
     assert(a.payload.pixelFormat == b.payload.pixelFormat && a.payload.sourceFormat == b.payload.sourceFormat);
-    assert(a.payload.bitAlignment == b.payload.bitAlignment
+    assert(a.payload.packing == b.payload.packing
            && a.payload.declaredMonoSourceBits == b.payload.declaredMonoSourceBits);
-    const auto row = GraphicsImageValidation::minimumRowBytes(a.payload.pixelFormat, a.payload.width);
+    const auto row = GraphicsImageValidation::minimumRowBytes(a.payload.pixelFormat, a.payload.packing, a.payload.width);
     for (int y = 0; y < a.payload.height; ++y)
       assert(std::memcmp(a.payload.pixels.data() + y * a.payload.stride,
                          b.payload.pixels.data() + y * b.payload.stride, row) == 0);
@@ -292,7 +292,7 @@ int main()
         meta, 10, builder, bytes, 16U, values.size(), nullptr, &rejection);
     assert(imageFrame && imageFrame->hasImage() && !rejection);
     const auto& image = imageFrame->images().front().payload;
-    assert(image.pixelFormat == GraphicsImagePixelFormat::Mono14Packed && image.declaredMonoSourceBits == 14);
+    assert(image.pixelFormat == GraphicsImagePixelFormat::Mono14 && image.declaredMonoSourceBits == 14);
     assert(image.pixels.data() == bytes && image.pixels.size() == values.size());
     assert(std::equal(image.pixels.begin(), image.pixels.end(), values.begin()));
   }
@@ -403,7 +403,7 @@ int main()
   source.pixel_format = 0x010a0046;
   source.payload.resize(5);
   const auto packed = oneGenGraphicsFrame(source, 9, localSource);
-  assert(packed && packed->images().front().payload.pixelFormat == GraphicsImagePixelFormat::Mono10Packed);
+  assert(packed && packed->images().front().payload.pixelFormat == GraphicsImagePixelFormat::Mono10);
 
   source.pixel_format = 0x010e0104; // PFNC Mono14p.
   const std::array<std::uint8_t, 7> mono14Bytes{1, 2, 3, 4, 5, 6, 7};
@@ -415,8 +415,8 @@ int main()
     const auto packed14 = oneGenGraphicsFrame(source, 9, localSource);
     assert(packed14 && packed14->hasImage());
     const auto& image = packed14->images().front().payload;
-    assert(image.pixelFormat == GraphicsImagePixelFormat::Mono14Packed && image.declaredMonoSourceBits == 14);
-    assert(image.bitAlignment == GraphicsImageBitAlignment::Packed);
+    assert(image.pixelFormat == GraphicsImagePixelFormat::Mono14 && image.declaredMonoSourceBits == 14);
+    assert(image.packing == GraphicsImagePacking::Packed);
     assert(image.width == static_cast<int>(width) && image.height == 1);
     assert(image.pixels.size() == source.payload.size());
     assert(std::equal(image.pixels.begin(), image.pixels.end(), source.payload.begin()));
@@ -427,8 +427,8 @@ int main()
   source.pixel_format = 0x02300018;
   source.payload.resize(12);
   const auto rgb10 = oneGenGraphicsFrame(source, 10, localSource);
-  assert(rgb10 && rgb10->images().front().payload.pixelFormat == GraphicsImagePixelFormat::RGB10Packed);
-  assert(rgb10->images().front().payload.bitAlignment == GraphicsImageBitAlignment::LeastSignificant);
+  assert(rgb10 && rgb10->images().front().payload.pixelFormat == GraphicsImagePixelFormat::RGB10);
+  assert(rgb10->images().front().payload.packing == GraphicsImagePacking::LowBits);
 
   source.width = 4;
   source.stride = 8;
@@ -438,7 +438,7 @@ int main()
          == GraphicsImagePixelFormat::YCbCr422_8);
 
   // An unknown PFNC is fitted: 12 bits per pixel has no whole element size, so rows become raw Mono8 bytes.
-  source.pixel_format = 0x010c0004;
+  source.pixel_format = 0x010c0fff;
   {
     OneGenFrameAnomalies unknownAnomalies;
     const auto unknown = oneGenGraphicsFrame(source, 12, localSource, nullptr, nullptr, nullptr, {}, nullptr, &unknownAnomalies);
@@ -503,7 +503,8 @@ int main()
   assert(wordSwapped->images().front().payload.pixelFormat
       == GraphicsImagePixelFormat::BiColorRGBG10);
   assert(wordStorage.calls == 1 && wordStorage.buffers.size() == 1);
-  assert(wordStorage.sizes.front() == 4 && std::equal(wordStorage.buffers.front(), wordStorage.buffers.front() + 4, std::array<std::uint8_t, 4>{4, 3, 2, 1}.begin()));
+  // A pixel of this format is two samples of one 16-bit word each, so the bytes change places within each word.
+  assert(wordStorage.sizes.front() == 4 && std::equal(wordStorage.buffers.front(), wordStorage.buffers.front() + 4, std::array<std::uint8_t, 4>{2, 1, 4, 3}.begin()));
 
   RefusingContextSource refusedClass(GraphicsFrameError::ClassRefused);
   GraphicsFrameError storageErr = GraphicsFrameError::None;
@@ -1563,7 +1564,7 @@ int main()
     assert(mono12Conv.frame);
     const GraphicsImage& mono12Img = mono12Conv.frame.value().firstImage()->payload;
     assert(mono12Img.pixelFormat == GraphicsImagePixelFormat::Mono16);
-    assert(mono12Img.bitAlignment == GraphicsImageBitAlignment::LeastSignificant);
+    assert(mono12Img.packing == GraphicsImagePacking::Packed); // 16-bit samples have no gaps.
     assert(mono12Img.declaredMonoSourceBits == 12);
     assert(mono12Img.pixels.data() == mono12Buf); // Zero-copy: exact buffer address.
     assert(mono12Img.pixels[0] == 0x23U && mono12Img.pixels[5] == 0x07U);
@@ -1721,11 +1722,101 @@ int main()
         {range, 0x011000b7, 8, 4, 16, 64, 5},
         {range, 0x011000b8, 8, 4, 16, 60, 5},            // ends early
         {image, 0x01100005, 8, 4, 20, 80, 6},            // Mono12 with row padding
-        {image, 0x010c0047, 8, 4, 12, 48, 7}};           // Mono12Packed, shown as it is
+        {image, 0x010c0047, 8, 4, 12, 48, 7}};           // Mono12p, shown as it is
     // Neither the big image nor any other image passes through memory of its own on the way.
     assert(compare(mixed, 1, 8192, {0, 2, 3, 4}) < big);
     assert(compare(mixed, 2, 8192, {}) < big); // Mono12 changes its byte order, so the frame moves.
     assert(compare(mixed, 1, 0, {}) < big);
+    // Every layout of 10, 12 and 14-bit samples keeps all its bytes, in the buffer of the device and copied.
+    using Format = GraphicsImagePixelFormat;
+    using Packing = GraphicsImagePacking;
+    struct Layout
+    {
+      std::uint64_t pfnc;
+      Format format;
+      Packing packing;
+      std::size_t rowBytes; // Of 4 PFNC pixels.
+      int width = 4;        // Of the image; a BiColor pixel of PFNC is two samples.
+    };
+    for (const auto& layout : std::vector<Layout>{
+             {0x0110000d, Format::BayerRG10, Packing::LowBits, 8}, {0x01100011, Format::BayerRG12, Packing::LowBits, 8},
+             {0x0110002b, Format::BayerRG14, Packing::LowBits, 8}, {0x010a0058, Format::BayerRG10, Packing::Packed, 5},
+             {0x010c0059, Format::BayerRG12, Packing::Packed, 6}, {0x010c0027, Format::BayerRG10, Packing::PackedPairs, 6},
+             {0x010c002b, Format::BayerRG12, Packing::PackedPairs, 6}, {0x010a0046, Format::Mono10, Packing::Packed, 5},
+             {0x010e0104, Format::Mono14, Packing::Packed, 7}, {0x010c0004, Format::Mono10, Packing::PackedPairs, 6},
+             {0x010c0006, Format::Mono12, Packing::PackedPairs, 6}, {0x02300018, Format::RGB10, Packing::LowBits, 24},
+             {0x0230001b, Format::BGR12, Packing::LowBits, 24}, {0x022000a7, Format::BiColorRGBG10, Packing::LowBits, 16, 8},
+             {0x021800ac, Format::BiColorRGBG12, Packing::Packed, 12, 8}, {0x021000a5, Format::BiColorRGBG8, Packing::Packed, 8, 8}}) {
+      for (const std::size_t padding : {0U, 2U}) {
+        onegen::Frame meta;
+        meta.payload_type = 1;
+        meta.width = 4;
+        meta.height = 3;
+        meta.pixel_format = layout.pfnc;
+        meta.stride = layout.rowBytes + padding;
+        FixedTestSource buffer(meta.stride * meta.height);
+        for (std::size_t i = 0; i < buffer.size(); ++i) buffer.data()[i] = static_cast<std::uint8_t>(37U * i + 11U);
+        meta.payload.assign(buffer.data(), buffer.data() + buffer.size());
+        GraphicsFrameBuilder fixedBuilder(buffer);
+        const auto fixed = oneGenFillFixedFrame(fixedBuilder, meta, buffer.data(), buffer.size(),
+                                                {buffer.data(), buffer.size()});
+        const auto copied = oneGenGraphicsFrame(meta, 1, localSource);
+        assert(fixed.frame && !fixed.anomalies.total() && copied);
+        assert(fixed.frame.value().images().front().payload.pixels.data() == buffer.data());
+        for (const auto* const frame : {&fixed.frame.value(), &*copied}) {
+          const auto& shown = frame->images().front().payload;
+          assert(shown.pixelFormat == layout.format && shown.packing == layout.packing && shown.width == layout.width);
+          for (std::size_t y = 0; y < meta.height; ++y)
+            assert(std::memcmp(shown.pixels.data() + y * static_cast<std::size_t>(shown.stride),
+                               meta.payload.data() + y * meta.stride, layout.rowBytes) == 0);
+        }
+      }
+    }
+    // Samples in 16-bit words follow the byte order of the producer.
+    {
+      onegen::Frame meta;
+      meta.payload_type = 1;
+      meta.width = 2;
+      meta.height = 1;
+      meta.pixel_format = 0x01100011; // BayerRG12
+      meta.stride = 4;
+      meta.pixel_endianness = 2;
+      meta.payload = {0x0A, 0xBC, 0x01, 0x23};
+      const auto swapped = oneGenGraphicsFrame(meta, 1, localSource);
+      const std::array<std::uint8_t, 4> expected{0xBC, 0x0A, 0x23, 0x01};
+      assert(swapped && std::equal(expected.begin(), expected.end(), swapped->images().front().payload.pixels.begin()));
+    }
+    // Rows without padding start inside a byte when their bits do not fill one: 3 pixels of Mono12p are 36 bits.
+    {
+      onegen::Frame meta;
+      meta.payload_type = 1;
+      meta.width = 3;
+      meta.height = 3;
+      meta.pixel_format = 0x010c0047;
+      meta.stride = 5;
+      meta.payload.assign(14U, 0U);
+      const auto code = [](const std::size_t index) { return static_cast<unsigned>(0x9A3U + 0x111U * index) & 0xFFFU; };
+      const auto put = [](std::uint8_t* bytes, const std::size_t bit, const unsigned value) {
+        for (unsigned i = 0; i < 12U; ++i)
+          bytes[(bit + i) / 8U] |= static_cast<std::uint8_t>(((value >> i) & 1U) << ((bit + i) % 8U));
+      };
+      std::array<std::uint8_t, 15> expected{};
+      for (std::size_t i = 0; i < 9U; ++i) {
+        put(meta.payload.data(), i * 12U, code(i));
+        put(expected.data() + i / 3U * 5U, i % 3U * 12U, code(i));
+      }
+      FixedTestSource buffer(16U);
+      std::copy(meta.payload.begin(), meta.payload.end(), buffer.data());
+      GraphicsFrameBuilder fixedBuilder(buffer);
+      const auto fixed = oneGenFillFixedFrame(fixedBuilder, meta, buffer.data(), buffer.size(), {buffer.data(), 14U});
+      const auto copied = oneGenGraphicsFrame(meta, 1, localSource);
+      assert(fixed.frame && !fixed.anomalies.total() && copied);
+      for (const auto* const frame : {&fixed.frame.value(), &*copied}) {
+        const auto& shown = frame->images().front().payload;
+        assert(shown.stride == 5 && shown.packing == Packing::Packed && shown.pixels.size() == expected.size());
+        assert(std::equal(expected.begin(), expected.end(), shown.pixels.begin()));
+      }
+    }
     // Confidence alone is shown as a range; next to an image it is an image as well, in whichever order.
     compare({{confidence, 0x012000c8, 4, 4, 16, 64, 1}}, 1, 0, {});
     compare({{confidence, 0x012000c8, 4, 4, 16, 64, 1}, {image, 0x01080001, 4, 4, 4, 16, 2}}, 1, 0, {0, 1});

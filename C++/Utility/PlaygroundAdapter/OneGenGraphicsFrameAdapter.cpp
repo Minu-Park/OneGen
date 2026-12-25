@@ -19,29 +19,6 @@ namespace {
 
 constexpr std::uint64_t kPayloadJpeg = 5;
 
-bool isByteOrdered(const GraphicsImagePixelFormat format) noexcept
-{
-  switch (format) {
-    case GraphicsImagePixelFormat::Mono8:
-    case GraphicsImagePixelFormat::RGB24:
-    case GraphicsImagePixelFormat::BGR24:
-    case GraphicsImagePixelFormat::RGBA32:
-    case GraphicsImagePixelFormat::BGRA32:
-    case GraphicsImagePixelFormat::YCbCr422_8:
-    case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY:
-    case GraphicsImagePixelFormat::BayerGR8:
-    case GraphicsImagePixelFormat::BayerRG8:
-    case GraphicsImagePixelFormat::BayerGB8:
-    case GraphicsImagePixelFormat::BayerBG8:
-    case GraphicsImagePixelFormat::BiColorRGBG8:
-    case GraphicsImagePixelFormat::BiColorBGRG8:
-    case GraphicsImagePixelFormat::Jpeg:
-      return true;
-    default:
-      return false;
-  }
-}
-
 GraphicsImagePixelFormat pixelFormat(std::uint64_t pfnc) noexcept
 {
   switch (static_cast<std::uint32_t>(pfnc)) {
@@ -50,17 +27,19 @@ GraphicsImagePixelFormat pixelFormat(std::uint64_t pfnc) noexcept
     case 0x01100005:
     case 0x01100025:
     case 0x01100007: return GraphicsImagePixelFormat::Mono16;
-    case 0x010a0046: return GraphicsImagePixelFormat::Mono10Packed;
-    case 0x010c0047: return GraphicsImagePixelFormat::Mono12Packed;
-    case 0x010e0104: return GraphicsImagePixelFormat::Mono14Packed;
+    case 0x010c0004:
+    case 0x010a0046: return GraphicsImagePixelFormat::Mono10;
+    case 0x010c0006:
+    case 0x010c0047: return GraphicsImagePixelFormat::Mono12;
+    case 0x010e0104: return GraphicsImagePixelFormat::Mono14;
     case 0x02180014: return GraphicsImagePixelFormat::RGB24;
     case 0x02180015: return GraphicsImagePixelFormat::BGR24;
     case 0x02200016: return GraphicsImagePixelFormat::RGBA32;
     case 0x02200017: return GraphicsImagePixelFormat::BGRA32;
-    case 0x02300018: return GraphicsImagePixelFormat::RGB10Packed;
-    case 0x02300019: return GraphicsImagePixelFormat::BGR10Packed;
-    case 0x0230001a: return GraphicsImagePixelFormat::RGB12Packed;
-    case 0x0230001b: return GraphicsImagePixelFormat::BGR12Packed;
+    case 0x02300018: return GraphicsImagePixelFormat::RGB10;
+    case 0x02300019: return GraphicsImagePixelFormat::BGR10;
+    case 0x0230001a: return GraphicsImagePixelFormat::RGB12;
+    case 0x0230001b: return GraphicsImagePixelFormat::BGR12;
     case 0x02300033: return GraphicsImagePixelFormat::RGB48;
     case 0x0210001f: return GraphicsImagePixelFormat::YCbCr422_8_CbYCrY;
     case 0x02100032: return GraphicsImagePixelFormat::YCbCr422_8;
@@ -68,13 +47,21 @@ GraphicsImagePixelFormat pixelFormat(std::uint64_t pfnc) noexcept
     case 0x01080009: return GraphicsImagePixelFormat::BayerRG8;
     case 0x0108000a: return GraphicsImagePixelFormat::BayerGB8;
     case 0x0108000b: return GraphicsImagePixelFormat::BayerBG8;
+    case 0x010c0026:
     case 0x0110000c: return GraphicsImagePixelFormat::BayerGR10;
+    case 0x010c0027:
     case 0x0110000d: return GraphicsImagePixelFormat::BayerRG10;
+    case 0x010c0028:
     case 0x0110000e: return GraphicsImagePixelFormat::BayerGB10;
+    case 0x010c0029:
     case 0x0110000f: return GraphicsImagePixelFormat::BayerBG10;
+    case 0x010c002a:
     case 0x01100010: return GraphicsImagePixelFormat::BayerGR12;
+    case 0x010c002b:
     case 0x01100011: return GraphicsImagePixelFormat::BayerRG12;
+    case 0x010c002c:
     case 0x01100012: return GraphicsImagePixelFormat::BayerGB12;
+    case 0x010c002d:
     case 0x01100013: return GraphicsImagePixelFormat::BayerBG12;
     case 0x0110002a: return GraphicsImagePixelFormat::BayerGR14;
     case 0x0110002b: return GraphicsImagePixelFormat::BayerRG14;
@@ -106,12 +93,59 @@ GraphicsImagePixelFormat pixelFormat(std::uint64_t pfnc) noexcept
   }
 }
 
+/** Pixels of GraphicsEngine in one PFNC pixel: PFNC counts the two samples of a BiColor pixel as one pixel. */
+unsigned imagePixelsPerPfncPixel(const GraphicsImagePixelFormat format) noexcept
+{
+  return graphicsImagePixelFormatInfo(format).family == GraphicsImagePixelFamily::BiColor ? 2U : 1U;
+}
+
+/** How the samples of the image that @p pfnc names lie in memory. */
+GraphicsImagePacking packingOf(const std::uint64_t pfnc) noexcept
+{
+  const auto code = static_cast<std::uint32_t>(pfnc);
+  switch (code) {
+    // GigE Vision "Packed": two samples in three bytes.
+    case 0x010c0004:
+    case 0x010c0006:
+    case 0x010c0026:
+    case 0x010c0027:
+    case 0x010c0028:
+    case 0x010c0029:
+    case 0x010c002a:
+    case 0x010c002b:
+    case 0x010c002c:
+    case 0x010c002d: return GraphicsImagePacking::PackedPairs;
+    default: break;
+  }
+  // PFNC states the bits that a pixel takes in memory: 16 for each sample of a format without suffix.
+  const auto format = pixelFormat(pfnc);
+  const auto wordBits = imagePixelsPerPfncPixel(format)
+      * static_cast<unsigned>(GraphicsImageValidation::storedBitsPerPixel(format, GraphicsImagePacking::LowBits));
+  return wordBits == ((code >> 16U) & 0xffU) ? GraphicsImagePacking::LowBits : GraphicsImagePacking::Packed;
+}
+
+/** Bytes of the word that holds one sample; one for samples that share bytes. */
+unsigned sampleBytes(const GraphicsImagePixelFormat format, const GraphicsImagePacking packing) noexcept
+{
+  const auto bits = graphicsImagePixelFormatInfo(format).componentBits;
+  return bits >= 32U ? 4U : bits >= 16U || packing == GraphicsImagePacking::LowBits ? 2U : 1U;
+}
+
+/** True for samples that follow each other without gaps and share bytes; a byte order does not apply to them. */
+bool isBitStream(const GraphicsImagePixelFormat format, const GraphicsImagePacking packing) noexcept
+{
+  const auto bits = graphicsImagePixelFormatInfo(format).componentBits;
+  return packing == GraphicsImagePacking::Packed && bits > 8U && bits < 16U;
+}
+
 std::uint8_t monoBits(std::uint64_t pfnc) noexcept
 {
   switch (static_cast<std::uint32_t>(pfnc)) {
     case 0x01100003:
+    case 0x010c0004:
     case 0x010a0046: return 10;
     case 0x01100005:
+    case 0x010c0006:
     case 0x010c0047: return 12;
     case 0x01100025:
     case 0x010e0104: return 14;
@@ -233,6 +267,7 @@ void notePart(const Report& report, const PlanarReason reason, const std::option
     case GraphicsImageFailure::ExtentOverflow: return PlanarReason::RangeSizeLimitExceeded;
     case GraphicsImageFailure::TruncatedBytes: return PlanarReason::TruncatedPlane;
     case GraphicsImageFailure::OddWidth:
+    case GraphicsImageFailure::UnsupportedPacking:
     case GraphicsImageFailure::UnsupportedConversion: return PlanarReason::InvalidLayout;
     case GraphicsImageFailure::StorageRefused: return PlanarReason::RangeStorageRefused;
     case GraphicsImageFailure::None:
@@ -1084,6 +1119,8 @@ struct PlannedImageSpec
   bool sourceFormatKept = true; ///< False when the bytes are published as a substitute format.
   OneGenImageRejection::Conversion conversion = OneGenImageRejection::Conversion::Copy;
   GraphicsImagePixelFormat format = GraphicsImagePixelFormat::Unknown;
+  GraphicsImagePacking packing = GraphicsImagePacking::Packed;
+  bool continuousRows = false;  ///< True when a source row starts at the bit after the previous one.
 };
 
 /** Source of one 2D image: a single payload, a multipart part or a part published as raw bytes. */
@@ -1107,6 +1144,8 @@ void planRawBytes(PlannedImageSpec& out, const std::size_t available)
   out.isJpeg = false;
   out.clean = false;
   out.format = GraphicsImagePixelFormat::Mono8;
+  out.packing = GraphicsImagePacking::Packed;
+  out.continuousRows = false;
   out.width = static_cast<std::uint32_t>(width);
   out.height = static_cast<std::uint32_t>(rows);
   out.stride = width;
@@ -1168,9 +1207,10 @@ void planRawBytes(PlannedImageSpec& out, const std::size_t available)
   }
 
   auto format = pixelFormat(in.pfnc);
+  auto packing = packingOf(in.pfnc);
   bool substituted = false;
   unsigned swapWord = 0;
-  std::size_t imageWidth = in.width;
+  std::size_t imageWidth = std::size_t{in.width} * imagePixelsPerPfncPixel(format);
   bool dimensionsValid = in.width && in.height && in.width <= kIntMax && in.height <= kIntMax;
   if (!dimensionsValid) note(GraphicsImageFailure::InvalidDimensions, Conversion::Copy, 0, 0, 0);
   const auto sizeBits = static_cast<unsigned>((in.pfnc >> 16U) & 0xffU);
@@ -1192,24 +1232,25 @@ void planRawBytes(PlannedImageSpec& out, const std::size_t available)
       else if (in.stride && in.stride <= kIntMax) imageWidth = static_cast<std::size_t>(in.stride);
       else dimensionsValid = false;
     }
-  } else if (in.endianness == 2 && !isByteOrdered(format)) {
-    if (sizeBits == 10 || sizeBits == 12 || sizeBits == 14)
+  } else if (in.endianness == 2) {
+    if (isBitStream(format, packing))
       note(GraphicsImageFailure::UnsupportedConversion, Conversion::None, 0, 0, 0); // Kept as delivered.
-    else if (sizeBits == 32 || sizeBits % 16U == 0) swapWord = sizeBits == 32 ? 4U : 2U;
+    else if (const auto word = sampleBytes(format, packing); word > 1U) swapWord = word;
   }
   if (!dimensionsValid || imageWidth > kIntMax) { planRawBytes(out, available); return true; }
 
   const auto conversion = swapWord ? Conversion::SwapByteOrder : Conversion::Copy;
-  auto minimum = GraphicsImageValidation::minimumRowBytes(format, static_cast<int>(imageWidth));
+  auto minimum = GraphicsImageValidation::minimumRowBytes(format, packing, static_cast<int>(imageWidth));
   if (GraphicsImageValidation::requiresEvenWidth(format) && (imageWidth & 1U) != 0U && minimum) {
     // An odd subsampled width cannot be addressed as pixels; its bytes are published as raw rows.
     note(GraphicsImageFailure::OddWidth, conversion, 0, minimum, 0);
     format = GraphicsImagePixelFormat::Mono8;
+    packing = GraphicsImagePacking::Packed;
     imageWidth = minimum;
     substituted = true;
     swapWord = 0;
     if (imageWidth > kIntMax) { planRawBytes(out, available); return true; }
-    minimum = GraphicsImageValidation::minimumRowBytes(format, static_cast<int>(imageWidth));
+    minimum = GraphicsImageValidation::minimumRowBytes(format, packing, static_cast<int>(imageWidth));
   }
   if (!minimum) {
     note(GraphicsImageFailure::ExtentOverflow, conversion, 0, 0, 0);
@@ -1225,7 +1266,12 @@ void planRawBytes(PlannedImageSpec& out, const std::size_t available)
     planRawBytes(out, available);
     return true;
   }
-  bool clean = true;
+  // Without padding, the first bit of a row of 10, 12 or 14-bit samples follows the last bit of the row before.
+  // The buffer is then shorter than rows that start at a byte, by exactly the bits left over in each row.
+  const std::uint64_t rowBits = std::uint64_t{imageWidth} * sizeBits;
+  const bool continuousRows = isBitStream(format, packing) && rowBits % 8U != 0U && sourceStride == minimum
+      && available < requiredBytes && requiredBytes <= kSizeMax / 8U && available == (rowBits * height + 7U) / 8U;
+  bool clean = !continuousRows;
   if (sourceStride > kIntMax) {
     note(GraphicsImageFailure::InvalidStride, Conversion::None, sourceStride, minimum, requiredBytes);
     clean = false;
@@ -1233,12 +1279,14 @@ void planRawBytes(PlannedImageSpec& out, const std::size_t available)
     note(GraphicsImageFailure::StrideBelowMinimum, conversion, sourceStride, minimum, requiredBytes);
     clean = false;
   }
-  if (available < requiredBytes) {
+  if (available < requiredBytes && !continuousRows) {
     note(GraphicsImageFailure::TruncatedBytes, conversion, sourceStride, minimum, requiredBytes);
     clean = false;
   }
 
   out.format = format;
+  out.packing = packing;
+  out.continuousRows = continuousRows;
   out.width = static_cast<std::uint32_t>(imageWidth);
   out.height = height;
   out.minimum = minimum;
@@ -1246,10 +1294,9 @@ void planRawBytes(PlannedImageSpec& out, const std::size_t available)
   out.sourceFormatKept = !substituted;
   out.conversion = conversion;
   out.swapWord = swapWord;
+  out.alignment = sampleBytes(format, packing);
   if (clean) {
-    const auto& info = graphicsImagePixelFormatInfo(format);
-    out.alignment = info.componentBits >= 32U ? 4U : info.componentBits >= 16U ? 2U : 1U;
-    if (GraphicsImageValidation::layoutFailure(format, static_cast<int>(imageWidth),
+    if (GraphicsImageValidation::layoutFailure(format, packing, static_cast<int>(imageWidth),
                                                static_cast<int>(height),
                                                static_cast<int>(sourceStride), requiredBytes)
         == GraphicsImageFailure::None) {
@@ -1263,10 +1310,8 @@ void planRawBytes(PlannedImageSpec& out, const std::size_t available)
   out.clean = false;
   out.stride = sourceStride >= minimum && sourceStride <= kIntMax ? sourceStride : minimum;
   out.bytes = checkedExtent(out.stride, height);
-  const auto& info = graphicsImagePixelFormatInfo(format);
-  out.alignment = info.componentBits >= 32U ? 4U : info.componentBits >= 16U ? 2U : 1U;
   if (!out.bytes || out.stride > kIntMax
-      || GraphicsImageValidation::layoutFailure(format, static_cast<int>(imageWidth), static_cast<int>(height),
+      || GraphicsImageValidation::layoutFailure(format, packing, static_cast<int>(imageWidth), static_cast<int>(height),
                                                 static_cast<int>(out.stride), out.bytes)
           != GraphicsImageFailure::None) {
     planRawBytes(out, available);
@@ -1277,16 +1322,9 @@ void planRawBytes(PlannedImageSpec& out, const std::size_t available)
 /** Fills the producer metadata of one placed image payload. */
 void finishImagePayload(GraphicsImage& image, const PlannedImageSpec& spec)
 {
-  image.bitsPerPixel = GraphicsImageValidation::packedBitsPerPixel(spec.format);
+  image.bitsPerPixel = GraphicsImageValidation::storedBitsPerPixel(spec.format, spec.packing);
   image.sourceFormat = static_cast<int>(spec.pfnc);
-  if (spec.sourceFormatKept) {
-    image.declaredMonoSourceBits = monoBits(spec.pfnc);
-    const auto effectiveBits = static_cast<int>((spec.pfnc >> 16U) & 0xffU);
-    image.bitAlignment = effectiveBits > image.bitsPerPixel
-        || (spec.format == GraphicsImagePixelFormat::Mono16
-            && image.declaredMonoSourceBits > 0 && image.declaredMonoSourceBits < 16)
-        ? GraphicsImageBitAlignment::LeastSignificant : GraphicsImageBitAlignment::Packed;
-  }
+  if (spec.sourceFormatKept) image.declaredMonoSourceBits = monoBits(spec.pfnc);
 }
 
 /**
@@ -1343,6 +1381,25 @@ void describeCapture(GraphicsCaptureInfo& capture, const onegen::Frame& source, 
     capture.attributes.setInteger("expectedBytes", static_cast<std::int64_t>(buffer.data_size), "B");
 }
 
+/** Writes rows whose first bit follows the last bit of the row before as rows that start at a byte. */
+void writeContinuousRows(std::uint8_t* target, const PlannedImageSpec& spec) noexcept
+{
+  const std::uint64_t rowBits = std::uint64_t{spec.width}
+      * static_cast<unsigned>(GraphicsImageValidation::storedBitsPerPixel(spec.format, spec.packing));
+  for (std::uint64_t row = 0; row < spec.height; ++row) {
+    auto* const bytes = target + row * spec.stride;
+    const auto firstByte = static_cast<std::size_t>(row * rowBits / 8U);
+    const auto shift = static_cast<unsigned>(row * rowBits % 8U);
+    for (std::size_t index = 0; index < spec.minimum; ++index) {
+      unsigned value = spec.data[firstByte + index] >> shift;
+      if (shift != 0U && firstByte + index + 1U < spec.size) value |= spec.data[firstByte + index + 1U] << (8U - shift);
+      bytes[index] = static_cast<std::uint8_t>(value);
+    }
+    bytes[spec.minimum - 1U] &= static_cast<std::uint8_t>((1U << (rowBits % 8U)) - 1U);
+    std::memset(bytes + spec.minimum, 0, spec.stride - spec.minimum);
+  }
+}
+
 /**
  * Writes one planned image to @p target. Bytes that the source does not have become zero, and only those are
  * cleared: clearing the whole image first would write every byte twice.
@@ -1353,6 +1410,7 @@ void writeImageRows(std::uint8_t* target, const PlannedImageSpec& spec) noexcept
     std::memcpy(target, spec.data, spec.bytes);
     return;
   }
+  if (spec.continuousRows) return writeContinuousRows(target, spec);
   // A clean image keeps its delivered rows whole, with their padding; a fitted one keeps its pixels only.
   const auto delivered = spec.clean ? spec.stride : (std::min)(spec.minimum, spec.sourceStride);
   const auto swapped = spec.clean ? spec.stride : spec.minimum;
@@ -1391,6 +1449,7 @@ GraphicsFrameBuilder::Image addPlacedImage(GraphicsFrameBuilder& builder, const 
   source.bytes = (std::min)(available, spec.bytes);
   source.conversion = conversion;
   source.significantBits = spec.sourceFormatKept ? monoBits(spec.pfnc) : static_cast<std::uint8_t>(0);
+  source.packing = spec.packing;
   auto image = builder.addImage(id, source, displayName, group);
   finishImagePayload(*image, spec);
   return image;
@@ -1409,7 +1468,7 @@ struct FixedBuffer
  */
 [[nodiscard]] bool liesInBuffer(const PlannedImageSpec& spec, const FixedBuffer& buffer, const PartViews& parts)
 {
-  if (!spec.isJpeg && spec.stride != spec.sourceStride) return false;
+  if (spec.continuousRows || (!spec.isJpeg && spec.stride != spec.sourceStride)) return false;
   const auto begin = reinterpret_cast<std::uintptr_t>(spec.data);
   const auto base = reinterpret_cast<std::uintptr_t>(buffer.data);
   if (begin < base || begin - base > buffer.bytes || spec.bytes > buffer.bytes - (begin - base)) return false;
@@ -1524,7 +1583,7 @@ namespace {
           continue;
         }
         converted[index] = builder.addImage(id, static_cast<int>(spec.width), static_cast<int>(spec.height),
-                                            spec.format, displayName, group, static_cast<int>(spec.stride));
+                                            spec.format, displayName, group, static_cast<int>(spec.stride), spec.packing);
         finishImagePayload(**converted[index], spec);
         describe(*converted[index]);
       }
@@ -1901,31 +1960,27 @@ OneGenConversion oneGenFillDirectFrame(
   // place; when its layout cannot describe the region, the same bytes become a 1-D raw image.
   const bool isJpeg = source.payload_type == kPayloadJpeg;
   const auto declared = isJpeg ? GraphicsImagePixelFormat::Jpeg : pixelFormat(source.pixel_format);
-  const auto sizeBits = static_cast<unsigned>((source.pixel_format >> 16U) & 0xffU);
-  const bool byteSwap = source.pixel_endianness == 2 && !isByteOrdered(declared);
+  const auto packing = isJpeg ? GraphicsImagePacking::Packed : packingOf(source.pixel_format);
   if (source.payload_type != 0 && source.payload_type != 1 && source.payload_type != 4 && !isJpeg)
     note(GraphicsImageFailure::UnsupportedFormat);
   if (declared == GraphicsImagePixelFormat::Unknown) note(GraphicsImageFailure::UnsupportedFormat);
-  if (byteSwap && (sizeBits == 10 || sizeBits == 12 || sizeBits == 14))
+  if (source.pixel_endianness == 2 && isBitStream(declared, packing))
     note(GraphicsImageFailure::UnsupportedConversion);
-  const bool swapWords = byteSwap && declared != GraphicsImagePixelFormat::Unknown
-      && (sizeBits == 32 || sizeBits % 16U == 0);
-  const std::size_t swapWord = sizeBits == 32 ? 4U : 2U;
-  auto layoutFormat = declared;
-  if (swapWords && graphicsImagePixelFormatInfo(declared).componentBits != swapWord * 8U)
-    layoutFormat = swapWord == 4U ? GraphicsImagePixelFormat::Mono32 : GraphicsImagePixelFormat::Mono16;
+  const auto imageWidth = std::uint64_t{source.width} * imagePixelsPerPfncPixel(declared);
+  const std::size_t swapWord = sampleBytes(declared, packing);
+  const bool swapWords = source.pixel_endianness == 2 && swapWord > 1U;
 
   const auto minimum = isJpeg ? 0U
-      : GraphicsImageValidation::minimumRowBytes(layoutFormat, static_cast<int>(source.width));
+      : GraphicsImageValidation::minimumRowBytes(declared, packing, static_cast<int>((std::min<std::uint64_t>)(imageWidth, kIntMax)));
   const std::uint64_t stride = isJpeg ? (source.stride ? source.stride : used_bytes)
       : (source.stride ? source.stride : minimum);
   const bool dimensionsValid = source.width && source.height
-      && source.width <= kIntMax && source.height <= kIntMax;
+      && imageWidth <= kIntMax && source.height <= kIntMax;
   if (!dimensionsValid) note(GraphicsImageFailure::InvalidDimensions);
   if (stride > kIntMax) note(GraphicsImageFailure::InvalidStride, Conversion::None, stride, minimum);
   else if (!isJpeg && stride < minimum) note(GraphicsImageFailure::StrideBelowMinimum, Conversion::None, stride, minimum);
   const auto failure = GraphicsImageValidation::layoutFailure(
-      layoutFormat, static_cast<int>((std::min<std::uint64_t>)(source.width, kIntMax)),
+      declared, packing, static_cast<int>((std::min<std::uint64_t>)(imageWidth, kIntMax)),
       static_cast<int>((std::min<std::uint64_t>)(source.height, kIntMax)),
       static_cast<int>((std::min<std::uint64_t>)(stride, kIntMax)), used_bytes);
   const std::uint64_t layoutBytes = isJpeg ? used_bytes
@@ -1953,10 +2008,11 @@ OneGenConversion oneGenFillDirectFrame(
         rowStart += strideBytes;
       }
     }
-    imageSource.width = static_cast<int>(source.width);
+    imageSource.width = static_cast<int>(imageWidth);
     imageSource.height = static_cast<int>(source.height);
     imageSource.stride = static_cast<int>(stride);
     imageSource.bytes = used_bytes;
+    imageSource.packing = packing;
   } else {
     // The region holds the delivered bytes exactly: publish them as a 1-D raw row.
     const auto width = (std::min)(used_bytes, kIntMax);
@@ -1973,15 +2029,8 @@ OneGenConversion oneGenFillDirectFrame(
   imageSource.significantBits = monoBits(source.pixel_format);
   auto image = builder.addImage("image", imageSource, "Image");
   GraphicsImage& payload = *image;
-  payload.bitsPerPixel = GraphicsImageValidation::packedBitsPerPixel(imageFormat);
+  payload.bitsPerPixel = GraphicsImageValidation::storedBitsPerPixel(imageFormat, imageSource.packing);
   payload.sourceFormat = static_cast<int>(source.pixel_format);
-  if (fits) {
-    const auto effectiveBits = static_cast<int>((source.pixel_format >> 16U) & 0xffU);
-    payload.bitAlignment = effectiveBits > payload.bitsPerPixel
-        || (declared == GraphicsImagePixelFormat::Mono16
-            && payload.declaredMonoSourceBits > 0 && payload.declaredMonoSourceBits < 16)
-        ? GraphicsImageBitAlignment::LeastSignificant : GraphicsImageBitAlignment::Packed;
-  }
   describeCapture(image.capture(), source, camera);
   (void)imageBytes;
   if (!payload.isValid()) return reject("image layout could not be fitted");

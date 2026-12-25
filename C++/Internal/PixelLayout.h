@@ -11,6 +11,8 @@ enum class PixelPacking : std::uint8_t {
   Unknown,
   Unpacked,
   PackedLsb,
+  /** GigE Vision "Packed": two samples in three bytes. */
+  PackedPairs,
   Subsampled422,
   BiColor,
   Planar,
@@ -95,6 +97,17 @@ inline PixelLayout pixel_layout(std::uint64_t pfnc) noexcept
     case 0x010c0057:
     case 0x010c0059:
       return entry(PixelPacking::PackedLsb, true);
+    case 0x010c0004:
+    case 0x010c0006:
+    case 0x010c0026:
+    case 0x010c0027:
+    case 0x010c0028:
+    case 0x010c0029:
+    case 0x010c002a:
+    case 0x010c002b:
+    case 0x010c002c:
+    case 0x010c002d:
+      return entry(PixelPacking::PackedPairs, true, 2);
     case 0x0210001f:
     case 0x02100032:
       return entry(PixelPacking::Subsampled422, true, 2);
@@ -125,10 +138,6 @@ inline PixelLayout pixel_layout(std::uint64_t pfnc) noexcept
                        1, false, false};
   switch (static_cast<std::uint32_t>(pfnc)) {
     case 0x01010037:
-    case 0x010c0004:
-    case 0x010c0006:
-    case 0x010c0027:
-    case 0x010c002b:
     case 0x020c001e:
     case 0x0220001d:
       return PixelLayout{PixelPacking::NotHostShared, bits, 1, 1, false, false};
