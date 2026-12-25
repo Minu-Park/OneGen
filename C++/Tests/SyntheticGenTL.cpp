@@ -1956,6 +1956,8 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE DSRevokeBuffer(DS_HANDLE stream, BUFFER_HANDLE 
                                                  void** base, void** user) {
   std::lock_guard lock(g_mutex);
   if (!stream || !buffer) return GC_ERR_INVALID_PARAMETER;
+  if (const char* refuse = std::getenv("ONEGEN_SYNTHETIC_REFUSE_REVOKE"); refuse && *refuse == '1')
+    return GC_ERR_BUSY;
   auto& state = deviceData(static_cast<DsHandle*>(stream)->id).stream;
   auto* value = static_cast<BufferData*>(buffer);
   if (base) *base = value->data_ptr();

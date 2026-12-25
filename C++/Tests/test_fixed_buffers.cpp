@@ -1,6 +1,7 @@
 // End-to-end fixed-buffer (DSAnnounceBuffer / DSQueueBuffer / DSRevokeBuffer) tests against SyntheticGenTL.cti.
 // Usage: test_fixed_buffers <SyntheticGenTL.cti>
 #include "Internal/FixedBufferSink.h"
+#include "OneGenLog.h"
 #include "ProducerCoordinator.h"
 
 #include <algorithm>
@@ -16,8 +17,11 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -59,6 +63,7 @@ struct TestFixedSink final : public onegen::detail::FixedBufferSink {
   std::size_t releaseCalls = 0;
   std::size_t deliveredCount = 0;
   bool holdFirst = true;
+  bool refuse = false;
   bool hasHeld = false;
   std::size_t heldIndex = 0;
   std::vector<std::uint8_t> heldSnapshot;
@@ -69,6 +74,7 @@ struct TestFixedSink final : public onegen::detail::FixedBufferSink {
                                          std::function<void(std::size_t)> reuse) override {
     std::lock_guard<std::mutex> lock(mu);
     ++acquireCalls;
+    if (refuse) throw std::runtime_error("no memory for the buffers");
     released = false;
     slotBytes = (bytes + 4095U) & ~std::size_t{4095U};
     const std::size_t count = min_count + 4U;
@@ -150,6 +156,46 @@ void setEnvVar(const char* name, const char* value) {
 #endif
 }
 
+std::mutex g_log_mutex;
+std::string g_log;
+
+/** The records since the last call. */
+std::string takeLog() {
+  std::lock_guard<std::mutex> lock(g_log_mutex);
+  return std::exchange(g_log, {});
+}
+
+/** Counts the frames that arrive as a copy. */
+struct CopiedFrames {
+  explicit CopiedFrames(onegen::producer::Lease& lease) : lease_(lease) {
+    lease_.set_frame_callback([this](const onegen::Frame& frame) {
+      std::lock_guard<std::mutex> lock(mu);
+      if (!frame.payload.empty()) ++count;
+      cv.notify_all();
+    });
+    lease_.set_error_callback([this](const std::string_view message) {
+      std::lock_guard<std::mutex> lock(mu);
+      if (error.empty()) error = std::string(message);
+    });
+  }
+  ~CopiedFrames() {
+    lease_.set_frame_callback({});
+    lease_.set_error_callback({});
+  }
+  void expectFrames() {
+    std::unique_lock<std::mutex> lock(mu);
+    const bool reached = cv.wait_for(lock, std::chrono::seconds(50), [&] { return count >= 5U; });
+    assert(reached);
+    assert(error.empty());
+  }
+
+  onegen::producer::Lease& lease_;
+  std::mutex mu;
+  std::condition_variable cv;
+  std::size_t count = 0;
+  std::string error;
+};
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -195,43 +241,59 @@ int main(int argc, char** argv) {
     assert(sink->released);
   }
 
-  // 2. Producer refuses DSAnnounceBuffer: silent fallback to producer-allocated buffers, no error.
-  {
-    setEnvVar("ONEGEN_SYNTHETIC_REFUSE_ANNOUNCE", "1");
+  // 2. Without the consumer's buffers Live runs with those of the producer, and the log says why.
+  onegen::set_log_sink([](onegen::LogLevel, const std::string_view message) noexcept {
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    g_log.append(message).append("\n");
+  });
+  for (const bool consumerRefuses : {false, true}) {
+    if (!consumerRefuses) setEnvVar("ONEGEN_SYNTHETIC_REFUSE_ANNOUNCE", "1");
     auto sink = std::make_shared<TestFixedSink>();
-    std::mutex mu;
-    std::condition_variable cv;
-    std::size_t ownedFrames = 0;
-    std::string liveError;
-    lease->set_frame_callback([&](const onegen::Frame& frame) {
-      std::lock_guard<std::mutex> lock(mu);
-      if (!frame.payload.empty()) ++ownedFrames;
-      cv.notify_all();
-    });
-    lease->set_error_callback([&](const std::string_view message) {
-      std::lock_guard<std::mutex> lock(mu);
-      if (liveError.empty()) liveError = std::string(message);
-    });
+    sink->refuse = consumerRefuses;
+    CopiedFrames copied(*lease);
     lease->attach_fixed_sink(sink);
     lease->live();
-    {
-      std::unique_lock<std::mutex> lock(mu);
-      const bool reached = cv.wait_for(lock, std::chrono::seconds(50), [&] {
-        return ownedFrames >= 5U;
-      });
-      assert(reached);
-      assert(liveError.empty());
-    }
+    copied.expectFrames();
     lease->stop();
     lease->detach_fixed_sink();
-    lease->set_frame_callback({});
-    lease->set_error_callback({});
     setEnvVar("ONEGEN_SYNTHETIC_REFUSE_ANNOUNCE", "");
 
     assert(sink->acquireCalls == 1U);
     assert(sink->releaseCalls == 1U);
     assert(sink->deliveredCount == 0U);
+    const auto log = takeLog();
+    assert(log.find("so frames are copied") != std::string::npos);
+    assert(log.find(consumerRefuses ? "no memory for the buffers" : "DSAnnounceBuffer") != std::string::npos);
   }
+
+  // 3. The producer keeps the buffers after a stop: they stay valid until the stream closes, and the next
+  //    start gets a new stream instead of one without a buffer to fill.
+  {
+    setEnvVar("ONEGEN_SYNTHETIC_REFUSE_REVOKE", "1");
+    auto sink = std::make_shared<TestFixedSink>();
+    sink->holdFirst = false;
+    lease->attach_fixed_sink(sink);
+    lease->live();
+    {
+      std::unique_lock<std::mutex> lock(sink->mu);
+      const bool reached = sink->cv.wait_for(lock, std::chrono::seconds(50), [&] {
+        return sink->deliveredCount >= 5U;
+      });
+      assert(reached);
+    }
+    lease->stop();
+    lease->detach_fixed_sink();
+    assert(sink->releaseCalls == 0U);
+    assert(takeLog().find("DSRevokeBuffer") != std::string::npos);
+
+    CopiedFrames copied(*lease);
+    lease->live();
+    copied.expectFrames();
+    assert(sink->releaseCalls == 1U);
+    lease->stop();
+    setEnvVar("ONEGEN_SYNTHETIC_REFUSE_REVOKE", "");
+  }
+  onegen::set_log_sink(nullptr);
 
   lease->close();
   coordinator.shutdown();

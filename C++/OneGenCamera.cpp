@@ -780,6 +780,8 @@ std::string Camera::Impl::stop_acquisition() {
   acquiring = false;
   stream_stuck = !stopped || !flushed || !unregistered;
   if (fixed_state) revoke_fixed_buffers(false);
+  // A stream that still knows buffers of the consumer cannot take others: the next start opens a new one.
+  if (fixed_state) stream_stuck = true;
   timing.mark("event-unregister");
   attempt("TLParamsLocked", [this] { set_locked(0); });
   timing.mark("unlock-parameters");
@@ -836,11 +838,15 @@ void Camera::Impl::revoke_fixed_buffers(const bool allow_release_on_close) {
     g->DSFlushQueue(hds, GenTL::ACQ_QUEUE_ALL_DISCARD);
     for (auto& handle : fixed_state->handles) {
       if (!handle) continue;
-      if (g->DSRevokeBuffer(hds, handle, nullptr, nullptr) == GenTL::GC_ERR_SUCCESS) {
+      const auto result = g->DSRevokeBuffer(hds, handle, nullptr, nullptr);
+      if (result == GenTL::GC_ERR_SUCCESS) {
         handle = nullptr;
-      } else {
-        all_revoked = false;
+        continue;
       }
+      if (all_revoked)
+        stage_log_warning("device=%s: the producer does not give back a buffer (DSRevokeBuffer: %d); "
+                          "the buffers are released when the stream closes", info.id.c_str(), static_cast<int>(result));
+      all_revoked = false;
     }
   }
   if (all_revoked || allow_release_on_close) {
@@ -915,7 +921,14 @@ void Camera::Impl::open_stream_handle() {
 }
 
 bool Camera::Impl::try_prepare_fixed_stream(const std::shared_ptr<detail::FixedBufferSink>& sink) {
-  if (!sink || !opened || !g || !g->DSAnnounceBuffer) return false;
+  if (!sink || !opened || !g) return false;
+  // Whatever keeps the consumer's buffers from being used, Live itself still runs with those of the producer.
+  const auto copied_because = [this](const std::string& reason) {
+    stage_log_warning("device=%s: Live does not receive into the consumer's buffers, so frames are copied: %s",
+                      info.id.c_str(), reason.c_str());
+    return false;
+  };
+  if (!g->DSAnnounceBuffer) return copied_because("the producer has no DSAnnounceBuffer");
 
   // Announce consumer fixed buffers for every format (2D, packed, chunk, multipart).
   // Only GenTL producers lacking DSAnnounceBuffer, requiring alignment > 4096, or refusing
@@ -934,7 +947,8 @@ bool Camera::Impl::try_prepare_fixed_stream(const std::shared_ptr<detail::FixedB
       alignment = 1;
     }
   }
-  if (alignment > 4096U) return false;
+  if (alignment > 4096U)
+    return copied_because("the producer needs buffers aligned to " + std::to_string(alignment) + " bytes");
 
   const std::size_t payload = payload_size();
   std::size_t min_buf = acquisition_buffer_count;
@@ -954,25 +968,35 @@ bool Camera::Impl::try_prepare_fixed_stream(const std::shared_ptr<detail::FixedB
   state->sink = sink;
 
   std::weak_ptr<FixedStreamState> weak_state(state);
-  auto acquired = sink->acquire(payload, min_buf, [weak_state](const std::size_t index) {
+  const auto reuse = [weak_state](const std::size_t index) {
     const auto live = weak_state.lock();
     if (!live) return;
     std::lock_guard<std::mutex> lock(live->mu);
     if (!live->active || !live->gentl || !live->stream || index >= live->handles.size()) return;
     if (!live->handles[index]) return;
     (void)live->gentl->DSQueueBuffer(live->stream, live->handles[index]);
-  });
+  };
+  detail::FixedBufferSet acquired;
+  try {
+    acquired = sink->acquire(payload, min_buf, reuse);
+  } catch (const std::exception& error) {
+    sink->release();
+    return copied_because(error.what());
+  } catch (...) {
+    sink->release();
+    return copied_because("unknown exception");
+  }
 
   if (acquired.buffers.empty() || acquired.buffers.size() < min_buf || acquired.bytes < payload) {
     if (!acquired.buffers.empty()) sink->release();
-    return false;
+    return copied_because("the consumer gave no usable buffers");
   }
 
   // Verify alignment of every fixed buffer before announcing any to the producer.
   for (void* const ptr : acquired.buffers) {
     if (!ptr || (reinterpret_cast<std::uintptr_t>(ptr) % alignment) != 0U) {
       sink->release();
-      return false;
+      return copied_because("a buffer is not aligned to " + std::to_string(alignment) + " bytes");
     }
   }
 
@@ -981,23 +1005,20 @@ bool Camera::Impl::try_prepare_fixed_stream(const std::shared_ptr<detail::FixedB
   state->bases = acquired.buffers;
   state->handles.assign(acquired.buffers.size(), nullptr);
 
-  bool ok = true;
-  for (std::size_t i = 0; i < acquired.buffers.size(); ++i) {
+  std::string refusal;
+  for (std::size_t i = 0; i < acquired.buffers.size() && refusal.empty(); ++i) {
     GenTL::BUFFER_HANDLE handle = nullptr;
-    if (g->DSAnnounceBuffer(hds, acquired.buffers[i], acquired.bytes, nullptr, &handle)
-            != GenTL::GC_ERR_SUCCESS
-        || !handle) {
-      ok = false;
+    const auto announced = g->DSAnnounceBuffer(hds, acquired.buffers[i], acquired.bytes, nullptr, &handle);
+    if (announced != GenTL::GC_ERR_SUCCESS || !handle) {
+      refusal = "the producer refuses the buffers (DSAnnounceBuffer: " + std::to_string(announced) + ")";
       break;
     }
     state->handles[i] = handle;
-    if (g->DSQueueBuffer(hds, handle) != GenTL::GC_ERR_SUCCESS) {
-      ok = false;
-      break;
-    }
+    if (const auto queued = g->DSQueueBuffer(hds, handle); queued != GenTL::GC_ERR_SUCCESS)
+      refusal = "the producer refuses the buffers (DSQueueBuffer: " + std::to_string(queued) + ")";
   }
 
-  if (!ok) {
+  if (!refusal.empty()) {
     {
       std::lock_guard<std::mutex> lock(state->mu);
       state->active = false;
@@ -1009,8 +1030,7 @@ bool Camera::Impl::try_prepare_fixed_stream(const std::shared_ptr<detail::FixedB
     }
     state->sink.reset();
     sink->release();
-    // Producer refused external buffers: fall back silently to producer-allocated buffers.
-    return false;
+    return copied_because(refusal);
   }
 
   fixed_state = std::move(state);

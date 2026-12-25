@@ -48,7 +48,8 @@ public:
   /**
    * @brief Requests fixed buffers of at least @p bytes each and at least @p min_count buffers.
    * @param reuse Called by the consumer once per delivered buffer when the stream may fill it again.
-   * @return Empty buffers vector when unavailable; OneGen falls back to producer-allocated buffers.
+   * @return Empty buffers vector when unavailable; OneGen then logs why and uses producer-allocated buffers,
+   *         as it does when this throws.
    */
   [[nodiscard]] virtual FixedBufferSet acquire(std::size_t bytes, std::size_t min_count,
                                                std::function<void(std::size_t)> reuse) = 0;

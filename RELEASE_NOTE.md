@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Let the producer receive Live images straight into Playground's frame memory, so an image that needs no conversion is not copied any more. Producers that do not accept foreign buffers work as before.
+- Let the producer receive Live images straight into Playground's frame memory, so an image that needs no conversion is not copied any more. Producers that do not accept foreign buffers work as before, and the log says why frames are copied.
 
 - Give a frame the number that the device reports as its frame index, zero included, and set none without one.
 
