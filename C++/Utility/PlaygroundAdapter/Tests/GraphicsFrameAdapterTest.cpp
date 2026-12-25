@@ -1793,7 +1793,8 @@ int main()
       unsigned samples; // In one of the three pixels of a row.
       std::size_t count = 5U; // Enough rows that the missing bits make the buffer shorter.
     };
-    // Two or three rows of three Mono10p samples take the same size either way: the bits then follow each other.
+    // Two or three rows of three Mono10p samples take the same size either way. Neither is shown as the other:
+    // the frame keeps the bytes and says that the row layout is not known.
     for (const auto& rows : {Rows{0x010c0047, 12U, 1U}, Rows{0x010a0046, 10U, 1U}, Rows{0x010e0104, 14U, 1U},
                              Rows{0x021400a8, 10U, 2U}, Rows{0x021800ac, 12U, 2U}, Rows{0x010a0046, 10U, 1U, 1U},
                              Rows{0x010a0046, 10U, 1U, 2U}, Rows{0x010a0046, 10U, 1U, 3U}}) {
@@ -1811,7 +1812,6 @@ int main()
         put(padded.data() + i / rowSamples * rowBytes, i % rowSamples * rows.bits, i);
       }
       for (const auto* const payload : {&continuous, &padded}) {
-        if (payload == &padded && padded.size() == continuous.size()) continue;
         onegen::Frame meta;
         meta.payload_type = 1;
         meta.width = 3;
@@ -1825,7 +1825,20 @@ int main()
         const auto fixed = oneGenFillFixedFrame(fixedBuilder, meta, buffer.data(), buffer.size(),
                                                 {buffer.data(), payload->size()});
         const auto copied = oneGenGraphicsFrame(meta, 1, localSource);
-        assert(fixed.frame && !fixed.anomalies.total() && copied);
+        assert(fixed.frame && copied);
+        const bool sameRows = rows.count == 1U || rowBits % 8U == 0U;
+        const bool sameSize = !sameRows && padded.size() == continuous.size();
+        assert(oneGenRowsStartAtBytes(meta, payload->size()) == (sameRows || (payload == &padded && !sameSize)));
+        if (sameSize) {
+          assert(fixed.anomalies.total() == 1 && fixed.anomalies.images[0].failure == GraphicsImageFailure::InvalidStride);
+          for (const auto* const frame : {&fixed.frame.value(), &*copied}) {
+            const auto& shown = frame->images().front().payload;
+            assert(shown.pixelFormat == GraphicsImagePixelFormat::Mono8 && shown.pixels.size() == payload->size());
+            assert(std::equal(payload->begin(), payload->end(), shown.pixels.begin()));
+          }
+          continue;
+        }
+        assert(!fixed.anomalies.total());
         for (const auto* const frame : {&fixed.frame.value(), &*copied}) {
           const auto& shown = frame->images().front().payload;
           assert(shown.width == 3 && shown.packing == Packing::Packed);

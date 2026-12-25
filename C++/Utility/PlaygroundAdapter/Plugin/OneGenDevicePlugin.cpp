@@ -767,6 +767,13 @@ void CameraDevice::onDirectFrame(const producer::SharedFrame& shared)
     auto* slot = static_cast<DirectSlot*>(shared.lease->owner().get());
     if (!slot || !slot->destination) return;
     const Frame& metadata = shared.lease->metadata();
+    if (!oneGenRowsStartAtBytes(metadata, shared.lease->bytes().size()))
+    {
+        Frame owned = metadata;
+        owned.payload.assign(shared.lease->bytes().begin(), shared.lease->bytes().end());
+        onOwnedFrame(owned);
+        return;
+    }
     OneGenConversion conversion = oneGenFillDirectFrame(
         slot->builder, metadata, slot->destination,
         slot->destinationBytes, shared.lease->bytes().size(), camera_);

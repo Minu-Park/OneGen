@@ -132,6 +132,33 @@ bool isBitStream(const GraphicsImagePixelFormat format, const GraphicsImagePacki
   return packing == GraphicsImagePacking::Packed && bits > 8U && bits < 16U;
 }
 
+/** Where a row of an image starts. */
+enum class RowStart
+{
+  Byte,    ///< At a byte, as the stride says.
+  NextBit, ///< At the bit after the last one of the row before.
+  Unknown  ///< Both take the delivered number of bytes.
+};
+
+/**
+ * PFNC (section 6.7) allows both for samples of 10, 12 and 14 bits, and no GenTL value names the choice. The size of
+ * the image does: padding each row up to a byte takes more bytes, except for two or three rows, where the bits that
+ * are left over may fit into the last byte.
+ */
+RowStart rowStart(const GraphicsImagePixelFormat format, const GraphicsImagePacking packing, const std::size_t width,
+                  const std::size_t height, const std::size_t stride, const std::size_t available) noexcept
+{
+  if (!isBitStream(format, packing) || height < 2U) return RowStart::Byte;
+  const auto rowBits = std::uint64_t{width}
+      * static_cast<unsigned>(GraphicsImageValidation::storedBitsPerPixel(format, packing));
+  const auto rowBytes = (rowBits + 7U) / 8U;
+  if (rowBits % 8U == 0U || stride != rowBytes || rowBytes > (std::numeric_limits<std::uint64_t>::max)() / 8U / height)
+    return RowStart::Byte;
+  const auto continuousBytes = (rowBits * height + 7U) / 8U;
+  if (available != continuousBytes) return RowStart::Byte;
+  return continuousBytes == rowBytes * height ? RowStart::Unknown : RowStart::NextBit;
+}
+
 std::uint8_t monoBits(std::uint64_t pfnc) noexcept
 {
   switch (static_cast<std::uint32_t>(pfnc)) {
@@ -1260,14 +1287,14 @@ void planRawBytes(PlannedImageSpec& out, const std::size_t available)
     planRawBytes(out, available);
     return true;
   }
-  // PFNC (section 6.7) lets a row of 10, 12 or 14-bit samples start at the bit after the row before, or at the next
-  // byte. No GenTL value names the choice, but the delivered size does: a producer that starts rows at a byte delivers
-  // that many bytes. Only for two or three rows can both take the same size. The bits then follow each other, as
-  // pylon defines it for a buffer without line padding, which is what XPADDING zero reports.
-  const std::uint64_t rowBits = std::uint64_t{imageWidth}
-      * static_cast<unsigned>(GraphicsImageValidation::storedBitsPerPixel(format, packing));
-  const bool continuousRows = isBitStream(format, packing) && rowBits % 8U != 0U && sourceStride == minimum
-      && height > 1U && requiredBytes <= kSizeMax / 8U && available == (rowBits * height + 7U) / 8U;
+  const auto rows = rowStart(format, packing, imageWidth, height, sourceStride, available);
+  if (rows == RowStart::Unknown) {
+    // Showing one of the two would shift samples without a word if the producer meant the other.
+    note(GraphicsImageFailure::InvalidStride, Conversion::None, 0, minimum, requiredBytes);
+    planRawBytes(out, available);
+    return true;
+  }
+  const bool continuousRows = rows == RowStart::NextBit;
   bool clean = !continuousRows;
   if (sourceStride > kIntMax) {
     note(GraphicsImageFailure::InvalidStride, Conversion::None, sourceStride, minimum, requiredBytes);
@@ -2036,6 +2063,17 @@ OneGenConversion oneGenFillDirectFrame(
   conversion.frame = builder.publish();
   if (!conversion.frame) conversion.rejection.clear();
   return conversion;
+}
+
+bool oneGenRowsStartAtBytes(const onegen::Frame& source, const std::size_t bytes) noexcept
+{
+  if (source.payload_type == kPayloadJpeg) return true;
+  const auto format = pixelFormat(source.pixel_format);
+  const auto packing = packingOf(source.pixel_format);
+  if (source.width > kIntMax || !isBitStream(format, packing)) return true;
+  const auto stride = source.stride ? static_cast<std::size_t>(source.stride)
+      : GraphicsImageValidation::minimumRowBytes(format, packing, static_cast<int>(source.width));
+  return rowStart(format, packing, source.width, source.height, stride, bytes) == RowStart::Byte;
 }
 
 OneGenConversion oneGenFillFixedFrame(

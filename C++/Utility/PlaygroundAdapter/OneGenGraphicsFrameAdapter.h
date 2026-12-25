@@ -110,10 +110,18 @@ struct OneGenConversion {
 [[nodiscard]] OneGenConversion oneGenFillFrame(
     GraphicsFrameBuilder& builder, const onegen::Frame& source, const GraphicsCamera& camera = {});
 
+/**
+ * @brief False when the rows of the received image may start inside a byte.
+ *
+ * Such an image cannot stay where the producer wrote it: oneGenFillFrame() rewrites its rows.
+ */
+[[nodiscard]] bool oneGenRowsStartAtBytes(const onegen::Frame& source, std::size_t bytes) noexcept;
+
 /** @brief Completes a zero-copy live direct 2D frame from an already-reserved write region.
  *
  * @p reserved is the writable base returned by builder.reserve() for this frame; the producer has
- * already written @p used_bytes transport bytes there. The builder has not added any resource yet.
+ * already written @p used_bytes transport bytes there. The builder has not added any resource yet, and
+ * oneGenRowsStartAtBytes() holds for the image.
  */
 [[nodiscard]] OneGenConversion oneGenFillDirectFrame(
     GraphicsFrameBuilder& builder, const onegen::Frame& source,
