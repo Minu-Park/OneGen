@@ -93,12 +93,6 @@ GraphicsImagePixelFormat pixelFormat(std::uint64_t pfnc) noexcept
   }
 }
 
-/** Pixels of GraphicsEngine in one PFNC pixel: PFNC counts the two samples of a BiColor pixel as one pixel. */
-unsigned imagePixelsPerPfncPixel(const GraphicsImagePixelFormat format) noexcept
-{
-  return graphicsImagePixelFormatInfo(format).family == GraphicsImagePixelFamily::BiColor ? 2U : 1U;
-}
-
 /** How the samples of the image that @p pfnc names lie in memory. */
 GraphicsImagePacking packingOf(const std::uint64_t pfnc) noexcept
 {
@@ -119,8 +113,8 @@ GraphicsImagePacking packingOf(const std::uint64_t pfnc) noexcept
   }
   // PFNC states the bits that a pixel takes in memory: 16 for each sample of a format without suffix.
   const auto format = pixelFormat(pfnc);
-  const auto wordBits = imagePixelsPerPfncPixel(format)
-      * static_cast<unsigned>(GraphicsImageValidation::storedBitsPerPixel(format, GraphicsImagePacking::LowBits));
+  const auto wordBits = static_cast<unsigned>(
+      GraphicsImageValidation::storedBitsPerPixel(format, GraphicsImagePacking::LowBits));
   return wordBits == ((code >> 16U) & 0xffU) ? GraphicsImagePacking::LowBits : GraphicsImagePacking::Packed;
 }
 
@@ -1210,7 +1204,7 @@ void planRawBytes(PlannedImageSpec& out, const std::size_t available)
   auto packing = packingOf(in.pfnc);
   bool substituted = false;
   unsigned swapWord = 0;
-  std::size_t imageWidth = std::size_t{in.width} * imagePixelsPerPfncPixel(format);
+  std::size_t imageWidth = in.width;
   bool dimensionsValid = in.width && in.height && in.width <= kIntMax && in.height <= kIntMax;
   if (!dimensionsValid) note(GraphicsImageFailure::InvalidDimensions, Conversion::Copy, 0, 0, 0);
   const auto sizeBits = static_cast<unsigned>((in.pfnc >> 16U) & 0xffU);
@@ -1969,7 +1963,7 @@ OneGenConversion oneGenFillDirectFrame(
   if (declared == GraphicsImagePixelFormat::Unknown) note(GraphicsImageFailure::UnsupportedFormat);
   if (source.pixel_endianness == 2 && isBitStream(declared, packing))
     note(GraphicsImageFailure::UnsupportedConversion);
-  const auto imageWidth = std::uint64_t{source.width} * imagePixelsPerPfncPixel(declared);
+  const auto imageWidth = std::uint64_t{source.width};
   const std::size_t swapWord = sampleBytes(declared, packing);
   const bool swapWords = source.pixel_endianness == 2 && swapWord > 1U;
 

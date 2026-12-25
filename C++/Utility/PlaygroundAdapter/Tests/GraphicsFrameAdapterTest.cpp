@@ -1735,8 +1735,7 @@ int main()
       std::uint64_t pfnc;
       Format format;
       Packing packing;
-      std::size_t rowBytes; // Of 4 PFNC pixels.
-      int width = 4;        // Of the image; a BiColor pixel of PFNC is two samples.
+      std::size_t rowBytes; // Of 4 pixels.
     };
     for (const auto& layout : std::vector<Layout>{
              {0x0110000d, Format::BayerRG10, Packing::LowBits, 8}, {0x01100011, Format::BayerRG12, Packing::LowBits, 8},
@@ -1745,8 +1744,8 @@ int main()
              {0x010c002b, Format::BayerRG12, Packing::PackedPairs, 6}, {0x010a0046, Format::Mono10, Packing::Packed, 5},
              {0x010e0104, Format::Mono14, Packing::Packed, 7}, {0x010c0004, Format::Mono10, Packing::PackedPairs, 6},
              {0x010c0006, Format::Mono12, Packing::PackedPairs, 6}, {0x02300018, Format::RGB10, Packing::LowBits, 24},
-             {0x0230001b, Format::BGR12, Packing::LowBits, 24}, {0x022000a7, Format::BiColorRGBG10, Packing::LowBits, 16, 8},
-             {0x021800ac, Format::BiColorRGBG12, Packing::Packed, 12, 8}, {0x021000a5, Format::BiColorRGBG8, Packing::Packed, 8, 8}}) {
+             {0x0230001b, Format::BGR12, Packing::LowBits, 24}, {0x022000a7, Format::BiColorRGBG10, Packing::LowBits, 16},
+             {0x021800ac, Format::BiColorRGBG12, Packing::Packed, 12}, {0x021000a5, Format::BiColorRGBG8, Packing::Packed, 8}}) {
       for (const std::size_t padding : {0U, 2U}) {
         onegen::Frame meta;
         meta.payload_type = 1;
@@ -1765,7 +1764,7 @@ int main()
         assert(fixed.frame.value().images().front().payload.pixels.data() == buffer.data());
         for (const auto* const frame : {&fixed.frame.value(), &*copied}) {
           const auto& shown = frame->images().front().payload;
-          assert(shown.pixelFormat == layout.format && shown.packing == layout.packing && shown.width == layout.width);
+          assert(shown.pixelFormat == layout.format && shown.packing == layout.packing && shown.width == 4);
           for (std::size_t y = 0; y < meta.height; ++y)
             assert(std::memcmp(shown.pixels.data() + y * static_cast<std::size_t>(shown.stride),
                                meta.payload.data() + y * meta.stride, layout.rowBytes) == 0);
@@ -1829,7 +1828,7 @@ int main()
         assert(fixed.frame && !fixed.anomalies.total() && copied);
         for (const auto* const frame : {&fixed.frame.value(), &*copied}) {
           const auto& shown = frame->images().front().payload;
-          assert(shown.width == static_cast<int>(rowSamples) && shown.packing == Packing::Packed);
+          assert(shown.width == 3 && shown.packing == Packing::Packed);
           assert(shown.stride == static_cast<int>(rowBytes) && shown.pixels.size() == padded.size());
           assert(std::equal(padded.begin(), padded.end(), shown.pixels.begin()));
         }
