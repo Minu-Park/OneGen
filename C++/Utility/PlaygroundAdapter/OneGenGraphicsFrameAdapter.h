@@ -122,13 +122,28 @@ struct OneGenConversion {
 /** @brief True when PFNC @p pfnc is a direct, non-packed 2D layout stored unchanged in a fixed buffer. */
 [[nodiscard]] bool oneGenSupportsFixedBufferPixelFormat(std::uint64_t pfnc) noexcept;
 
+/** @brief Non-owning view of one multipart buffer part inside an announced fixed buffer. */
+struct OneGenFixedPartView
+{
+    const onegen::Frame::Part* metadata = nullptr;
+    const std::uint8_t* data = nullptr;
+    std::size_t size = 0;
+};
+
 /**
- * @brief Completes a zero-copy 2D frame already written by the producer into a fixed buffer.
+ * @brief Completes a frame already written by the producer into a fixed buffer.
  *
- * Returns a valid published frame only when the pixel format, endianness and geometry fit the
- * fixed buffer without conversion. Short payloads and row padding are cleared in place by the
- * builder; incomplete or non-fitting layouts are rejected without falling back to a 1-D raw row.
+ * Unconverted, aligned 2D images (single-payload or multipart image parts) stay in place (zero copy)
+ * with short payloads and row padding cleared; converted, packed, big-endian, misaligned, or range
+ * parts are built on the same fixed-buffer builder so GraphicsFrameBuilder falls back cleanly with
+ * one copy. Incomplete buffers are rejected without publishing older-frame leftovers.
  */
+[[nodiscard]] OneGenConversion oneGenFillFixedFrame(
+    GraphicsFrameBuilder& builder, const onegen::Frame& source,
+    void* buffer, std::size_t buffer_bytes, std::size_t used_bytes,
+    const std::vector<OneGenFixedPartView>& parts,
+    const GraphicsCamera& camera = {});
+
 [[nodiscard]] OneGenConversion oneGenFillFixedFrame(
     GraphicsFrameBuilder& builder, const onegen::Frame& source,
     void* buffer, std::size_t buffer_bytes, std::size_t used_bytes,

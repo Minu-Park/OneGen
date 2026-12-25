@@ -638,20 +638,10 @@ struct CameraDevice::FixedSink final : public detail::FixedBufferSink
 {
     explicit FixedSink(CameraDevice& device) noexcept : device_(device) {}
 
-    bool eligible_for_fixed(const std::uint64_t pixel_format,
-                            const bool chunk_mode) const noexcept override
-    {
-        if (chunk_mode) return false;
-        // Unknown (0) means the camera did not expose PixelFormat before start; check per frame.
-        if (pixel_format != 0U && !oneGenSupportsFixedBufferPixelFormat(pixel_format)) return false;
-        return true;
-    }
-
     detail::FixedBufferSet acquire(const std::size_t bytes, const std::size_t min_count,
                                    std::function<void(std::size_t)> reuse) override
     {
         buffers_ = device_.frameBuffers(bytes, min_count, std::move(reuse), 0U);
-        if (!buffers_) return {};
         detail::FixedBufferSet result;
         result.bytes = buffers_.bytes();
         result.buffers.reserve(buffers_.size());
@@ -660,21 +650,30 @@ struct CameraDevice::FixedSink final : public detail::FixedBufferSink
     }
 
     bool deliver_fixed(const std::size_t buffer_index, const Frame& metadata,
-                       const std::size_t filled_bytes) override
+                       const std::size_t filled_bytes,
+                       const std::span<const detail::FixedBufferPart> parts) override
     {
         if (!buffers_ || buffer_index >= buffers_.size()) return false;
         void* const ptr = buffers_.data(buffer_index);
         if (!ptr) return false;
+        std::vector<OneGenFixedPartView> partViews;
+        partViews.reserve(parts.size());
+        for (const auto& part : parts) partViews.push_back({&part.metadata, part.data, part.size});
         auto builder = device_.frameBuilder(buffers_, buffer_index, 0U);
         const OneGenConversion conversion = oneGenFillFixedFrame(
-            builder, metadata, ptr, buffers_.bytes(), filled_bytes, device_.camera_);
+            builder, metadata, ptr, buffers_.bytes(), filled_bytes, partViews, device_.camera_);
         if (conversion.frame)
         {
+            if (conversion.anomalies.total() != 0U)
+                device_.log(playground::LogLevel::Warning, "The frame did not match its description and was fitted.");
+            if (!conversion.rejection.empty())
+                device_.log(playground::LogLevel::Warning,
+                            "The frame is shown without its rejected parts: " + conversion.rejection);
             // Valid frame passed to deliver(): Playground invokes reuse(buffer_index) exactly once.
             (void)device_.deliver(conversion.frame, 0U);
             return true;
         }
-        // Not a valid fixed-buffer frame: do not claim ownership; caller falls back or requeues.
+        // Not a valid fixed-buffer frame: do not claim ownership; caller requeues immediately.
         if (conversion.rejection.empty())
         {
             (void)device_.deliver(conversion.frame, 0U);

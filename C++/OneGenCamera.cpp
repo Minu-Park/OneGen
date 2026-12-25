@@ -912,18 +912,9 @@ void Camera::Impl::open_stream_handle() {
 bool Camera::Impl::try_prepare_fixed_stream(const std::shared_ptr<detail::FixedBufferSink>& sink) {
   if (!sink || !opened || !g || !g->DSAnnounceBuffer) return false;
 
-  // Check current format and chunk mode before opening or requesting fixed buffers.
-  std::uint64_t pfnc = 0;
-  if (auto node = features.find("PixelFormat"); node.valid() && node.is_readable()) {
-    try { pfnc = static_cast<std::uint64_t>(node.get_enum_value()); } catch (...) {}
-  }
-  bool chunk_mode = false;
-  if (auto node = features.find("ChunkModeActive");
-      node.valid() && node.kind() == NodeKind::Boolean && node.is_readable()) {
-    try { chunk_mode = node.get_bool(); } catch (...) {}
-  }
-  if (!sink->eligible_for_fixed(pfnc, chunk_mode)) return false;
-
+  // Point C: announce consumer fixed buffers for every format (2D, packed, chunk, multipart).
+  // Only GenTL producers lacking DSAnnounceBuffer, requiring alignment > 4096, or refusing
+  // DSAnnounceBuffer/DSQueueBuffer fall back to producer-allocated buffers.
   // Always start from a clean stream when announcing consumer fixed buffers so no old
   // producer-allocated buffers remain mixed into the queue.
   if (hds && (nbuf > 0 || stream_stuck)) release_stream();
@@ -1928,44 +1919,77 @@ void Camera::live() {
               continue;
             }
 
-            bool has_chunks_or_parts = direct_scratch.buffer_info.contains_chunk_data;
-            if (!has_chunks_or_parts && ctx.gentl->DSGetBufferChunkData) {
-              std::size_t chunk_count = 0;
-              const auto ce = ctx.gentl->DSGetBufferChunkData(ctx.stream, data.BufferHandle, nullptr, &chunk_count);
-              if ((ce == GenTL::GC_ERR_SUCCESS || ce == GenTL::GC_ERR_BUFFER_TOO_SMALL) && chunk_count)
-                has_chunks_or_parts = true;
-            }
-            if (!has_chunks_or_parts && ctx.gentl->DSGetNumBufferParts) {
-              std::uint32_t part_count = 0;
-              if (ctx.gentl->DSGetNumBufferParts(ctx.stream, data.BufferHandle, &part_count)
-                      == GenTL::GC_ERR_SUCCESS && part_count)
-                has_chunks_or_parts = true;
+            // Note 3 / Point C: deliver BOTH single-payload (any format/offset/chunk) and multipart
+            // buffers through the single fixed-buffer sink without pre-copying part payloads.
+            std::vector<detail::FixedBufferPart> fixed_parts;
+            std::uint32_t part_count = 0;
+            if (ctx.gentl->DSGetNumBufferParts && ctx.gentl->DSGetBufferPartInfo
+                && ctx.gentl->DSGetNumBufferParts(ctx.stream, data.BufferHandle, &part_count)
+                       == GenTL::GC_ERR_SUCCESS
+                && part_count > 0) {
+              if (part_count > filled) {
+                part_count = static_cast<std::uint32_t>(
+                    (std::min<std::size_t>)(filled, (std::numeric_limits<std::uint32_t>::max)()));
+                direct_scratch.buffer_info.repaired |= Frame::BufferInfo::PartsLimited;
+              }
+              fixed_parts.reserve(part_count);
+              const auto base_address = reinterpret_cast<std::uintptr_t>(base);
+              for (std::uint32_t pIdx = 0; pIdx < part_count; ++pIdx) {
+                detail::FixedBufferPart entry;
+                auto pinfo = [&](GenTL::BUFFER_PART_INFO_CMD cmd) {
+                  return part_info(ctx.gentl, ctx.stream, data.BufferHandle, pIdx, cmd);
+                };
+                const auto* part_base = reinterpret_cast<const std::uint8_t*>(
+                    static_cast<uintptr_t>(pinfo(GenTL::BUFFER_PART_INFO_BASE)));
+                const auto part_size = static_cast<std::size_t>(pinfo(GenTL::BUFFER_PART_INFO_DATA_SIZE));
+                entry.metadata.width = static_cast<std::uint32_t>(pinfo(GenTL::BUFFER_PART_INFO_WIDTH));
+                entry.metadata.height = static_cast<std::uint32_t>(pinfo(GenTL::BUFFER_PART_INFO_DELIVERED_IMAGEHEIGHT));
+                if (!entry.metadata.height)
+                  entry.metadata.height = static_cast<std::uint32_t>(pinfo(GenTL::BUFFER_PART_INFO_HEIGHT));
+                entry.metadata.data_type = pinfo(GenTL::BUFFER_PART_INFO_DATA_TYPE);
+                entry.metadata.data_format = pinfo(GenTL::BUFFER_PART_INFO_DATA_FORMAT);
+                entry.metadata.format_namespace = pinfo(GenTL::BUFFER_PART_INFO_DATA_FORMAT_NAMESPACE);
+                entry.metadata.source_id = pinfo(GenTL::BUFFER_PART_INFO_SOURCE_ID);
+                entry.metadata.region_id = pinfo(GenTL::BUFFER_PART_INFO_REGION_ID);
+                entry.metadata.purpose_id = pinfo(GenTL::BUFFER_PART_INFO_DATA_PURPOSE_ID);
+                const auto playout = coordinate_format(entry.metadata.data_format);
+                const auto pbits = playout.planar ? playout.sample_bits
+                    : static_cast<std::size_t>((entry.metadata.data_format >> 16U) & 0xffU);
+                const auto ppad = static_cast<std::size_t>(pinfo(GenTL::BUFFER_PART_INFO_XPADDING));
+                if (pbits && entry.metadata.width <= ((std::numeric_limits<std::size_t>::max)() - 7U) / pbits) {
+                  const auto packed = (static_cast<std::size_t>(entry.metadata.width) * pbits + 7U) / 8U;
+                  if (ppad <= (std::numeric_limits<std::size_t>::max)() - packed)
+                    entry.metadata.stride = packed + ppad;
+                }
+                const auto part_address = reinterpret_cast<std::uintptr_t>(part_base);
+                const bool contained = base && part_base && part_address >= base_address
+                    && part_address - base_address <= filled
+                    && part_size <= filled - (part_address - base_address);
+                std::size_t readable_size = part_size;
+                if (!contained && part_size) {
+                  const bool starts_inside = base && part_base && part_address >= base_address
+                      && part_address - base_address <= filled;
+                  readable_size = starts_inside ? filled - (part_address - base_address) : 0U;
+                  direct_scratch.buffer_info.repaired |= Frame::BufferInfo::PartClamped;
+                }
+                if (readable_size) {
+                  entry.data = part_base;
+                  entry.size = readable_size;
+                  fixed_parts.push_back(std::move(entry));
+                }
+              }
             }
 
-            const bool exact_direct = !has_chunks_or_parts
-                && (direct_scratch.payload_type == GenTL::PAYLOAD_TYPE_IMAGE
-                    || direct_scratch.payload_type == 0)
-                && direct_scratch.buffer_info.image_offset == 0
-                && base == active_fixed->bases[buffer_index]
-                && filled > 0;
-
-            if (exact_direct && active_fixed->sink->deliver_fixed(buffer_index, direct_scratch, filled)) {
+            if (base == active_fixed->bases[buffer_index] && (filled > 0 || !fixed_parts.empty())
+                && active_fixed->sink->deliver_fixed(buffer_index, direct_scratch, filled, fixed_parts)) {
               // Consumer owns the buffer until its reuse(buffer_index) callback queues it back.
               guard.armed = false;
               error_reported = false;
               continue;
             }
 
-            // Non-fitting frame (e.g. unexpected format/offset/chunk/multipart): copy owned payload
-            // and requeue the fixed buffer immediately so no stale data leaks.
-            if (base && filled > 0) {
-              f = direct_scratch;
-              copy_single_payload(f, base, filled);
-              guard.armed = false;
-              requeue_fixed(buffer_index);
-            } else {
-              continue;
-            }
+            // Consumer did not take the buffer (e.g. empty/unusable payload): requeue immediately.
+            continue;
           } else if (direct_sink) {
             const auto step = detail::run_direct_step(impl_->context(), 500, *direct_sink,
                                                       fallback, direct_scratch);

@@ -1538,13 +1538,74 @@ int main()
     const auto incConv = oneGenFillFixedFrame(incompleteBuilder, incMeta, incBuf, 16U, 6U);
     assert(!incConv.frame && !incConv.rejection.empty());
 
-    // Big-endian multi-byte fixed frame is rejected (cannot byte-swap in place on zero-copy path).
-    GraphicsFrameBuilder beBuilder(localSource);
-    std::uint8_t* const beBuf = beBuilder.reserve(16U);
-    assert(beBuf);
+    // Point B + C: Big-endian multi-byte fixed frame converts cleanly via one-copy fallback
+    // without touching the fixed buffer bytes.
+    class FixedTestSource final : public GraphicsFrameContextSource {
+    public:
+      explicit FixedTestSource(std::size_t cap) : storage(cap, 0U), alloc(std::make_shared<Alloc>(storage.data(), cap)) {}
+      std::uint8_t* data() noexcept { return storage.data(); }
+      std::size_t size() const noexcept { return storage.size(); }
+    private:
+      class Ref final : public graphics_frame_detail::GraphicsAllocation {
+      public:
+        Ref(std::byte* p, std::size_t n) noexcept
+            : GraphicsAllocation(p, n, graphics_frame_detail::GraphicsAllocationOrigin::Managed, 0U,
+                                 graphics_frame_detail::GraphicsAllocationState::Writable) {}
+        void destroy() noexcept override { delete this; }
+      };
+      class Alloc final : public graphics_frame_detail::GraphicsFrameAllocator {
+      public:
+        Alloc(std::uint8_t* p, std::size_t n) noexcept : ptr(p), len(n) {}
+        GraphicsResult<graphics_frame_detail::GraphicsAllocationSlice> allocate(std::size_t b, std::size_t) noexcept override {
+          if (b > len) return GraphicsFrameError::Capacity;
+          return graphics_frame_detail::GraphicsAllocationSlice{
+              graphics_frame_detail::GraphicsAllocationRef::adoptNew(new Ref(reinterpret_cast<std::byte*>(ptr), len)), 0U, b};
+        }
+        std::uint8_t* ptr;
+        std::size_t len;
+      };
+      GraphicsResult<graphics_frame_detail::GraphicsFrameContext> beginFrame(std::size_t b) noexcept override {
+        return b <= storage.size()
+            ? GraphicsResult<graphics_frame_detail::GraphicsFrameContext>(graphics_frame_detail::GraphicsFrameContext(alloc, pool))
+            : GraphicsResult<graphics_frame_detail::GraphicsFrameContext>(GraphicsFrameError::Capacity);
+      }
+      std::shared_ptr<graphics_frame_detail::GraphicsFrameContentPool> contentPool() const noexcept override { return pool; }
+      std::size_t fixedBufferBytes() const noexcept override { return storage.size(); }
+      std::vector<std::uint8_t> storage;
+      std::shared_ptr<Alloc> alloc;
+      std::shared_ptr<graphics_frame_detail::GraphicsFrameContentPool> pool = graphics_frame_detail::GraphicsFrameContentPool::create(4U);
+    };
+
+    FixedTestSource beFixed(32U);
+    beFixed.data()[0] = 0x12U; beFixed.data()[1] = 0x34U;
+    beFixed.data()[2] = 0x56U; beFixed.data()[3] = 0x78U;
+    beFixed.data()[4] = 0x9AU; beFixed.data()[5] = 0xBCU;
+    beFixed.data()[6] = 0xDEU; beFixed.data()[7] = 0xF0U;
+    GraphicsFrameBuilder beBuilder(beFixed);
     onegen::Frame beMeta = mono12Meta;
     beMeta.pixel_endianness = 2;
-    const auto beConv = oneGenFillFixedFrame(beBuilder, beMeta, beBuf, 16U, 8U);
-    assert(!beConv.frame && !beConv.rejection.empty());
+    const auto beConv = oneGenFillFixedFrame(beBuilder, beMeta, beFixed.data(), beFixed.size(), 8U);
+    assert(beConv.frame);
+    const GraphicsImage& beImg = beConv.frame.value().firstImage()->payload;
+    assert(beImg.pixels.data() != beFixed.data()); // Converted via Point B fallback!
+    assert(beImg.pixels[0] == 0x34U && beImg.pixels[1] == 0x12U);
+    assert(beFixed.data()[0] == 0x12U && beFixed.data()[1] == 0x34U); // Fixed buffer untouched!
+
+    // Note 3: Multipart fixed buffer keeps an aligned unconverted 2D image part IN PLACE!
+    FixedTestSource mpFixed(256U);
+    for (std::size_t i = 0U; i < 16U; ++i) mpFixed.data()[i] = static_cast<std::uint8_t>(0x50U + i);
+    onegen::Frame mpMeta;
+    onegen::Frame::Part imgPart;
+    imgPart.data_type = 1U; // PART_DATATYPE_2D_IMAGE
+    imgPart.data_format = 0x01080001U; // Mono8
+    imgPart.width = 4U;
+    imgPart.height = 4U;
+    imgPart.stride = 4U;
+    std::vector<OneGenFixedPartView> mpViews{{&imgPart, mpFixed.data(), 16U}};
+    GraphicsFrameBuilder mpBuilder(mpFixed);
+    const auto mpConv = oneGenFillFixedFrame(mpBuilder, mpMeta, mpFixed.data(), mpFixed.size(), 16U, mpViews);
+    assert(mpConv.frame && mpConv.frame.value().firstImage() != nullptr);
+    assert(mpConv.frame.value().firstImage()->payload.pixels.data() == mpFixed.data());
+    assert(mpConv.frame.value().firstImage()->payload.pixels[0] == 0x50U);
   }
 }

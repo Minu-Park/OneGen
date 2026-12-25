@@ -88,7 +88,8 @@ struct TestFixedSink final : public onegen::detail::FixedBufferSink {
   }
 
   bool deliver_fixed(const std::size_t buffer_index, const onegen::Frame& metadata,
-                     const std::size_t filled_bytes) override {
+                     const std::size_t filled_bytes,
+                     std::span<const onegen::detail::FixedBufferPart> /*parts*/) override {
     std::function<void(std::size_t)> toReuse;
     {
       std::lock_guard<std::mutex> lock(mu);
