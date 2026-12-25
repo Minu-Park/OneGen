@@ -26,6 +26,7 @@ EXPECTED_COMMON_TESTS = {
     "test_acquisition_stop",
     "test_camera_lost",
     "test_stream_selection",
+    "test_fixed_buffers",
     "test_capture_facts_M8",
     "test_capture_facts_M16",
     "test_logging",
