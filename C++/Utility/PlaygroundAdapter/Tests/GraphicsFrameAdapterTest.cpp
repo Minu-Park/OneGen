@@ -1786,35 +1786,50 @@ int main()
       const std::array<std::uint8_t, 4> expected{0xBC, 0x0A, 0x23, 0x01};
       assert(swapped && std::equal(expected.begin(), expected.end(), swapped->images().front().payload.pixels.begin()));
     }
-    // Rows without padding start inside a byte when their bits do not fill one: 3 pixels of Mono12p are 36 bits.
+    // Without line padding, a row starts inside a byte when the bits of the row before do not fill its last byte.
+    struct Rows
     {
-      onegen::Frame meta;
-      meta.payload_type = 1;
-      meta.width = 3;
-      meta.height = 3;
-      meta.pixel_format = 0x010c0047;
-      meta.stride = 5;
-      meta.payload.assign(14U, 0U);
-      const auto code = [](const std::size_t index) { return static_cast<unsigned>(0x9A3U + 0x111U * index) & 0xFFFU; };
-      const auto put = [](std::uint8_t* bytes, const std::size_t bit, const unsigned value) {
-        for (unsigned i = 0; i < 12U; ++i)
+      std::uint64_t pfnc;
+      unsigned bits;    // Of one sample.
+      unsigned samples; // In one of the three pixels of a row.
+    };
+    for (const auto& rows : {Rows{0x010c0047, 12U, 1U}, Rows{0x010a0046, 10U, 1U}, Rows{0x010e0104, 14U, 1U},
+                             Rows{0x021400a8, 10U, 2U}, Rows{0x021800ac, 12U, 2U}}) {
+      constexpr std::size_t kRows = 5U; // Enough rows that the missing bits make the buffer shorter.
+      const std::size_t rowSamples = 3U * rows.samples;
+      const std::size_t rowBits = rowSamples * rows.bits;
+      const std::size_t rowBytes = (rowBits + 7U) / 8U;
+      const auto put = [&](std::uint8_t* const bytes, const std::size_t bit, const std::size_t sample) {
+        const auto value = static_cast<unsigned>(0x29A3U + 0x111U * sample);
+        for (unsigned i = 0; i < rows.bits; ++i)
           bytes[(bit + i) / 8U] |= static_cast<std::uint8_t>(((value >> i) & 1U) << ((bit + i) % 8U));
       };
-      std::array<std::uint8_t, 15> expected{};
-      for (std::size_t i = 0; i < 9U; ++i) {
-        put(meta.payload.data(), i * 12U, code(i));
-        put(expected.data() + i / 3U * 5U, i % 3U * 12U, code(i));
+      std::vector<std::uint8_t> continuous((rowBits * kRows + 7U) / 8U), padded(rowBytes * kRows);
+      for (std::size_t i = 0; i < rowSamples * kRows; ++i) {
+        put(continuous.data(), i * rows.bits, i);
+        put(padded.data() + i / rowSamples * rowBytes, i % rowSamples * rows.bits, i);
       }
-      FixedTestSource buffer(16U);
-      std::copy(meta.payload.begin(), meta.payload.end(), buffer.data());
-      GraphicsFrameBuilder fixedBuilder(buffer);
-      const auto fixed = oneGenFillFixedFrame(fixedBuilder, meta, buffer.data(), buffer.size(), {buffer.data(), 14U});
-      const auto copied = oneGenGraphicsFrame(meta, 1, localSource);
-      assert(fixed.frame && !fixed.anomalies.total() && copied);
-      for (const auto* const frame : {&fixed.frame.value(), &*copied}) {
-        const auto& shown = frame->images().front().payload;
-        assert(shown.stride == 5 && shown.packing == Packing::Packed && shown.pixels.size() == expected.size());
-        assert(std::equal(expected.begin(), expected.end(), shown.pixels.begin()));
+      for (const auto* const payload : {&continuous, &padded}) {
+        onegen::Frame meta;
+        meta.payload_type = 1;
+        meta.width = 3;
+        meta.height = kRows;
+        meta.pixel_format = rows.pfnc;
+        meta.stride = rowBytes;
+        meta.payload = *payload;
+        FixedTestSource buffer(padded.size());
+        std::copy(payload->begin(), payload->end(), buffer.data());
+        GraphicsFrameBuilder fixedBuilder(buffer);
+        const auto fixed = oneGenFillFixedFrame(fixedBuilder, meta, buffer.data(), buffer.size(),
+                                                {buffer.data(), payload->size()});
+        const auto copied = oneGenGraphicsFrame(meta, 1, localSource);
+        assert(fixed.frame && !fixed.anomalies.total() && copied);
+        for (const auto* const frame : {&fixed.frame.value(), &*copied}) {
+          const auto& shown = frame->images().front().payload;
+          assert(shown.width == static_cast<int>(rowSamples) && shown.packing == Packing::Packed);
+          assert(shown.stride == static_cast<int>(rowBytes) && shown.pixels.size() == padded.size());
+          assert(std::equal(padded.begin(), padded.end(), shown.pixels.begin()));
+        }
       }
     }
     // Confidence alone is shown as a range; next to an image it is an image as well, in whichever order.
