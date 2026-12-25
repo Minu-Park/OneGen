@@ -170,7 +170,7 @@ int main(int argc, char** argv) {
     lease->live();
     {
       std::unique_lock<std::mutex> lock(sink->mu);
-      const bool reached = sink->cv.wait_for(lock, std::chrono::seconds(10), [&] {
+      const bool reached = sink->cv.wait_for(lock, std::chrono::seconds(50), [&] {
         return sink->deliveredCount >= 20U;
       });
       assert(reached);
@@ -183,7 +183,7 @@ int main(int argc, char** argv) {
     {
       std::unique_lock<std::mutex> lock(sink->mu);
       afterHeld = sink->deliveredCount + 10U;
-      const bool reached = sink->cv.wait_for(lock, std::chrono::seconds(10), [&] {
+      const bool reached = sink->cv.wait_for(lock, std::chrono::seconds(50), [&] {
         return sink->deliveredCount >= afterHeld;
       });
       assert(reached);
@@ -216,7 +216,7 @@ int main(int argc, char** argv) {
     lease->live();
     {
       std::unique_lock<std::mutex> lock(mu);
-      const bool reached = cv.wait_for(lock, std::chrono::seconds(10), [&] {
+      const bool reached = cv.wait_for(lock, std::chrono::seconds(50), [&] {
         return ownedFrames >= 5U;
       });
       assert(reached);

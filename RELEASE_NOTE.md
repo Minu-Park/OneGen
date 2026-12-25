@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Let the producer receive Live images straight into Playground's frame memory, so an image that needs no conversion is not copied any more. Producers that do not accept foreign buffers work as before.
+
 - Give a frame the number that the device reports as its frame index, zero included, and set none without one.
 
 - State X/Y scales and offsets only for a range with a uniform physical grid. Ranges with explicit X/Y from a device that measures in meters or inches, and rectified polar ranges, carried a pitch that did not apply.

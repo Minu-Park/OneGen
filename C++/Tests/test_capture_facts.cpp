@@ -1,5 +1,6 @@
 // What acquisition keeps about the capture of a buffer, against the synthetic GenTL producer.
 // Usage: test_capture_facts <SyntheticGenTL.cti> <M8: incomplete | M16: exposure chunk>
+#include "Internal/FixedBufferSink.h"
 #include "ProducerCoordinator.h"
 
 #include <atomic>
@@ -7,13 +8,58 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <iostream>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 using namespace std::chrono_literals;
 using onegen::producer::Coordinator;
+
+namespace {
+
+/** Takes every buffer in place, looks at what it says, and gives it back at once. */
+class InPlaceSink final : public onegen::detail::FixedBufferSink {
+public:
+  explicit InPlaceSink(std::function<void(const onegen::Frame&, std::size_t)> check) : check_(std::move(check)) {}
+
+  onegen::detail::FixedBufferSet acquire(std::size_t bytes, std::size_t min_count,
+                                         std::function<void(std::size_t)> reuse) override {
+    reuse_ = std::move(reuse);
+    onegen::detail::FixedBufferSet set;
+    set.bytes = (bytes + kPage - 1U) / kPage * kPage;
+    for (std::size_t index = 0; index < min_count; ++index) {
+      storage_.emplace_back(static_cast<std::uint8_t*>(::operator new(set.bytes, std::align_val_t{kPage})));
+      set.buffers.push_back(storage_.back().get());
+    }
+    return set;
+  }
+  bool deliver_fixed(std::size_t index, const onegen::Frame& frame, std::size_t filled,
+                     std::span<const onegen::detail::FixedBufferPart>) override {
+    check_(frame, filled);
+    ++delivered;
+    reuse_(index);
+    return true;
+  }
+  void release() noexcept override { storage_.clear(); }
+
+  std::atomic<int> delivered{0};
+
+private:
+  static constexpr std::size_t kPage = 4096;
+  struct Free {
+    void operator()(std::uint8_t* memory) const noexcept { ::operator delete(memory, std::align_val_t{kPage}); }
+  };
+  std::function<void(const onegen::Frame&, std::size_t)> check_;
+  std::function<void(std::size_t)> reuse_;
+  std::vector<std::unique_ptr<std::uint8_t, Free>> storage_;
+};
+
+}  // namespace
 
 int main(int argc, char** argv) {
   assert(argc == 3);
@@ -31,22 +77,24 @@ int main(int argc, char** argv) {
   auto lease = coordinator.open(found.devices.front());
 
   // The synthetic device states 1 GHz for its time stamps.
-  const auto check = [&](const onegen::Frame& frame) {
+  const auto check = [&](const onegen::Frame& frame, const bool in_place = false) {
     assert(frame.timestamp_present && frame.timestamp_frequency == 1000000000U);
     if (scenario == "M8") {
       assert(frame.buffer_info.incomplete && !frame.exposure_time_us);
       assert(frame.buffer_info.size_filled == 128 && frame.buffer_info.data_size == 256);
       assert(frame.height == 4);
     } else {
-      assert(!frame.buffer_info.incomplete && frame.chunks.size() == 1);
+      assert(!frame.buffer_info.incomplete && frame.chunks.size() == (in_place ? 0U : 1U));
       // Each buffer states its own exposure, so none may keep that of an earlier one.
       assert(frame.exposure_time_us == 1000.0 + static_cast<double>(frame.frame_id));
     }
   };
 
   std::atomic<int> single{0};
+  std::vector<onegen::Frame::ComponentIdentity> components;
   lease->grab_one([&](const onegen::Frame& frame) {
     check(frame);
+    components = frame.components;
     ++single;
   });
   assert(single == 1);
@@ -60,12 +108,27 @@ int main(int argc, char** argv) {
     ++live;
   });
   lease->live();
-  const auto deadline = std::chrono::steady_clock::now() + 5s;
-  while (live < 3) {
-    assert(std::chrono::steady_clock::now() < deadline);
-    std::this_thread::sleep_for(2ms);
-  }
+  // The CTest timeout ends a run in which no frame arrives.
+  while (live < 3) std::this_thread::sleep_for(2ms);
   lease->stop();
+
+  // Live into buffers of the consumer says the same about every buffer as the copied frames do.
+  const auto sink = std::make_shared<InPlaceSink>([&](const onegen::Frame& frame, std::size_t filled) {
+    check(frame, true);
+    assert(filled == frame.buffer_info.size_filled && frame.payload.empty());
+    assert(frame.components.size() == components.size());
+    for (std::size_t index = 0; index < components.size(); ++index)
+      assert(frame.components[index].id == components[index].id
+             && frame.components[index].name == components[index].name);
+  });
+  live = 0;
+  lease->attach_fixed_sink(sink);
+  lease->live();
+  // More than one round through the buffers, so buffers that came back were filled again.
+  while (sink->delivered < 40) std::this_thread::sleep_for(2ms);
+  lease->stop();
+  lease->detach_fixed_sink();
+  assert(live == 0);
   lease->close();
   std::cout << "Capture facts of scenario " << scenario << " passed.\n";
   return 0;

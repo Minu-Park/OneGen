@@ -33,7 +33,13 @@ struct AcquisitionContext {
   std::uint64_t timestamp_frequency = 0;
 };
 
-enum class PinnedExtraction : std::uint8_t { Owned, BorrowedImageOnly, DirectOrOwned };
+enum class PinnedExtraction : std::uint8_t {
+  Owned,
+  BorrowedImageOnly,
+  DirectOrOwned,
+  /** Everything Owned describes, but no chunk bytes are copied: the visitor may keep the buffer itself. */
+  InPlace,
+};
 
 struct PinnedPart {
   const std::uint8_t* base = nullptr;
@@ -57,22 +63,27 @@ public:
   std::span<const std::uint8_t> transport() const noexcept { return transport_; }
   std::span<const PinnedPart> parts() const noexcept { return parts_; }
   bool borrowable() const noexcept { return borrowable_; }
+  GenTL::BUFFER_HANDLE handle() const noexcept { return handle_; }
+  /** The buffer is not queued again after the visit; whoever keeps it queues it. */
+  void keep() noexcept { kept_ = true; }
 
 private:
   friend void visit_pinned_buffer(const AcquisitionContext&, std::uint64_t,
                                   PinnedExtraction, Frame&, PinnedVisitFn, void*);
 
   PinnedBuffer(Frame& metadata, std::span<const std::uint8_t> transport,
-               std::span<const PinnedPart> parts, bool borrowable) noexcept
-      : metadata_(&metadata), transport_(transport), parts_(parts), borrowable_(borrowable) {}
+               std::span<const PinnedPart> parts, bool borrowable, GenTL::BUFFER_HANDLE handle) noexcept
+      : metadata_(&metadata), transport_(transport), parts_(parts), borrowable_(borrowable), handle_(handle) {}
 
   Frame* metadata_ = nullptr;
   std::span<const std::uint8_t> transport_;
   std::span<const PinnedPart> parts_;
   bool borrowable_ = false;
+  GenTL::BUFFER_HANDLE handle_ = nullptr;
+  bool kept_ = false;
 };
 
-/** EventGetData -> requeue guard -> describe -> visit -> explicit requeue using caller scratch. */
+/** EventGetData -> requeue guard -> describe -> visit -> requeue unless kept, using caller scratch. */
 void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeout_ms,
                          PinnedExtraction extraction, Frame& scratch, PinnedVisitFn visit,
                          void* user);

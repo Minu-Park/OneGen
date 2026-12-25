@@ -1944,7 +1944,6 @@ OneGenConversion oneGenFillFixedFrame(
   };
   if (!buffer || buffer_bytes == 0U || (used_bytes == 0U && parts.empty()))
     return reject("empty fixed buffer payload");
-  if (source.buffer_info.incomplete) return reject("incomplete fixed buffer payload");
 
   const auto* const bufStart = static_cast<const std::uint8_t*>(buffer);
   const auto bufAddr = reinterpret_cast<std::uintptr_t>(bufStart);
@@ -2027,7 +2026,7 @@ OneGenConversion oneGenFillFixedFrame(
     return true;
   };
 
-  // Multi-part fixed buffer (Note 3): aligned unconverted 2D image parts stay IN PLACE inside
+  // Multi-part fixed buffer: aligned unconverted 2D image parts stay IN PLACE inside
   // the announced buffer; only non-direct / range / confidence parts are copied onto the same builder.
   if (!parts.empty()) {
     const auto groupOf = [&](const onegen::Frame::Part& part) {

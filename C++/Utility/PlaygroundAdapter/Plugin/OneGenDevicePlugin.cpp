@@ -662,23 +662,10 @@ struct CameraDevice::FixedSink final : public detail::FixedBufferSink
         auto builder = device_.frameBuilder(buffers_, buffer_index);
         const OneGenConversion conversion = oneGenFillFixedFrame(
             builder, metadata, ptr, buffers_.bytes(), filled_bytes, partViews, device_.camera_);
-        if (conversion.frame)
-        {
-            if (conversion.anomalies.total() != 0U)
-                device_.log(playground::LogLevel::Warning, "The frame did not match its description and was fitted.");
-            if (!conversion.rejection.empty())
-                device_.log(playground::LogLevel::Warning,
-                            "The frame is shown without its rejected parts: " + conversion.rejection);
-            // Valid frame passed to deliver(): Playground invokes reuse(buffer_index) exactly once.
-            (void)device_.deliver(conversion.frame, 0U);
-            return true;
-        }
-        // Not a valid fixed-buffer frame: do not claim ownership; caller requeues immediately.
-        if (conversion.rejection.empty())
-        {
-            (void)device_.deliver(conversion.frame, 0U);
-        }
-        return false;
+        // deliver() of a valid frame makes Playground call reuse(buffer_index) once; the stream queues every
+        // other buffer again itself.
+        device_.handleConversion(conversion, metadata);
+        return static_cast<bool>(conversion.frame);
     }
 
     void release() noexcept override
@@ -755,7 +742,8 @@ void CameraDevice::handleConversion(const OneGenConversion& conversion, const Fr
             std::ostringstream detail;
             detail << "Frame rejected: " << reason << "; PFNC 0x" << std::hex << source.pixel_format << std::dec
                    << ", " << source.width << 'x' << source.height << ", stride " << source.stride
-                   << ", payload " << source.payload.size() << " bytes";
+                   << ", payload " << (source.payload.empty() ? source.buffer_info.size_filled : source.payload.size())
+                   << " bytes";
             reason = detail.str();
         }
         frameFailed(reason);

@@ -1529,16 +1529,21 @@ int main()
     assert(mono12Img.pixels[0] == 0x23U && mono12Img.pixels[5] == 0x07U);
     assert(mono12Img.pixels[6] == 0x00U && mono12Img.pixels[7] == 0x00U); // Short-payload tail cleared!
 
-    // Incomplete fixed frame is rejected without publishing leftover bytes.
+    // An incomplete fixed frame is shown in place like a copied one: marked, and cleared behind the received bytes.
     GraphicsFrameBuilder incompleteBuilder(localSource);
     std::uint8_t* const incBuf = incompleteBuilder.reserve(16U);
     assert(incBuf);
     onegen::Frame incMeta = mono12Meta;
     incMeta.buffer_info.incomplete = true;
     const auto incConv = oneGenFillFixedFrame(incompleteBuilder, incMeta, incBuf, 16U, 6U);
-    assert(!incConv.frame && !incConv.rejection.empty());
+    assert(incConv.frame && incConv.rejection.empty());
+    const GraphicsImage& incImg = incConv.frame.value().firstImage()->payload;
+    assert(incImg.pixels.data() == incBuf);
+    assert(std::all_of(incImg.pixels.data() + 6, incImg.pixels.data() + 16, [](std::uint8_t byte) { return byte == 0U; }));
+    const auto* const incMark = incConv.frame.value().firstImage()->capture.attributes.find("incomplete");
+    assert(incMark && incMark->integer == 1);
 
-    // Point B + C: Big-endian multi-byte fixed frame converts cleanly via one-copy fallback
+    // Big-endian multi-byte fixed frame converts cleanly via one-copy fallback
     // without touching the fixed buffer bytes.
     class FixedTestSource final : public GraphicsFrameContextSource {
     public:
@@ -1587,11 +1592,11 @@ int main()
     const auto beConv = oneGenFillFixedFrame(beBuilder, beMeta, beFixed.data(), beFixed.size(), 8U);
     assert(beConv.frame);
     const GraphicsImage& beImg = beConv.frame.value().firstImage()->payload;
-    assert(beImg.pixels.data() != beFixed.data()); // Converted via Point B fallback!
+    assert(beImg.pixels.data() != beFixed.data()); // Converted into ordinary frame memory.
     assert(beImg.pixels[0] == 0x34U && beImg.pixels[1] == 0x12U);
     assert(beFixed.data()[0] == 0x12U && beFixed.data()[1] == 0x34U); // Fixed buffer untouched!
 
-    // Note 3: Multipart fixed buffer keeps an aligned unconverted 2D image part IN PLACE!
+    // A multipart fixed buffer keeps an aligned unconverted 2D image part IN PLACE!
     FixedTestSource mpFixed(256U);
     for (std::size_t i = 0U; i < 16U; ++i) mpFixed.data()[i] = static_cast<std::uint8_t>(0x50U + i);
     onegen::Frame mpMeta;
