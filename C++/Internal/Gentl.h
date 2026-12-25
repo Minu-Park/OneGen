@@ -69,6 +69,7 @@ struct Gentl {
   OG_GENTL_SYMS(OG_DECL)
 #undef OG_DECL
 
+  GenTL::PDSAnnounceBuffer DSAnnounceBuffer = nullptr;
   GenTL::PDSGetNumBufferParts DSGetNumBufferParts = nullptr;
   GenTL::PDSGetBufferPartInfo DSGetBufferPartInfo = nullptr;
   GenTL::PDSGetBufferChunkData DSGetBufferChunkData = nullptr;

@@ -118,3 +118,18 @@ struct OneGenConversion {
     GraphicsFrameBuilder& builder, const onegen::Frame& source,
     std::uint8_t* reserved, std::size_t reserved_bytes, std::size_t used_bytes,
     const GraphicsCamera& camera = {});
+
+/** @brief True when PFNC @p pfnc is a direct, non-packed 2D layout stored unchanged in a fixed buffer. */
+[[nodiscard]] bool oneGenSupportsFixedBufferPixelFormat(std::uint64_t pfnc) noexcept;
+
+/**
+ * @brief Completes a zero-copy 2D frame already written by the producer into a fixed buffer.
+ *
+ * Returns a valid published frame only when the pixel format, endianness and geometry fit the
+ * fixed buffer without conversion. Short payloads and row padding are cleared in place by the
+ * builder; incomplete or non-fitting layouts are rejected without falling back to a 1-D raw row.
+ */
+[[nodiscard]] OneGenConversion oneGenFillFixedFrame(
+    GraphicsFrameBuilder& builder, const onegen::Frame& source,
+    void* buffer, std::size_t buffer_bytes, std::size_t used_bytes,
+    const GraphicsCamera& camera = {});

@@ -164,11 +164,20 @@ struct PartData {
 
 struct BufferData {
   std::vector<std::uint8_t> storage;
+  std::uint8_t* external_base = nullptr;
+  std::size_t external_capacity = 0;
   void* user = nullptr;
   bool queued = false;
   bool ready = false;
   bool acquiring = false;
   bool revoked = false;
+
+  std::uint8_t* data_ptr() noexcept {
+    return external_base ? external_base : storage.data();
+  }
+  std::size_t data_capacity() const noexcept {
+    return external_base ? external_capacity : storage.size();
+  }
 
   std::size_t capacity = 0;
   std::size_t size_filled = 0;
@@ -822,8 +831,12 @@ void resetFrame(BufferData& buffer) {
 }
 
 void fillPattern(BufferData& buffer, std::uint64_t frame) {
-  for (std::size_t index = 0; index < buffer.storage.size(); ++index)
-    buffer.storage[index] = static_cast<std::uint8_t>((frame * 37 + index * 13) & 0xff);
+  std::uint8_t* const dst = buffer.data_ptr();
+  const std::size_t limit = buffer.external_base
+      ? std::min(buffer.size_filled, buffer.external_capacity)
+      : buffer.storage.size();
+  for (std::size_t index = 0; index < limit; ++index)
+    dst[index] = static_cast<std::uint8_t>((frame * 37 + index * 13) & 0xff);
 }
 
 void fillFrame(BufferData& buffer, std::uint64_t frame, std::uint32_t device = 0) {
@@ -859,9 +872,17 @@ void fillFrame(BufferData& buffer, std::uint64_t frame, std::uint32_t device = 0
     buffer.image_offset = g_format_override.image_offset;
     buffer.size_filled = filled;
     buffer.data_size = filled;
-    buffer.capacity = filled + 64;
+    if (buffer.external_base) {
+      buffer.capacity = buffer.external_capacity;
+      if (buffer.size_filled > buffer.capacity) {
+        buffer.size_filled = buffer.capacity;
+        buffer.data_size = buffer.capacity;
+      }
+    } else {
+      buffer.capacity = filled + 64;
+      buffer.storage.assign(buffer.capacity, 0);
+    }
     buffer.pixel_endianness = g_format_override.endianness;
-    buffer.storage.assign(buffer.capacity, 0);
     fillPattern(buffer, frame);
     return;
   }
@@ -875,8 +896,16 @@ void fillFrame(BufferData& buffer, std::uint64_t frame, std::uint32_t device = 0
     buffer.payload_type = payload;
     buffer.size_filled = filled;
     buffer.data_size = filled;
-    buffer.capacity = capacity;
-    buffer.storage.assign(capacity, 0);
+    if (buffer.external_base) {
+      buffer.capacity = buffer.external_capacity;
+      if (buffer.size_filled > buffer.capacity) {
+        buffer.size_filled = buffer.capacity;
+        buffer.data_size = buffer.capacity;
+      }
+    } else {
+      buffer.capacity = capacity;
+      buffer.storage.assign(capacity, 0);
+    }
     fillPattern(buffer, frame);
   };
 
@@ -966,7 +995,8 @@ void fillFrame(BufferData& buffer, std::uint64_t frame, std::uint32_t device = 0
       buffer.contains_chunk = true;
       buffer.chunks.push_back({0xE1, 256, 8});
       const double exposure = 1000.0 + static_cast<double>(frame);
-      std::memcpy(buffer.storage.data() + 256, &exposure, sizeof(exposure));
+      if (buffer.data_capacity() >= 256 + sizeof(exposure))
+        std::memcpy(buffer.data_ptr() + 256, &exposure, sizeof(exposure));
       break;
     }
     case Scenario::PlanarPartial: {
@@ -1743,6 +1773,28 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE DevClose(DEV_HANDLE device) {
   return GC_ERR_SUCCESS;
 }
 
+TEST_EXPORT GC_ERROR GC_CALLTYPE DSAnnounceBuffer(DS_HANDLE stream, void* base, std::size_t size,
+                                                  void* user, BUFFER_HANDLE* buffer) {
+  std::lock_guard lock(g_mutex);
+  if (!stream || !base || !size || !buffer) return GC_ERR_INVALID_PARAMETER;
+  if (const char* refuse = std::getenv("ONEGEN_SYNTHETIC_REFUSE_ANNOUNCE");
+      refuse && std::string_view(refuse) == "1") {
+    return GC_ERR_NOT_IMPLEMENTED;
+  }
+  auto& state = deviceData(static_cast<DsHandle*>(stream)->id);
+  if (!state.open) return GC_ERR_INVALID_HANDLE;
+  auto value = std::make_unique<BufferData>();
+  value->external_base = static_cast<std::uint8_t*>(base);
+  value->external_capacity = size;
+  value->capacity = size;
+  value->user = user;
+  auto* handle = value.get();
+  state.stream.buffers.push_back(std::move(value));
+  ++state.stream.announced;
+  *buffer = handle;
+  return GC_ERR_SUCCESS;
+}
+
 TEST_EXPORT GC_ERROR GC_CALLTYPE DSAllocAndAnnounceBuffer(DS_HANDLE stream, std::size_t size,
                                                            void* user, BUFFER_HANDLE* buffer) {
   std::lock_guard lock(g_mutex);
@@ -1906,7 +1958,7 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE DSRevokeBuffer(DS_HANDLE stream, BUFFER_HANDLE 
   if (!stream || !buffer) return GC_ERR_INVALID_PARAMETER;
   auto& state = deviceData(static_cast<DsHandle*>(stream)->id).stream;
   auto* value = static_cast<BufferData*>(buffer);
-  if (base) *base = value->storage.data();
+  if (base) *base = value->data_ptr();
   if (user) *user = value->user;
   value->revoked = true;
   value->queued = false;
@@ -1928,7 +1980,7 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE DSGetBufferInfo(DS_HANDLE stream, BUFFER_HANDLE
   if (!stream || !buffer) return GC_ERR_INVALID_PARAMETER;
   auto& value = *static_cast<BufferData*>(buffer);
   switch (command) {
-    case BUFFER_INFO_BASE: return give(type, out, size, INFO_DATATYPE_PTR, static_cast<void*>(value.storage.data()));
+    case BUFFER_INFO_BASE: return give(type, out, size, INFO_DATATYPE_PTR, static_cast<void*>(value.data_ptr()));
     case BUFFER_INFO_SIZE: return give(type, out, size, INFO_DATATYPE_SIZET, value.capacity);
     case BUFFER_INFO_USER_PTR: return give(type, out, size, INFO_DATATYPE_PTR, value.user);
     case BUFFER_INFO_TIMESTAMP:
@@ -2012,7 +2064,7 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE DSGetBufferPartInfo(DS_HANDLE stream, BUFFER_HA
   switch (command) {
     case BUFFER_PART_INFO_BASE:
       return give(type, out, size, INFO_DATATYPE_PTR,
-                  static_cast<void*>(value.storage.data() + part.offset));
+                  static_cast<void*>(value.data_ptr() + part.offset));
     case BUFFER_PART_INFO_DATA_SIZE: return give(type, out, size, INFO_DATATYPE_SIZET, part.size);
     case BUFFER_PART_INFO_DATA_TYPE: return give(type, out, size, INFO_DATATYPE_SIZET, part.data_type);
     case BUFFER_PART_INFO_DATA_FORMAT: return give(type, out, size, INFO_DATATYPE_UINT64, part.data_format);

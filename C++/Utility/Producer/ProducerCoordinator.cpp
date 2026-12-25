@@ -189,6 +189,8 @@ void Lease::close() {
       camera_->stop();
     } catch (...) { failure = std::current_exception(); }
     detail::set_direct_frame_sink(*camera_, {});
+    detail::set_fixed_buffer_sink(*camera_, {});
+    fixed_sink_.reset();
     if (sink_) {
       sink_->set_frame_callback({});
       sink_->set_error_callback({});
@@ -406,6 +408,11 @@ void Lease::grab_one(const FrameFn& deliver) {
 void Lease::live() {
   std::lock_guard lock(producer_->mutex);
   auto& opened = camera();
+  if (fixed_sink_) {
+    detail::set_fixed_buffer_sink(opened, fixed_sink_);
+  } else {
+    detail::set_fixed_buffer_sink(opened, {});
+  }
   if (sink_) {
     detail::set_direct_frame_sink(opened, sink_);
     sink_->resume();
@@ -498,6 +505,19 @@ void Lease::detach_lease_sink() {
   sink_->set_frame_callback({});
   sink_->set_error_callback({});
   sink_.reset();
+}
+
+void Lease::attach_fixed_sink(std::shared_ptr<detail::FixedBufferSink> sink) {
+  std::lock_guard lock(producer_->mutex);
+  if (closed_.load()) return;
+  fixed_sink_ = std::move(sink);
+}
+
+void Lease::detach_fixed_sink() {
+  std::lock_guard lock(producer_->mutex);
+  if (!fixed_sink_) return;
+  if (!closed_.load()) detail::set_fixed_buffer_sink(*camera_, {});
+  fixed_sink_.reset();
 }
 
 std::shared_ptr<const DirectLeaseSink> Lease::lease_sink() const {

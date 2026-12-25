@@ -16,7 +16,9 @@ class Camera;
 
 namespace detail {
 class DirectFrameSink;
+class FixedBufferSink;
 void set_direct_frame_sink(Camera& camera, std::shared_ptr<DirectFrameSink> sink);
+void set_fixed_buffer_sink(Camera& camera, std::shared_ptr<FixedBufferSink> sink);
 }  // namespace detail
 
 class Camera {
@@ -84,6 +86,7 @@ private:
   void open_impl(std::string_view query, std::string_view producer, std::string_view interface_id);
   friend class OneGen;
   friend void detail::set_direct_frame_sink(Camera&, std::shared_ptr<detail::DirectFrameSink>);
+  friend void detail::set_fixed_buffer_sink(Camera&, std::shared_ptr<detail::FixedBufferSink>);
   explicit Camera(OneGen* owner);
   struct Impl;
   std::unique_ptr<Impl> impl_;

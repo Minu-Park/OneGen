@@ -130,6 +130,7 @@ private:
     void watchCamera();
     void applyAcquisitionMode(bool single);
     void configureDirectSink();
+    void configureFixedSink();
     void runSingle();
     /** Stops the lease and joins the Single. Returns why the camera did not stop cleanly, or nothing. */
     [[nodiscard]] std::string endAcquisition();
@@ -138,6 +139,9 @@ private:
     void handleConversion(const OneGenConversion& conversion, const Frame& source);
     void showError(const std::string& message, bool clear);
     [[nodiscard]] InterfaceDevice* interfaceDevice();
+
+    struct FixedSink;
+    std::shared_ptr<FixedSink> fixedSink_;
 
     std::shared_ptr<SharedState> shared_;
     DeviceInfo device_;

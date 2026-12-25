@@ -8,6 +8,7 @@
 #include "Internal/StageLog.h"
 #include "Internal/OneGenImpl.h"
 #include "Internal/FramePayload.h"
+#include "Internal/FixedBufferSink.h"
 #include "Internal/PinnedAcquisition.h"
 #include "Internal/CoordinateFormat.h"
 #include "Internal/Scan3dGeometry.h"
@@ -250,7 +251,20 @@ struct Camera::Impl {
   ErrorFn on_error;
   LiveEndedFn on_live_ended;
   std::shared_ptr<detail::DirectFrameSink> direct_sink;
+  std::shared_ptr<detail::FixedBufferSink> fixed_sink;
   std::mutex callback_mu;
+
+  struct FixedStreamState {
+    Gentl* gentl = nullptr;
+    GenTL::DS_HANDLE stream = nullptr;
+    std::vector<GenTL::BUFFER_HANDLE> handles;
+    std::vector<void*> bases;
+    std::size_t buffer_bytes = 0;
+    std::mutex mu;
+    bool active = true;
+    std::shared_ptr<detail::FixedBufferSink> sink;
+  };
+  std::shared_ptr<FixedStreamState> fixed_state;
 
   Gentl* g = nullptr;
   GenTL::IF_HANDLE hif = nullptr;
@@ -314,8 +328,11 @@ struct Camera::Impl {
   std::chrono::steady_clock::time_point silent_since;
   /** Set by Camera::lost(). Atomic because a stop on another thread asks for it. */
   std::atomic<bool> lost{false};
+  void open_stream_handle();
+  bool try_prepare_fixed_stream(const std::shared_ptr<detail::FixedBufferSink>& sink);
+  void revoke_fixed_buffers(bool allow_release_on_close = false);
   void prepare_stream();
-  void start_stream(uint64_t n_frames);
+  void start_stream(uint64_t n_frames, bool allow_fixed = false);
   std::size_t payload_size();
   Frame grab_one(uint64_t timeout_ms);
   detail::AcquisitionContext context();
@@ -747,7 +764,8 @@ std::string Camera::Impl::stop_acquisition() {
   });
   timing.mark("AcquisitionStop-and-DSStopAcquisition");
   const bool flushed = attempt("DSFlushQueue", [this] {
-    g->check(g->DSFlushQueue(hds, GenTL::ACQ_QUEUE_ALL_TO_INPUT), "DSFlushQueue");
+    const auto mode = fixed_state ? GenTL::ACQ_QUEUE_ALL_DISCARD : GenTL::ACQ_QUEUE_ALL_TO_INPUT;
+    g->check(g->DSFlushQueue(hds, mode), "DSFlushQueue");
   });
   timing.mark("DSFlushQueue");
   const bool unregistered = !hev || attempt("GCUnregisterEvent", [this] {
@@ -756,6 +774,7 @@ std::string Camera::Impl::stop_acquisition() {
   hev = nullptr;
   acquiring = false;
   stream_stuck = !stopped || !flushed || !unregistered;
+  if (fixed_state) revoke_fixed_buffers(false);
   timing.mark("event-unregister");
   attempt("TLParamsLocked", [this] { set_locked(0); });
   timing.mark("unlock-parameters");
@@ -779,16 +798,59 @@ void Camera::Impl::release_stream() {
     hev = nullptr;
   }
   g->DSFlushQueue(hds, GenTL::ACQ_QUEUE_ALL_DISCARD);
-  for (size_t i = 0; i < nbuf; ++i) {
-    GenTL::BUFFER_HANDLE b = nullptr;
-    if (g->DSGetBufferID(hds, 0, &b) == GenTL::GC_ERR_SUCCESS)
-      g->DSRevokeBuffer(hds, b, nullptr, nullptr);
+  if (fixed_state) {
+    revoke_fixed_buffers(true);
+  } else {
+    for (size_t i = 0; i < nbuf; ++i) {
+      GenTL::BUFFER_HANDLE b = nullptr;
+      if (g->DSGetBufferID(hds, 0, &b) == GenTL::GC_ERR_SUCCESS)
+        g->DSRevokeBuffer(hds, b, nullptr, nullptr);
+    }
+    nbuf = 0;
+    buffer_capacity = 0;
   }
-  nbuf = 0;
-  buffer_capacity = 0;
   g->DSClose(hds);
   hds = nullptr;
+  if (fixed_state) {
+    // Stream is now closed; release any retained consumer buffers safely.
+    auto sink = std::move(fixed_state->sink);
+    fixed_state.reset();
+    if (sink) sink->release();
+  }
   stream_stuck = false;
+}
+
+void Camera::Impl::revoke_fixed_buffers(const bool allow_release_on_close) {
+  if (!fixed_state) return;
+  {
+    std::lock_guard<std::mutex> lock(fixed_state->mu);
+    fixed_state->active = false;
+  }
+  bool all_revoked = true;
+  if (g && hds) {
+    g->DSFlushQueue(hds, GenTL::ACQ_QUEUE_ALL_DISCARD);
+    for (auto& handle : fixed_state->handles) {
+      if (!handle) continue;
+      if (g->DSRevokeBuffer(hds, handle, nullptr, nullptr) == GenTL::GC_ERR_SUCCESS) {
+        handle = nullptr;
+      } else {
+        all_revoked = false;
+      }
+    }
+  }
+  if (all_revoked || allow_release_on_close) {
+    nbuf = 0;
+    buffer_capacity = 0;
+    auto sink = std::move(fixed_state->sink);
+    fixed_state.reset();
+    if (all_revoked && sink) sink->release();
+    else if (!all_revoked && sink) {
+      // Keep sink until DSClose in release_stream().
+      fixed_state = std::make_shared<FixedStreamState>();
+      fixed_state->active = false;
+      fixed_state->sink = std::move(sink);
+    }
+  }
 }
 
 void Camera::close() {
@@ -829,12 +891,8 @@ void Camera::close() {
   impl_->open_key.clear();
 }
 
-void Camera::Impl::prepare_stream() {
-  ConnectTiming timing("stream-prepare");
-  if (!opened || !g) throw Error("stream: camera not open");
-  if (stream_stuck && !acquiring) release_stream();
+void Camera::Impl::open_stream_handle() {
   if (hds) return;
-
   uint32_t ns = 0;
   g->check(g->DevGetNumDataStreams(hdev, &ns), "DevGetNumDataStreams");
   if (ns == 0) throw Error("no data streams");
@@ -844,17 +902,138 @@ void Camera::Impl::prepare_stream() {
   g->check(g->DevGetDataStreamID(hdev, stream_index, dsid, &dsn), "DevGetDataStreamID");
   stream_id = dsid;
   g->check(g->DevOpenDataStream(hdev, dsid, &hds), "DevOpenDataStream");
-  timing.mark("DevOpenDataStream");
   try { load_module(stream_features, *g, hds, "Data Stream"); } catch (...) {}
-  timing.mark("Data-Stream-XML");
   try_set_bool(stream_features, "AutoPacketSize", true);
   try_execute(stream_features, "ProbePacketSize");
-  timing.mark("AutoPacketSize-and-ProbePacketSize");
   try_set_bool(stream_features, "EnableResend", true);
+  snapshot_scan3d_geometry();
+}
+
+bool Camera::Impl::try_prepare_fixed_stream(const std::shared_ptr<detail::FixedBufferSink>& sink) {
+  if (!sink || !opened || !g || !g->DSAnnounceBuffer) return false;
+
+  // Check current format and chunk mode before opening or requesting fixed buffers.
+  std::uint64_t pfnc = 0;
+  if (auto node = features.find("PixelFormat"); node.valid() && node.is_readable()) {
+    try { pfnc = static_cast<std::uint64_t>(node.get_enum_value()); } catch (...) {}
+  }
+  bool chunk_mode = false;
+  if (auto node = features.find("ChunkModeActive");
+      node.valid() && node.kind() == NodeKind::Boolean && node.is_readable()) {
+    try { chunk_mode = node.get_bool(); } catch (...) {}
+  }
+  if (!sink->eligible_for_fixed(pfnc, chunk_mode)) return false;
+
+  // Always start from a clean stream when announcing consumer fixed buffers so no old
+  // producer-allocated buffers remain mixed into the queue.
+  if (hds && (nbuf > 0 || stream_stuck)) release_stream();
+  open_stream_handle();
+
+  std::size_t alignment = 1;
+  {
+    GenTL::INFO_DATATYPE t = GenTL::INFO_DATATYPE_UNKNOWN;
+    std::size_t sz = sizeof(alignment);
+    if (g->DSGetInfo(hds, GenTL::STREAM_INFO_BUF_ALIGNMENT, &t, &alignment, &sz) != GenTL::GC_ERR_SUCCESS
+        || alignment == 0) {
+      alignment = 1;
+    }
+  }
+  if (alignment > 4096U) return false;
+
+  const std::size_t payload = payload_size();
+  std::size_t min_buf = acquisition_buffer_count;
+  {
+    GenTL::INFO_DATATYPE t = GenTL::INFO_DATATYPE_UNKNOWN;
+    std::size_t sz = sizeof(min_buf);
+    if (g->DSGetInfo(hds, GenTL::STREAM_INFO_BUF_ANNOUNCE_MIN, &t, &min_buf, &sz)
+        != GenTL::GC_ERR_SUCCESS) {
+      min_buf = acquisition_buffer_count;
+    }
+    if (min_buf < acquisition_buffer_count) min_buf = acquisition_buffer_count;
+  }
+
+  auto state = std::make_shared<FixedStreamState>();
+  state->gentl = g;
+  state->stream = hds;
+  state->sink = sink;
+
+  std::weak_ptr<FixedStreamState> weak_state(state);
+  auto acquired = sink->acquire(payload, min_buf, [weak_state](const std::size_t index) {
+    const auto live = weak_state.lock();
+    if (!live) return;
+    std::lock_guard<std::mutex> lock(live->mu);
+    if (!live->active || !live->gentl || !live->stream || index >= live->handles.size()) return;
+    if (!live->handles[index]) return;
+    (void)live->gentl->DSQueueBuffer(live->stream, live->handles[index]);
+  });
+
+  if (acquired.buffers.empty() || acquired.buffers.size() < min_buf || acquired.bytes < payload) {
+    if (!acquired.buffers.empty()) sink->release();
+    return false;
+  }
+
+  // Verify alignment of every fixed buffer before announcing any to the producer.
+  for (void* const ptr : acquired.buffers) {
+    if (!ptr || (reinterpret_cast<std::uintptr_t>(ptr) % alignment) != 0U) {
+      sink->release();
+      return false;
+    }
+  }
+
+  try_set_int(stream_features, "MaxNumBuffer", static_cast<std::int64_t>(acquired.buffers.size()));
+  state->buffer_bytes = acquired.bytes;
+  state->bases = acquired.buffers;
+  state->handles.assign(acquired.buffers.size(), nullptr);
+
+  bool ok = true;
+  for (std::size_t i = 0; i < acquired.buffers.size(); ++i) {
+    GenTL::BUFFER_HANDLE handle = nullptr;
+    void* const user_tag = reinterpret_cast<void*>(static_cast<std::uintptr_t>(i) + 1U);
+    if (g->DSAnnounceBuffer(hds, acquired.buffers[i], acquired.bytes, user_tag, &handle)
+            != GenTL::GC_ERR_SUCCESS
+        || !handle) {
+      ok = false;
+      break;
+    }
+    state->handles[i] = handle;
+    if (g->DSQueueBuffer(hds, handle) != GenTL::GC_ERR_SUCCESS) {
+      ok = false;
+      break;
+    }
+  }
+
+  if (!ok) {
+    {
+      std::lock_guard<std::mutex> lock(state->mu);
+      state->active = false;
+    }
+    g->DSFlushQueue(hds, GenTL::ACQ_QUEUE_ALL_DISCARD);
+    for (auto& handle : state->handles) {
+      if (handle) g->DSRevokeBuffer(hds, handle, nullptr, nullptr);
+      handle = nullptr;
+    }
+    state->sink.reset();
+    sink->release();
+    // Producer refused external buffers: fall back silently to producer-allocated buffers.
+    return false;
+  }
+
+  fixed_state = std::move(state);
+  nbuf = fixed_state->handles.size();
+  buffer_capacity = acquired.bytes;
+  return true;
+}
+
+void Camera::Impl::prepare_stream() {
+  ConnectTiming timing("stream-prepare");
+  if (!opened || !g) throw Error("stream: camera not open");
+  if (stream_stuck && !acquiring) release_stream();
+  if (hds && nbuf > 0) return;
+
+  open_stream_handle();
+  timing.mark("DevOpenDataStream-and-settings");
   try_set_int(stream_features, "MaxNumBuffer",
               static_cast<std::int64_t>(acquisition_buffer_count));
-
-  snapshot_scan3d_geometry();
 
   const auto payload = payload_size();
   buffer_capacity = payload;
@@ -920,12 +1099,19 @@ std::size_t Camera::Impl::payload_size() {
   return payload;
 }
 
-void Camera::Impl::start_stream(uint64_t n_frames) {
+void Camera::Impl::start_stream(uint64_t n_frames, const bool allow_fixed) {
   stop_error.clear();
-  prepare_stream();
-  if (payload_size() > buffer_capacity) {
-    release_stream();
+  bool announced_fixed = false;
+  if (allow_fixed && fixed_sink) {
+    announced_fixed = try_prepare_fixed_stream(fixed_sink);
+  }
+  if (!announced_fixed) {
+    if (fixed_state) revoke_fixed_buffers(false);
     prepare_stream();
+    if (payload_size() > buffer_capacity) {
+      release_stream();
+      prepare_stream();
+    }
   }
   snapshot_scan3d_geometry();
   set_locked(1);
@@ -983,6 +1169,10 @@ namespace detail {
 void set_direct_frame_sink(Camera& camera, std::shared_ptr<DirectFrameSink> sink) {
   std::lock_guard<std::mutex> lock(camera.impl_->acq_mu);
   camera.impl_->direct_sink = std::move(sink);
+}
+void set_fixed_buffer_sink(Camera& camera, std::shared_ptr<FixedBufferSink> sink) {
+  std::lock_guard<std::mutex> lock(camera.impl_->acq_mu);
+  camera.impl_->fixed_sink = std::move(sink);
 }
 }  // namespace detail
 
@@ -1565,7 +1755,7 @@ void Camera::live() {
   std::lock_guard<std::mutex> lk(impl_->acq_mu);
   if (impl_->acquiring) throw Error("live: acquisition is active");
   try {
-    impl_->start_stream(GENTL_INFINITE);
+    impl_->start_stream(GENTL_INFINITE, /*allow_fixed=*/true);
   } catch (...) {
     impl_->release_stream();
     throw;
@@ -1575,7 +1765,8 @@ void Camera::live() {
   impl_->live = true;
   try {
     auto direct_sink = impl_->direct_sink;
-    impl_->live_thread = std::thread([this, direct_sink] {
+    auto active_fixed = impl_->fixed_state;
+    impl_->live_thread = std::thread([this, direct_sink, active_fixed] {
       bool error_reported = false;
       const auto report_error = [&](const std::string_view message) {
         if (error_reported) return;
@@ -1601,12 +1792,181 @@ void Camera::live() {
         } catch (...) {
         }
       };
+      const auto requeue_fixed = [&](const std::size_t index) {
+        if (!active_fixed) return;
+        std::lock_guard<std::mutex> lock(active_fixed->mu);
+        if (!active_fixed->active || !active_fixed->gentl || !active_fixed->stream
+            || index >= active_fixed->handles.size() || !active_fixed->handles[index])
+          return;
+        const auto err = active_fixed->gentl->DSQueueBuffer(
+            active_fixed->stream, active_fixed->handles[index]);
+        if (err != GenTL::GC_ERR_SUCCESS && !impl_->stop_live.load())
+          active_fixed->gentl->fail("DSQueueBuffer", err);
+      };
       Frame direct_scratch;
       Frame fallback;
       while (!impl_->stop_live.load()) {
         try {
           Frame f;
-          if (direct_sink) {
+          if (active_fixed && active_fixed->sink) {
+            const auto ctx = impl_->context();
+            GenTL::EVENT_NEW_BUFFER_DATA data{};
+            std::size_t size = sizeof(data);
+            const auto err = ctx.gentl->EventGetData(ctx.new_buffer_event, &data, &size, 500);
+            if (err == GenTL::GC_ERR_TIMEOUT) continue;
+            if (err != GenTL::GC_ERR_SUCCESS) ctx.gentl->fail("EventGetData", err);
+            if (!data.BufferHandle) throw Error("grab: null buffer handle");
+
+            // Resolve announced buffer index via USER_PTR fast path, with handle lookup fallback.
+            std::size_t buffer_index = active_fixed->handles.size();
+            const auto user_tag = static_cast<std::uintptr_t>(
+                buffer_info(ctx.gentl, ctx.stream, data.BufferHandle, GenTL::BUFFER_INFO_USER_PTR));
+            if (user_tag >= 1U && user_tag <= active_fixed->handles.size()
+                && active_fixed->handles[user_tag - 1U] == data.BufferHandle) {
+              buffer_index = user_tag - 1U;
+            } else {
+              for (std::size_t i = 0; i < active_fixed->handles.size(); ++i) {
+                if (active_fixed->handles[i] == data.BufferHandle) {
+                  buffer_index = i;
+                  break;
+                }
+              }
+            }
+            if (buffer_index >= active_fixed->handles.size()) {
+              (void)ctx.gentl->DSQueueBuffer(ctx.stream, data.BufferHandle);
+              continue;
+            }
+
+            // Requeue on any exception before deliver_fixed() takes ownership.
+            struct FixedRequeueGuard {
+              std::function<void()> fn;
+              bool armed = true;
+              ~FixedRequeueGuard() { if (armed && fn) { try { fn(); } catch (...) {} } }
+            } guard{[&] { requeue_fixed(buffer_index); }};
+
+            detail::reset_reusable_frame(direct_scratch);
+            auto u64 = [&](GenTL::BUFFER_INFO_CMD cmd) {
+              return buffer_info(ctx.gentl, ctx.stream, data.BufferHandle, cmd);
+            };
+            direct_scratch.buffer_info.capacity = static_cast<std::size_t>(u64(GenTL::BUFFER_INFO_SIZE));
+            direct_scratch.buffer_info.size_filled = static_cast<std::size_t>(u64(GenTL::BUFFER_INFO_SIZE_FILLED));
+            direct_scratch.buffer_info.data_size = static_cast<std::size_t>(u64(GenTL::BUFFER_INFO_DATA_SIZE));
+            direct_scratch.buffer_info.image_offset = static_cast<std::size_t>(u64(GenTL::BUFFER_INFO_IMAGEOFFSET));
+            direct_scratch.buffer_info.y_padding = static_cast<std::size_t>(u64(GenTL::BUFFER_INFO_YPADDING));
+            direct_scratch.buffer_info.delivered_image_height = static_cast<std::uint32_t>(
+                u64(GenTL::BUFFER_INFO_DELIVERED_IMAGEHEIGHT));
+            direct_scratch.buffer_info.incomplete = u64(GenTL::BUFFER_INFO_IS_INCOMPLETE) != 0;
+            direct_scratch.buffer_info.image_present = u64(GenTL::BUFFER_INFO_IMAGEPRESENT) != 0;
+            direct_scratch.buffer_info.contains_chunk_data = u64(GenTL::BUFFER_INFO_CONTAINS_CHUNKDATA) != 0;
+
+            auto* const base = reinterpret_cast<const std::uint8_t*>(
+                static_cast<std::uintptr_t>(u64(GenTL::BUFFER_INFO_BASE)));
+            const std::size_t capacity = direct_scratch.buffer_info.capacity;
+            std::size_t filled = direct_scratch.buffer_info.size_filled;
+            if (filled == 0) filled = direct_scratch.buffer_info.data_size;
+            if (filled == 0 && !direct_scratch.buffer_info.incomplete
+                && !direct_scratch.buffer_info.contains_chunk_data) {
+              filled = capacity;
+            }
+            if (filled > capacity || u64(GenTL::BUFFER_INFO_DATA_LARGER_THAN_BUFFER)) {
+              filled = (std::min)(filled, capacity);
+              direct_scratch.buffer_info.repaired |= Frame::BufferInfo::DataLargerThanBuffer;
+            }
+            direct_scratch.width = static_cast<std::uint32_t>(u64(GenTL::BUFFER_INFO_WIDTH));
+            direct_scratch.height = static_cast<std::uint32_t>(u64(GenTL::BUFFER_INFO_HEIGHT));
+            if (direct_scratch.buffer_info.delivered_image_height && !direct_scratch.buffer_info.incomplete)
+              direct_scratch.height = direct_scratch.buffer_info.delivered_image_height;
+            direct_scratch.pixel_format = u64(GenTL::BUFFER_INFO_PIXELFORMAT);
+            direct_scratch.payload_type = u64(GenTL::BUFFER_INFO_PAYLOADTYPE);
+            direct_scratch.format_namespace = u64(GenTL::BUFFER_INFO_PIXELFORMAT_NAMESPACE);
+            direct_scratch.pixel_endianness = static_cast<std::uint32_t>(u64(GenTL::BUFFER_INFO_PIXEL_ENDIANNESS));
+            if (!direct_scratch.width && ctx.features) {
+              auto node = ctx.features->find("Width");
+              if (node.valid() && node.is_readable()) try { direct_scratch.width = static_cast<std::uint32_t>(node.get_int()); } catch (...) {}
+            }
+            if (!direct_scratch.height && ctx.features) {
+              auto node = ctx.features->find("Height");
+              if (node.valid() && node.is_readable()) try { direct_scratch.height = static_cast<std::uint32_t>(node.get_int()); } catch (...) {}
+            }
+            if (!direct_scratch.pixel_format && ctx.features) {
+              auto node = ctx.features->find("PixelFormat");
+              if (node.valid() && node.is_readable()) try { direct_scratch.pixel_format = static_cast<std::uint64_t>(node.get_enum_value()); } catch (...) {}
+            }
+            const auto layout = coordinate_format(direct_scratch.pixel_format);
+            const auto bpp = layout.planar ? layout.sample_bits
+                : static_cast<std::size_t>((direct_scratch.pixel_format >> 16U) & 0xffU);
+            const auto xpad = static_cast<std::size_t>(u64(GenTL::BUFFER_INFO_XPADDING));
+            if (bpp && static_cast<std::size_t>(direct_scratch.width)
+                           <= ((std::numeric_limits<std::size_t>::max)() - 7U) / bpp) {
+              const auto row_bytes = (static_cast<std::size_t>(direct_scratch.width) * bpp + 7U) / 8U;
+              if (xpad <= (std::numeric_limits<std::size_t>::max)() - row_bytes)
+                direct_scratch.stride = row_bytes + xpad;
+            }
+            if (const auto frameId = optional_numeric_buffer_info(ctx.gentl, ctx.stream,
+                                                                  data.BufferHandle, GenTL::BUFFER_INFO_FRAMEID)) {
+              direct_scratch.frame_id = *frameId;
+              direct_scratch.frame_id_present = true;
+            }
+            if (const auto timestamp = optional_numeric_buffer_info(ctx.gentl, ctx.stream,
+                                                                    data.BufferHandle, GenTL::BUFFER_INFO_TIMESTAMP)) {
+              direct_scratch.timestamp = *timestamp;
+              direct_scratch.timestamp_present = true;
+            }
+            if (const auto timestampNs = optional_numeric_buffer_info(ctx.gentl, ctx.stream,
+                                                                      data.BufferHandle, GenTL::BUFFER_INFO_TIMESTAMP_NS)) {
+              direct_scratch.timestamp_ns = *timestampNs;
+              direct_scratch.timestamp_ns_present = true;
+            }
+            direct_scratch.timestamp_frequency = ctx.timestamp_frequency;
+            direct_scratch.stream_index = ctx.stream_index;
+            if (ctx.stream_id && direct_scratch.stream_id != *ctx.stream_id)
+              direct_scratch.stream_id = *ctx.stream_id;
+
+            // Incomplete grabs are never delivered from a fixed buffer (no older-frame leftovers);
+            // the guard queues the buffer back immediately.
+            if (direct_scratch.buffer_info.incomplete) {
+              continue;
+            }
+
+            bool has_chunks_or_parts = direct_scratch.buffer_info.contains_chunk_data;
+            if (!has_chunks_or_parts && ctx.gentl->DSGetBufferChunkData) {
+              std::size_t chunk_count = 0;
+              const auto ce = ctx.gentl->DSGetBufferChunkData(ctx.stream, data.BufferHandle, nullptr, &chunk_count);
+              if ((ce == GenTL::GC_ERR_SUCCESS || ce == GenTL::GC_ERR_BUFFER_TOO_SMALL) && chunk_count)
+                has_chunks_or_parts = true;
+            }
+            if (!has_chunks_or_parts && ctx.gentl->DSGetNumBufferParts) {
+              std::uint32_t part_count = 0;
+              if (ctx.gentl->DSGetNumBufferParts(ctx.stream, data.BufferHandle, &part_count)
+                      == GenTL::GC_ERR_SUCCESS && part_count)
+                has_chunks_or_parts = true;
+            }
+
+            const bool exact_direct = !has_chunks_or_parts
+                && (direct_scratch.payload_type == GenTL::PAYLOAD_TYPE_IMAGE
+                    || direct_scratch.payload_type == 0)
+                && direct_scratch.buffer_info.image_offset == 0
+                && base == active_fixed->bases[buffer_index]
+                && filled > 0;
+
+            if (exact_direct && active_fixed->sink->deliver_fixed(buffer_index, direct_scratch, filled)) {
+              // Consumer owns the buffer until its reuse(buffer_index) callback queues it back.
+              guard.armed = false;
+              error_reported = false;
+              continue;
+            }
+
+            // Non-fitting frame (e.g. unexpected format/offset/chunk/multipart): copy owned payload
+            // and requeue the fixed buffer immediately so no stale data leaks.
+            if (base && filled > 0) {
+              f = direct_scratch;
+              copy_single_payload(f, base, filled);
+              guard.armed = false;
+              requeue_fixed(buffer_index);
+            } else {
+              continue;
+            }
+          } else if (direct_sink) {
             const auto step = detail::run_direct_step(impl_->context(), 500, *direct_sink,
                                                       fallback, direct_scratch);
             if (step == detail::DirectStep::NoPool) {

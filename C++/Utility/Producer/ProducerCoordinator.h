@@ -10,6 +10,7 @@
  */
 
 #include "DirectLeaseSink.h"
+#include "Internal/FixedBufferSink.h"
 #include "OneGen.h"
 #include "OneGenNode.h"
 #include "OneGenTypes.h"
@@ -105,6 +106,10 @@ public:
                          DirectLeaseSink::FrameStorage storage);
   /** @brief Detaches the sink; published leases stay valid until released. */
   void detach_lease_sink();
+  /** @brief Installs consumer-owned fixed buffers (DSAnnounceBuffer) for the next live() run. */
+  void attach_fixed_sink(std::shared_ptr<detail::FixedBufferSink> sink);
+  /** @brief Clears any installed fixed-buffer sink after acquisition stops. */
+  void detach_fixed_sink();
   /** @brief The attached sink, if any; diagnostics read its counters without the producer lock. */
   std::shared_ptr<const DirectLeaseSink> lease_sink() const;
   void set_error_callback(ErrorFn cb);
@@ -139,6 +144,7 @@ private:
   std::uint64_t stream_generation_ = 1;
   std::shared_ptr<LeaseCallbacks> callbacks_;
   std::shared_ptr<DirectLeaseSink> sink_;
+  std::shared_ptr<detail::FixedBufferSink> fixed_sink_;
   std::atomic<bool> closed_{false};
 };
 

@@ -1897,3 +1897,99 @@ OneGenConversion oneGenFillDirectFrame(
   if (!conversion.frame) conversion.rejection.clear();
   return conversion;
 }
+
+bool oneGenSupportsFixedBufferPixelFormat(const std::uint64_t pfnc) noexcept
+{
+  switch (static_cast<std::uint32_t>(pfnc)) {
+    case 0x01080001: // Mono8
+    case 0x01100003: // Mono10 (16-bit container, LSB)
+    case 0x01100005: // Mono12 (16-bit container, LSB)
+    case 0x01100025: // Mono14 (16-bit container, LSB)
+    case 0x01100007: // Mono16
+    case 0x02180014: // RGB24
+    case 0x02180015: // BGR24
+    case 0x02200016: // RGBA32
+    case 0x02200017: // BGRA32
+    case 0x02300033: // RGB48
+    case 0x0210001f: // YCbCr422_8_CbYCrY
+    case 0x02100032: // YCbCr422_8
+    case 0x01080008: // BayerGR8
+    case 0x01080009: // BayerRG8
+    case 0x0108000a: // BayerGB8
+    case 0x0108000b: // BayerBG8
+    case 0x0110002e: // BayerGR16
+    case 0x0110002f: // BayerRG16
+    case 0x01100030: // BayerGB16
+    case 0x01100031: // BayerBG16
+      return true;
+    default:
+      return false;
+  }
+}
+
+OneGenConversion oneGenFillFixedFrame(
+    GraphicsFrameBuilder& builder, const onegen::Frame& source,
+    void* const buffer, const std::size_t buffer_bytes, const std::size_t used_bytes,
+    const GraphicsCamera& camera)
+{
+  OneGenConversion conversion;
+  const auto reject = [&conversion](const std::string& reason) {
+    conversion.rejection = reason;
+    conversion.frame = GraphicsFrameError::InvalidInput;
+    return conversion;
+  };
+  if (!buffer || buffer_bytes == 0U || used_bytes == 0U) return reject("empty fixed buffer payload");
+  if (source.buffer_info.incomplete) return reject("incomplete fixed buffer payload");
+  if (!oneGenSupportsFixedBufferPixelFormat(source.pixel_format))
+    return reject("pixel format is not eligible for fixed buffer reception");
+
+  const GraphicsImagePixelFormat format = pixelFormat(source.pixel_format);
+  if (format == GraphicsImagePixelFormat::Unknown) return reject("unsupported pixel format");
+  // Big-endian multi-byte samples require byte swapping and cannot stay on the zero-copy path.
+  if (source.pixel_endianness == 2 && !isByteOrdered(format))
+    return reject("big-endian pixel format requires byte swap");
+  if (!source.width || !source.height || source.width > kIntMax || source.height > kIntMax)
+    return reject("invalid image dimensions");
+  if (GraphicsImageValidation::requiresEvenWidth(format) && (source.width & 1U) != 0U)
+    return reject("format requires even image width");
+
+  const std::size_t minimum = GraphicsImageValidation::minimumRowBytes(
+      format, static_cast<int>(source.width));
+  if (minimum == 0U) return reject("invalid image row size");
+  const std::size_t stride = source.stride ? source.stride : minimum;
+  if (stride < minimum || stride > kIntMax) return reject("invalid image stride");
+  if (source.height > kSizeMax / stride) return reject("image extent overflows");
+  const std::size_t layoutBytes = stride * static_cast<std::size_t>(source.height);
+  if (layoutBytes > buffer_bytes) return reject("image layout exceeds fixed buffer capacity");
+
+  GraphicsImageSource imageSource;
+  imageSource.data = buffer;
+  imageSource.width = static_cast<int>(source.width);
+  imageSource.height = static_cast<int>(source.height);
+  imageSource.format = format;
+  imageSource.stride = static_cast<int>(stride);
+  // Passing exact written bytes lets GraphicsFrameBuilder zero any short-payload tail and row padding.
+  imageSource.bytes = (std::min)(used_bytes, layoutBytes);
+  imageSource.conversion = GraphicsImageConversion::Copy;
+  imageSource.significantBits = monoBits(source.pixel_format);
+
+  auto image = builder.addImage("image", imageSource, "Image");
+  GraphicsImage& payload = *image;
+  payload.bitsPerPixel = GraphicsImageValidation::packedBitsPerPixel(format);
+  payload.sourceFormat = static_cast<int>(source.pixel_format);
+  const auto containerBits = static_cast<int>((source.pixel_format >> 16U) & 0xffU);
+  if (containerBits > payload.bitsPerPixel
+      || (format == GraphicsImagePixelFormat::Mono16
+          && payload.declaredMonoSourceBits > 0 && payload.declaredMonoSourceBits < 16)) {
+    payload.bitAlignment = GraphicsImageBitAlignment::LeastSignificant;
+  } else {
+    payload.bitAlignment = GraphicsImageBitAlignment::Packed;
+  }
+  describeCapture(image.capture(), source, camera);
+  if (!payload.isValid()) return reject("fixed buffer image layout is invalid");
+
+  numberFrame(builder.metadata(), source);
+  conversion.frame = builder.publish();
+  if (!conversion.frame) conversion.rejection.clear();
+  return conversion;
+}

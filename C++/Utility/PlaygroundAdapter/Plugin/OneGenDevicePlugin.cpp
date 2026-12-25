@@ -1,5 +1,6 @@
 #include "OneGenDevices.h"
 
+#include "Internal/FixedBufferSink.h"
 #include "OneGen.h"
 #include "OneGenLog.h"
 #include "OneGenNode.h"
@@ -564,10 +565,12 @@ void CameraDevice::close()
         log(playground::LogLevel::Warning, failure);
     if (lease_)
     {
+        try { lease_->detach_fixed_sink(); } catch (...) {}
         try { lease_->detach_lease_sink(); } catch (...) {}
         try { lease_->close(); } catch (...) {}
         lease_.reset();
     }
+    fixedSink_.reset();
     capturing_.store(false);
     if (counted_)
     {
@@ -630,6 +633,69 @@ struct DirectSlot {
 };
 
 }  // namespace
+
+struct CameraDevice::FixedSink final : public detail::FixedBufferSink
+{
+    explicit FixedSink(CameraDevice& device) noexcept : device_(device) {}
+
+    bool eligible_for_fixed(const std::uint64_t pixel_format,
+                            const bool chunk_mode) const noexcept override
+    {
+        if (chunk_mode) return false;
+        // Unknown (0) means the camera did not expose PixelFormat before start; check per frame.
+        if (pixel_format != 0U && !oneGenSupportsFixedBufferPixelFormat(pixel_format)) return false;
+        return true;
+    }
+
+    detail::FixedBufferSet acquire(const std::size_t bytes, const std::size_t min_count,
+                                   std::function<void(std::size_t)> reuse) override
+    {
+        buffers_ = device_.frameBuffers(bytes, min_count, std::move(reuse), 0U);
+        if (!buffers_) return {};
+        detail::FixedBufferSet result;
+        result.bytes = buffers_.bytes();
+        result.buffers.reserve(buffers_.size());
+        for (std::size_t i = 0U; i < buffers_.size(); ++i) result.buffers.push_back(buffers_.data(i));
+        return result;
+    }
+
+    bool deliver_fixed(const std::size_t buffer_index, const Frame& metadata,
+                       const std::size_t filled_bytes) override
+    {
+        if (!buffers_ || buffer_index >= buffers_.size()) return false;
+        void* const ptr = buffers_.data(buffer_index);
+        if (!ptr) return false;
+        auto builder = device_.frameBuilder(buffers_, buffer_index, 0U);
+        const OneGenConversion conversion = oneGenFillFixedFrame(
+            builder, metadata, ptr, buffers_.bytes(), filled_bytes, device_.camera_);
+        if (conversion.frame)
+        {
+            // Valid frame passed to deliver(): Playground invokes reuse(buffer_index) exactly once.
+            (void)device_.deliver(conversion.frame, 0U);
+            return true;
+        }
+        // Not a valid fixed-buffer frame: do not claim ownership; caller falls back or requeues.
+        if (conversion.rejection.empty())
+        {
+            (void)device_.deliver(conversion.frame, 0U);
+        }
+        return false;
+    }
+
+    void release() noexcept override
+    {
+        buffers_ = {};
+    }
+
+    CameraDevice& device_;
+    FrameBuffers buffers_;
+};
+
+void CameraDevice::configureFixedSink()
+{
+    fixedSink_ = std::make_shared<FixedSink>(*this);
+    lease_->attach_fixed_sink(fixedSink_);
+}
 
 void CameraDevice::configureDirectSink()
 {
@@ -739,9 +805,12 @@ void CameraDevice::start(CaptureMode mode)
     {
         applyAcquisitionMode(false);
         configureDirectSink();
+        configureFixedSink();
         try {
             lease_->live();
         } catch (const std::exception& error) {
+            lease_->detach_fixed_sink();
+            fixedSink_.reset();
             lease_->detach_lease_sink();
             throw DeviceError(error.what(), DeviceErrorKind::Failed);
         }
@@ -787,7 +856,12 @@ void CameraDevice::stop()
     if (single) singleStop_.store(true);
     const auto failure = endAcquisition();
     // Also after a stop that failed, or no later Live could attach a sink.
-    if (!single && lease_) lease_->detach_lease_sink();
+    if (!single && lease_)
+    {
+        lease_->detach_fixed_sink();
+        fixedSink_.reset();
+        lease_->detach_lease_sink();
+    }
     capturing_.store(false);
     if (!failure.empty()) throw DeviceError(failure, DeviceErrorKind::Failed);
 }

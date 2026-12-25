@@ -1496,4 +1496,55 @@ int main()
     const auto& attributes = flagged->images().front().descriptor.capture.attributes;
     assert(attributes.find("incomplete") && !attributes.find("receivedBytes") && !attributes.find("expectedBytes"));
   }
+  {
+    // Fixed buffer eligibility and zero-copy placement, including Mono12 LSB and short-payload tail clearing.
+    assert(oneGenSupportsFixedBufferPixelFormat(0x01080001)); // Mono8
+    assert(oneGenSupportsFixedBufferPixelFormat(0x01100003)); // Mono10
+    assert(oneGenSupportsFixedBufferPixelFormat(0x01100005)); // Mono12
+    assert(oneGenSupportsFixedBufferPixelFormat(0x01100007)); // Mono16
+    assert(oneGenSupportsFixedBufferPixelFormat(0x02180014)); // RGB24
+    assert(!oneGenSupportsFixedBufferPixelFormat(0x010a0046)); // Mono10Packed
+    assert(!oneGenSupportsFixedBufferPixelFormat(0x010c0047)); // Mono12Packed
+    assert(!oneGenSupportsFixedBufferPixelFormat(0x011000b8)); // Coord3D_C16
+    assert(!oneGenSupportsFixedBufferPixelFormat(0x00000000)); // Unknown
+
+    GraphicsFrameBuilder mono12Builder(localSource);
+    std::uint8_t* const mono12Buf = mono12Builder.reserve(16U);
+    assert(mono12Buf);
+    std::memset(mono12Buf, 0xAB, 16U);
+    const std::uint16_t pixels[4] = {0x0123U, 0x0456U, 0x0789U, 0x0ABCU};
+    std::memcpy(mono12Buf, pixels, 6U); // Short payload: 6 of 8 bytes written, last 2 bytes still 0xAB.
+    onegen::Frame mono12Meta;
+    mono12Meta.width = 2;
+    mono12Meta.height = 2;
+    mono12Meta.stride = 4;
+    mono12Meta.pixel_format = 0x01100005; // Mono12 in 16-bit container
+    const auto mono12Conv = oneGenFillFixedFrame(mono12Builder, mono12Meta, mono12Buf, 16U, 6U);
+    assert(mono12Conv.frame);
+    const GraphicsImage& mono12Img = mono12Conv.frame.value().firstImage()->payload;
+    assert(mono12Img.pixelFormat == GraphicsImagePixelFormat::Mono16);
+    assert(mono12Img.bitAlignment == GraphicsImageBitAlignment::LeastSignificant);
+    assert(mono12Img.declaredMonoSourceBits == 12);
+    assert(mono12Img.pixels.data() == mono12Buf); // Zero-copy: exact buffer address.
+    assert(mono12Img.pixels[0] == 0x23U && mono12Img.pixels[5] == 0x07U);
+    assert(mono12Img.pixels[6] == 0x00U && mono12Img.pixels[7] == 0x00U); // Short-payload tail cleared!
+
+    // Incomplete fixed frame is rejected without publishing leftover bytes.
+    GraphicsFrameBuilder incompleteBuilder(localSource);
+    std::uint8_t* const incBuf = incompleteBuilder.reserve(16U);
+    assert(incBuf);
+    onegen::Frame incMeta = mono12Meta;
+    incMeta.buffer_info.incomplete = true;
+    const auto incConv = oneGenFillFixedFrame(incompleteBuilder, incMeta, incBuf, 16U, 6U);
+    assert(!incConv.frame && !incConv.rejection.empty());
+
+    // Big-endian multi-byte fixed frame is rejected (cannot byte-swap in place on zero-copy path).
+    GraphicsFrameBuilder beBuilder(localSource);
+    std::uint8_t* const beBuf = beBuilder.reserve(16U);
+    assert(beBuf);
+    onegen::Frame beMeta = mono12Meta;
+    beMeta.pixel_endianness = 2;
+    const auto beConv = oneGenFillFixedFrame(beBuilder, beMeta, beBuf, 16U, 8U);
+    assert(!beConv.frame && !beConv.rejection.empty());
+  }
 }

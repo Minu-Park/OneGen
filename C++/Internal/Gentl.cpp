@@ -68,6 +68,7 @@ void Gentl::swap(Gentl& other) noexcept {
 #define OG_SWAP(name) swap(name, other.name);
   OG_GENTL_SYMS(OG_SWAP)
 #undef OG_SWAP
+  swap(DSAnnounceBuffer, other.DSAnnounceBuffer);
   swap(DSGetNumBufferParts, other.DSGetNumBufferParts);
   swap(DSGetBufferPartInfo, other.DSGetBufferPartInfo);
   swap(DSGetBufferChunkData, other.DSGetBufferChunkData);
@@ -128,6 +129,8 @@ void Gentl::load(const std::filesystem::path& cti) {
     OG_GENTL_SYMS(OG_SYM)
 #undef OG_SYM
 
+    DSAnnounceBuffer = reinterpret_cast<decltype(DSAnnounceBuffer)>(
+        sym(lib, "DSAnnounceBuffer"));
     DSGetNumBufferParts = reinterpret_cast<decltype(DSGetNumBufferParts)>(
         sym(lib, "DSGetNumBufferParts"));
     DSGetBufferPartInfo = reinterpret_cast<decltype(DSGetBufferPartInfo)>(
@@ -187,6 +190,7 @@ void Gentl::unload() {
 #define OG_CLEAR(name) name = nullptr;
   OG_GENTL_SYMS(OG_CLEAR)
 #undef OG_CLEAR
+  DSAnnounceBuffer = nullptr;
   DSGetNumBufferParts = nullptr;
   DSGetBufferPartInfo = nullptr;
   DSGetBufferChunkData = nullptr;
