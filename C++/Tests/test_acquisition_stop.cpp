@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -145,6 +146,40 @@ int main(int argc, char** argv) {
     setNoFrames(0);
     camera.worksAgain();
   }
+
+  // An acquisition of one frame can be stopped while it waits, and ends by itself when the frame does not come.
+  std::atomic<bool> ended{false};
+  lease->set_live_ended_callback([&](const std::string_view reason) {
+    assert(reason == "grab timeout");
+    ended = true;
+  });
+  setNoFrames(1);
+  lease->live(1);
+  assert(stopFailureOf(*lease).empty());
+  ended = false;
+  lease->live(1);
+  while (!ended) std::this_thread::sleep_for(2ms);  // CTest ends a hang.
+  assert(stopFailureOf(*lease).empty());
+  setNoFrames(0);
+
+  // It delivers its frame, and a frame that the consumer cannot take ends it with the reason.
+  const auto before = camera.frames.load();
+  lease->live(1);
+  while (camera.frames.load() == before) std::this_thread::sleep_for(2ms);
+  assert(stopFailureOf(*lease).empty());
+  assert(camera.frames.load() == before + 1);
+  std::atomic<bool> failed{false};
+  lease->set_live_ended_callback([&](const std::string_view reason) {
+    assert(reason == "no place for the frame");
+    failed = true;
+  });
+  lease->set_frame_callback([](const onegen::Frame&) { throw std::runtime_error("no place for the frame"); });
+  lease->live(1);
+  while (!failed) std::this_thread::sleep_for(2ms);
+  assert(stopFailureOf(*lease).empty());
+  lease->set_live_ended_callback({});
+  lease->set_frame_callback([&](const onegen::Frame&) { ++camera.frames; });
+  camera.worksAgain();
 
   // A camera that refuses the command is reported although the stream stopped.
   camera.live();

@@ -47,7 +47,12 @@ public:
    * frames are returned also when the acquisition did not end cleanly; stop() then throws why.
    */
   std::vector<Frame> single(std::size_t n);
-  void live();
+  /**
+   * Starts acquiring into the frame callbacks and returns: until stop(), or @p frames frames when it is
+   * not 0. An acquisition of a given number of frames also ends, with the reason in the live-ended
+   * callback, when one of them fails or does not come. stop() follows in every case.
+   */
+  void live(std::uint64_t frames = 0);
   void trigger();
   /**
    * Ends Single or Live. Throws when the camera or the producer did not end the last acquisition

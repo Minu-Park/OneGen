@@ -533,7 +533,10 @@ void CameraDevice::open()
     });
     lease_->set_frame_callback([this](const Frame& frame) { onOwnedFrame(frame); });
     lease_->set_live_ended_callback([this](std::string_view reason) {
-        captureFailed(std::string(reason));
+        if (single_.load())
+            frameFailed(std::string(reason));
+        else
+            captureFailed(std::string(reason));
     });
     lease_->set_invalidate_callback([this](int module, std::string_view name) {
         parameterChanged(std::string(name), scopeOf(module));
@@ -560,13 +563,9 @@ void CameraDevice::watchCamera()
 
 void CameraDevice::close()
 {
-    singleStop_.store(true);
-    if (const auto failure = endAcquisition(); !failure.empty())
-        log(playground::LogLevel::Warning, failure);
     if (lease_)
     {
-        try { lease_->detach_fixed_sink(); } catch (...) {}
-        try { lease_->detach_lease_sink(); } catch (...) {}
+        try { stop(); } catch (const std::exception& error) { log(playground::LogLevel::Warning, error.what()); }
         try { lease_->close(); } catch (...) {}
         lease_.reset();
     }
@@ -771,84 +770,45 @@ void CameraDevice::onDirectFrame(const producer::SharedFrame& shared)
     handleConversion(conversion, metadata);
 }
 
-void CameraDevice::runSingle()
-{
-    const auto lease = lease_;
-    try {
-        lease->grab_one([this](const Frame& frame) { onOwnedFrame(frame); });
-    } catch (const std::exception& error) {
-        if (!singleStop_.load()) frameFailed(error.what());
-    } catch (...) {
-        if (!singleStop_.load()) frameFailed("Single acquisition failed.");
-    }
-    capturing_.store(false);
-}
-
 void CameraDevice::start(CaptureMode mode)
 {
     if (!lease_ || !lease_->alive())
         throw DeviceError("Device is disconnected.", DeviceErrorKind::Disconnected);
-    if (mode == CaptureMode::Live)
-    {
-        applyAcquisitionMode(false);
-        configureDirectSink();
-        configureFixedSink();
-        try {
-            lease_->live();
-        } catch (const std::exception& error) {
-            lease_->detach_fixed_sink();
-            fixedSink_.reset();
-            lease_->detach_lease_sink();
-            throw DeviceError(error.what(), DeviceErrorKind::Failed);
-        }
-        modeSingle_.store(false);
-        capturing_.store(true);
-        showError({}, true);
-        return;
+    const bool single = mode == CaptureMode::Single;
+    applyAcquisitionMode(single);
+    configureDirectSink();
+    configureFixedSink();
+    single_.store(single);
+    try {
+        lease_->live(single ? 1U : 0U);
+    } catch (const std::exception& error) {
+        detachSinks();
+        throw DeviceError(error.what(), DeviceErrorKind::Failed);
     }
-    applyAcquisitionMode(true);
-    singleStop_.store(false);
-    modeSingle_.store(true);
     capturing_.store(true);
     showError({}, true);
-    singleThread_ = std::thread([this] { runSingle(); });
 }
 
-std::string CameraDevice::endAcquisition()
+void CameraDevice::detachSinks()
 {
-    std::string failure;
-    const auto stopLease = [this, &failure] {
-        if (!lease_) return;
-        try {
-            lease_->stop();
-        } catch (const std::exception& error) {
-            failure = error.what();
-        } catch (...) {
-            failure = "The camera did not stop cleanly.";
-        }
-    };
-    stopLease();
-    if (singleThread_.joinable())
-    {
-        singleThread_.join();
-        // A Single that was just starting or ending may have failed to end after the first stop.
-        if (failure.empty()) stopLease();
-    }
-    return failure;
+    lease_->detach_fixed_sink();
+    fixedSink_.reset();
+    lease_->detach_lease_sink();
 }
 
 void CameraDevice::stop()
 {
-    const bool single = modeSingle_.load();
-    if (single) singleStop_.store(true);
-    const auto failure = endAcquisition();
-    // Also after a stop that failed, or no later Live could attach a sink.
-    if (!single && lease_)
-    {
-        lease_->detach_fixed_sink();
-        fixedSink_.reset();
-        lease_->detach_lease_sink();
+    if (!lease_) return;
+    std::string failure;
+    try {
+        lease_->stop();
+    } catch (const std::exception& error) {
+        failure = error.what();
+    } catch (...) {
+        failure = "The camera did not stop cleanly.";
     }
+    // Also after a stop that failed, or no later capture could attach a sink.
+    detachSinks();
     capturing_.store(false);
     if (!failure.empty()) throw DeviceError(failure, DeviceErrorKind::Failed);
 }

@@ -241,7 +241,25 @@ int main(int argc, char** argv) {
     assert(sink->released);
   }
 
-  // 2. Without the consumer's buffers Live runs with those of the producer, and the log says why.
+  // 2. A single frame arrives in the consumer's buffer as well, and stop() waits until it is handed over.
+  for (int repeat = 0; repeat < 3; ++repeat) {
+    auto sink = std::make_shared<TestFixedSink>();
+    lease->attach_fixed_sink(sink);
+    lease->live(1);
+    {
+      std::unique_lock<std::mutex> lock(sink->mu);
+      const bool reached = sink->cv.wait_for(lock, std::chrono::seconds(50), [&] {
+        return sink->deliveredCount >= 1U;
+      });
+      assert(reached);
+    }
+    lease->stop();
+    lease->detach_fixed_sink();
+    assert(sink->deliveredCount == 1U);
+    assert(sink->acquireCalls == 1U && sink->releaseCalls == 1U);
+  }
+
+  // 3. Without the consumer's buffers Live runs with those of the producer, and the log says why.
   onegen::set_log_sink([](onegen::LogLevel, const std::string_view message) noexcept {
     std::lock_guard<std::mutex> lock(g_log_mutex);
     g_log.append(message).append("\n");
@@ -266,7 +284,7 @@ int main(int argc, char** argv) {
     assert(log.find(consumerRefuses ? "no memory for the buffers" : "DSAnnounceBuffer") != std::string::npos);
   }
 
-  // 3. The producer keeps the buffers after a stop: they stay valid until the stream closes, and the next
+  // 4. The producer keeps the buffers after a stop: they stay valid until the stream closes, and the next
   //    start gets a new stream instead of one without a buffer to fill.
   {
     setEnvVar("ONEGEN_SYNTHETIC_REFUSE_REVOKE", "1");

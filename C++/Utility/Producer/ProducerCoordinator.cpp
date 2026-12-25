@@ -405,7 +405,7 @@ void Lease::grab_one(const FrameFn& deliver) {
   if (deliver) deliver(frames.front());
 }
 
-void Lease::live() {
+void Lease::live(const std::uint64_t frames) {
   std::lock_guard lock(producer_->mutex);
   auto& opened = camera();
   if (fixed_sink_) {
@@ -419,7 +419,7 @@ void Lease::live() {
   } else {
     detail::set_direct_frame_sink(opened, {});
   }
-  opened.live();
+  opened.live(frames);
 }
 
 void Lease::trigger() {

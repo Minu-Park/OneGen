@@ -72,7 +72,7 @@ public:
   virtual void release() noexcept = 0;
 };
 
-/** @brief Installs or clears the optional fixed-buffer sink; only the live path observes it. */
+/** @brief Installs or clears the optional fixed-buffer sink; Camera::live() uses it, Camera::single() does not. */
 void set_fixed_buffer_sink(Camera& camera, std::shared_ptr<FixedBufferSink> sink);
 
 }  // namespace onegen::detail

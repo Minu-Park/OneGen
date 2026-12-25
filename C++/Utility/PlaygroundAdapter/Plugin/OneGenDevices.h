@@ -131,9 +131,7 @@ private:
     void applyAcquisitionMode(bool single);
     void configureDirectSink();
     void configureFixedSink();
-    void runSingle();
-    /** Stops the lease and joins the Single. Returns why the camera did not stop cleanly, or nothing. */
-    [[nodiscard]] std::string endAcquisition();
+    void detachSinks();
     void onOwnedFrame(const Frame& frame);
     void onDirectFrame(const producer::SharedFrame& frame);
     void handleConversion(const OneGenConversion& conversion, const Frame& source);
@@ -155,9 +153,8 @@ private:
     bool streamUndeclared_ = false;
 
     std::atomic<bool> capturing_{false};
-    std::atomic<bool> singleStop_{false};
-    std::atomic<bool> modeSingle_{false};
-    std::thread singleThread_;
+    /** The running or last capture is a Single, whose end without its frame is the failure of that frame. */
+    std::atomic<bool> single_{false};
 };
 
 /** Finds GenTL Interfaces and cameras for the producer files the user chose. */

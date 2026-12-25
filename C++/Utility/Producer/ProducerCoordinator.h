@@ -88,7 +88,8 @@ public:
                          std::string_view value);
   /** @brief Acquires one frame; stop() from another thread aborts it. */
   void grab_one(const FrameFn& deliver);
-  void live();
+  /** @brief Acquires until stop(), or @p frames frames when it is not 0; see Camera::live(). */
+  void live(std::uint64_t frames = 0);
   void trigger();
   /** @brief Ends Single or Live. Throws when it did not end cleanly, after the whole cleanup. */
   void stop();

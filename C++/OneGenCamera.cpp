@@ -372,7 +372,9 @@ bool Camera::is_acquiring() const {
 }
 std::size_t Camera::payload_size() {
   if (!impl_->opened) throw Error("payload_size: camera not open");
-  impl_->prepare_stream();
+  // Only the stream says its payload size; whoever starts the acquisition brings the buffers.
+  if (impl_->stream_stuck && !impl_->acquiring) impl_->release_stream();
+  impl_->open_stream_handle();
   return impl_->payload_size();
 }
 const DeviceInfo& Camera::info() const { return impl_->info; }
@@ -922,9 +924,9 @@ void Camera::Impl::open_stream_handle() {
 
 bool Camera::Impl::try_prepare_fixed_stream(const std::shared_ptr<detail::FixedBufferSink>& sink) {
   if (!sink || !opened || !g) return false;
-  // Whatever keeps the consumer's buffers from being used, Live itself still runs with those of the producer.
+  // Whatever keeps the consumer's buffers from being used, the acquisition still runs with those of the producer.
   const auto copied_because = [this](const std::string& reason) {
-    stage_log_warning("device=%s: Live does not receive into the consumer's buffers, so frames are copied: %s",
+    stage_log_warning("device=%s: the acquisition does not receive into the consumer's buffers, so frames are copied: %s",
                       info.id.c_str(), reason.c_str());
     return false;
   };
@@ -1782,13 +1784,13 @@ void Camera::prepare() {
   }
 }
 
-void Camera::live() {
+void Camera::live(const std::uint64_t frames) {
   if (!impl_->opened) throw Error("live: not open");
   if (impl_->live.load()) return;
   std::lock_guard<std::mutex> lk(impl_->acq_mu);
   if (impl_->acquiring) throw Error("live: acquisition is active");
   try {
-    impl_->start_stream(GENTL_INFINITE, /*allow_fixed=*/true);
+    impl_->start_stream(frames ? frames : GENTL_INFINITE, /*allow_fixed=*/true);
   } catch (...) {
     impl_->release_stream();
     throw;
@@ -1799,7 +1801,7 @@ void Camera::live() {
   try {
     auto direct_sink = impl_->direct_sink;
     auto active_fixed = impl_->fixed_state;
-    impl_->live_thread = std::thread([this, direct_sink, active_fixed] {
+    impl_->live_thread = std::thread([this, direct_sink, active_fixed, frames] {
       bool error_reported = false;
       const auto report_error = [&](const std::string_view message) {
         if (error_reported) return;
@@ -1827,7 +1829,26 @@ void Camera::live() {
       };
       Frame direct_scratch;
       Frame fallback;
+      // Only a counted acquisition misses a frame that does not come; Live waits for triggers forever.
+      const auto wait_limit = std::chrono::milliseconds(acquisition_timeout_ms);
+      auto deadline = std::chrono::steady_clock::now() + wait_limit;
+      std::uint64_t arrived = 0;
+      const auto complete = [&] {
+        error_reported = false;
+        deadline = std::chrono::steady_clock::now() + wait_limit;
+        return ++arrived == frames;
+      };
+      // The frame that failed was one of those asked for, and no other comes in its place.
+      const auto failed = [&](const std::string_view message) {
+        if (frames) report_live_ended(message);
+        else report_error(message);
+        return frames != 0;
+      };
       while (!impl_->stop_live.load()) {
+        if (frames && std::chrono::steady_clock::now() >= deadline) {
+          report_live_ended("grab timeout");
+          break;
+        }
         try {
           Frame f;
           if (active_fixed && active_fixed->sink) {
@@ -1835,7 +1856,7 @@ void Camera::live() {
                                        [&](detail::PinnedBuffer& buffer) {
               if (Impl::deliver_in_place(*active_fixed, buffer)) buffer.keep();
             });
-            error_reported = false;
+            if (complete()) break;
             continue;
           } else if (direct_sink) {
             const auto step = detail::run_direct_step(impl_->context(), 500, *direct_sink,
@@ -1843,6 +1864,8 @@ void Camera::live() {
             if (step == detail::DirectStep::NoPool) {
               f = impl_->grab_one(500);
             } else if (step == detail::DirectStep::CapacityFailed) {
+              // The sink has reported it; only a counted acquisition ends.
+              if (frames && failed("The frame does not fit into its storage.")) break;
               continue;
             } else if (step == detail::DirectStep::Busy) {
               // run_direct_step already dequeued and requeued one frame for the
@@ -1859,7 +1882,7 @@ void Camera::live() {
             } else if (step == detail::DirectStep::Fallback) {
               f = std::move(fallback);
             } else {
-              error_reported = false;
+              if (complete()) break;
               continue;
             }
           } else {
@@ -1871,14 +1894,15 @@ void Camera::live() {
             callback = impl_->on_frame;
           }
           if (callback) callback(f);
-          error_reported = false;
+          if (complete()) break;
         } catch (const Error& error) {
           if (impl_->stop_live.load()) break;
-          if (std::string_view(error.what()) != "grab timeout") report_error(error.what());
+          if (std::string_view(error.what()) == "grab timeout") continue;
+          if (failed(error.what())) break;
         } catch (const std::exception& error) {
-          report_error(error.what());
+          if (failed(error.what())) break;
         } catch (...) {
-          report_error("live frame callback failed");
+          if (failed("live frame callback failed")) break;
         }
       }
       impl_->live = false;
