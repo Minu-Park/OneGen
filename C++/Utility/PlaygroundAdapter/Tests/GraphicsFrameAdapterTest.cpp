@@ -1540,7 +1540,7 @@ int main()
     const GraphicsImage& incImg = incConv.frame.value().firstImage()->payload;
     assert(incImg.pixels.data() == incBuf);
     assert(std::all_of(incImg.pixels.data() + 6, incImg.pixels.data() + 16, [](std::uint8_t byte) { return byte == 0U; }));
-    const auto* const incMark = incConv.frame.value().firstImage()->capture.attributes.find("incomplete");
+    const auto* const incMark = incConv.frame.value().firstImage()->descriptor.capture.attributes.find("incomplete");
     assert(incMark && incMark->integer == 1);
 
     // Big-endian multi-byte fixed frame converts cleanly via one-copy fallback
