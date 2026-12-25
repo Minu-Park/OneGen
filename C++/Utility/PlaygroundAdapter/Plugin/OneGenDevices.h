@@ -155,6 +155,8 @@ private:
     std::atomic<bool> capturing_{false};
     /** The running or last capture is a Single, whose end without its frame is the failure of that frame. */
     std::atomic<bool> single_{false};
+    /** Playground already knows why the Single has no frame. Used on the acquisition thread while it runs. */
+    bool singleDropped_ = false;
 };
 
 /** Finds GenTL Interfaces and cameras for the producer files the user chose. */

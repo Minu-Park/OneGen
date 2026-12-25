@@ -1637,7 +1637,7 @@ void direct_run_step_order_and_cancel() {
     onegen::Frame pinned_scratch;
     const auto step = onegen::detail::run_direct_step(
         fixture.context, 100, sink, fallback, pinned_scratch);
-    assert(step == onegen::detail::DirectStep::Busy);
+    assert(step == onegen::detail::DirectStep::Dropped);
     assert(fixture.state.queue_count == 1);
     assert((fixture.state.log
             == std::vector<std::string>{"reserve", "event", "queue", "slot_exhausted"}));
@@ -1658,7 +1658,7 @@ void direct_run_step_order_and_cancel() {
     onegen::Frame pinned_scratch;
     const auto step = onegen::detail::run_direct_step(
         fixture.context, 100, sink, fallback, pinned_scratch);
-    assert(step == onegen::detail::DirectStep::Busy);
+    assert(step == onegen::detail::DirectStep::Waiting);
     assert(fixture.state.queue_count == 0);
     assert((fixture.state.log == std::vector<std::string>{"reserve", "event"}));
     assert(sink.slot_exhausted_count == 0);

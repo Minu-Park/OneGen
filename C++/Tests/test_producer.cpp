@@ -207,6 +207,20 @@ int main(int argc, char** argv) {
   assert(waitFor([&] { return sink->exhausted() > exhausted_before + 20; }));
   lease->stop();
   assert(slot_drops.load() >= 20);
+  // One frame that finds no free slot is the whole acquisition: it ends with that reason.
+  {
+    const auto drops_before = slot_drops.load();
+    std::atomic<bool> ended{false};
+    lease->set_live_ended_callback([&](const std::string_view reason) {
+      assert(reason == "No storage was free for the frame.");
+      ended = true;
+    });
+    lease->live(1);
+    assert(waitFor([&] { return ended.load(); }));
+    lease->stop();
+    lease->set_live_ended_callback({});
+    assert(slot_drops.load() == drops_before + 1);
+  }
   {
     std::lock_guard lock(held_mutex);
     assert(all.size() == 6);

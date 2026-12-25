@@ -533,10 +533,10 @@ void CameraDevice::open()
     });
     lease_->set_frame_callback([this](const Frame& frame) { onOwnedFrame(frame); });
     lease_->set_live_ended_callback([this](std::string_view reason) {
-        if (single_.load())
-            frameFailed(std::string(reason));
-        else
+        if (!single_.load())
             captureFailed(std::string(reason));
+        else if (!singleDropped_)
+            frameFailed(std::string(reason));
     });
     lease_->set_invalidate_callback([this](int module, std::string_view name) {
         parameterChanged(std::string(name), scopeOf(module));
@@ -717,7 +717,10 @@ void CameraDevice::configureDirectSink()
         throw DeviceError(error.empty() ? "The direct frame path could not be attached." : error,
                           DeviceErrorKind::Failed);
     lease_->set_shared_frame_callback([this](const producer::SharedFrame& frame) { onDirectFrame(frame); });
-    lease_->set_slot_exhausted_callback([this, refusal] { deliver(*refusal); });
+    lease_->set_slot_exhausted_callback([this, refusal] {
+        singleDropped_ = true;
+        deliver(*refusal);
+    });
 }
 
 void CameraDevice::handleConversion(const OneGenConversion& conversion, const Frame& source)
@@ -779,6 +782,7 @@ void CameraDevice::start(CaptureMode mode)
     configureDirectSink();
     configureFixedSink();
     single_.store(single);
+    singleDropped_ = false;
     try {
         lease_->live(single ? 1U : 0U);
     } catch (const std::exception& error) {

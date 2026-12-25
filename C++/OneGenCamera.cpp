@@ -1696,11 +1696,14 @@ DirectStep run_direct_step(const AcquisitionContext& context, std::uint64_t time
       bool dequeued = false;
       with_pinned_buffer(context, timeout_ms, PinnedExtraction::DirectOrOwned, pinned_scratch,
                          [&](PinnedBuffer&) { dequeued = true; });
-      if (dequeued) sink.note_slot_exhausted();
+      if (dequeued) {
+        sink.note_slot_exhausted();
+        return DirectStep::Dropped;
+      }
     } catch (const Error& error) {
       if (std::string_view(error.what()) != "grab timeout") throw;
     }
-    return DirectStep::Busy;
+    return DirectStep::Waiting;
   }
 
   ReservationGuard guard(sink, reservation);
@@ -1840,8 +1843,8 @@ void Camera::live(const std::uint64_t frames) {
       };
       // The frame that failed was one of those asked for, and no other comes in its place.
       const auto failed = [&](const std::string_view message) {
-        if (frames) report_live_ended(message);
-        else report_error(message);
+        if (!frames) report_error(message);
+        else if (!impl_->stop_live.load()) report_live_ended(message);
         return frames != 0;
       };
       while (!impl_->stop_live.load()) {
@@ -1867,11 +1870,11 @@ void Camera::live(const std::uint64_t frames) {
               // The sink has reported it; only a counted acquisition ends.
               if (frames && failed("The frame does not fit into its storage.")) break;
               continue;
-            } else if (step == detail::DirectStep::Busy) {
-              // run_direct_step already dequeued and requeued one frame for the
-              // drop count, so retry the acquisition loop without a sleep.
+            } else if (step == detail::DirectStep::Dropped) {
+              // The sink has counted it; only a counted acquisition ends.
+              if (frames && failed("No storage was free for the frame.")) break;
               continue;
-            } else if (step == detail::DirectStep::Stopped) {
+            } else if (step == detail::DirectStep::Waiting || step == detail::DirectStep::Stopped) {
               continue;
             } else if (step == detail::DirectStep::Refused) {
               // The frame destination refused a frame and latched the sink stopped, so no
