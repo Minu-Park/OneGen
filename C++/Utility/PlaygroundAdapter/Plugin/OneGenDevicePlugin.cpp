@@ -659,7 +659,7 @@ struct CameraDevice::FixedSink final : public detail::FixedBufferSink
         std::vector<OneGenFixedPartView> partViews;
         partViews.reserve(parts.size());
         for (const auto& part : parts) partViews.push_back({&part.metadata, part.data, part.size});
-        auto builder = device_.frameBuilder(buffers_, buffer_index, 0U);
+        auto builder = device_.frameBuilder(buffers_, buffer_index);
         const OneGenConversion conversion = oneGenFillFixedFrame(
             builder, metadata, ptr, buffers_.bytes(), filled_bytes, partViews, device_.camera_);
         if (conversion.frame)
