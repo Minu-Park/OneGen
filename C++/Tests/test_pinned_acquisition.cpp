@@ -1589,10 +1589,11 @@ void owned_repairs_descriptors() {
 
 // A producer that cannot answer BUFFER_INFO_IMAGEPRESENT has not reported an absent image.
 // Acquisition resolves the missing answer only from a bounded descriptor at the image offset
-// or from the complete declared image inside the delivered bytes; a reported absence, an
-// incomplete buffer, a capacity-only count, an offset or a declared size that the delivered
-// bytes (or an overflowing layout) do not hold never resolve it. The owned and direct routes
-// keep the same metadata and payload, and the in-place route cuts out the same image.
+// or from the complete declared image inside the delivered bytes and inside the earliest valid
+// image end; a reported absence, an incomplete buffer, a capacity-only count, an offset or a
+// declared size that the delivered bytes (or an overflowing layout) do not hold never resolve
+// it. The owned and direct routes keep the same metadata and payload, and the in-place route
+// cuts out the same image.
 void missing_image_present_resolution() {
   Fixture fixture;
   const auto refuse_image_present = [&] {
@@ -1697,6 +1698,41 @@ void missing_image_present_resolution() {
     input.transport.resize(5);
     check(input, true, false, 5);
   }
+  {
+    // The filled bytes hold the declared 8-byte image, but a 4-byte descriptor and metadata
+    // at byte 4 end the image range there: the filled count alone must not resolve it.
+    auto input = chunk_input();
+    input.contains_chunk_data = true;
+    input.chunks.push_back({0, 0, 4});
+    input.chunks.push_back({17, 4, 6});
+    check(input, true, false, 10);
+  }
+  {
+    auto input = chunk_input();
+    input.contains_chunk_data = true;
+    input.chunks.push_back({0, 0, 4});
+    check(input, true, false, 10);
+  }
+  {
+    // A full descriptor overlapped by metadata starting inside the image conflicts with it.
+    auto input = with_descriptor(chunk_input());
+    input.chunks[1] = {17, 4, 6};
+    check(input, true, false, 10);
+  }
+  {
+    // Padding that leaves no representable stride is an overflowing layout, not an unknown
+    // one: a bounded descriptor alone must not resolve it.
+    auto input = with_descriptor(chunk_input());
+    input.xpadding = (std::numeric_limits<std::size_t>::max)() - 3;
+    check(input, true, false, 10);
+  }
+  {
+    // Without format bits there is no declared layout to overflow; the bounded descriptor
+    // inside its image end still resolves the missing answer.
+    auto input = with_descriptor(chunk_input());
+    input.pixel_format = 0;
+    check(input, true, true, 8);
+  }
 
   {
     reset_fake(fixture, with_descriptor(chunk_input()));
@@ -1709,6 +1745,26 @@ void missing_image_present_resolution() {
           assert(buffer.metadata().chunks.empty());
           const auto payload = onegen::single_payload(buffer.metadata(), buffer.transport());
           assert(payload.size() == 8);
+        });
+    assert(fixture.state.queue_count == 1);
+  }
+  {
+    // The in-place route extracts no chunk copies, but the same earliest image end bounds it.
+    auto input = chunk_input();
+    input.contains_chunk_data = true;
+    input.chunks.push_back({0, 0, 4});
+    input.chunks.push_back({17, 4, 6});
+    reset_fake(fixture, input);
+    refuse_image_present();
+    onegen::Frame scratch;
+    onegen::detail::with_pinned_buffer(
+        fixture.context, 100, onegen::detail::PinnedExtraction::InPlace, scratch,
+        [](onegen::detail::PinnedBuffer& buffer) {
+          assert(!buffer.metadata().buffer_info.image_present);
+          assert(buffer.metadata().buffer_info.image_end == 4U);
+          assert(buffer.metadata().chunks.empty());
+          const auto payload = onegen::single_payload(buffer.metadata(), buffer.transport());
+          assert(payload.size() == 10);
         });
     assert(fixture.state.queue_count == 1);
   }

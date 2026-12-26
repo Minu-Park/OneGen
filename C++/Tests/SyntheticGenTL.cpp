@@ -55,6 +55,7 @@ enum class Scenario {
   PlanarPartial,
   ChunkImageDescriptor,
   ChunkImageDeclared,
+  ChunkImageRangeShort,
   ChunkNoImage,
 };
 
@@ -81,6 +82,7 @@ Scenario loadScenario() {
   if (name == "PlanarPartial") return Scenario::PlanarPartial;
   if (name == "ChunkImageDescriptor") return Scenario::ChunkImageDescriptor;
   if (name == "ChunkImageDeclared") return Scenario::ChunkImageDeclared;
+  if (name == "ChunkImageRangeShort") return Scenario::ChunkImageRangeShort;
   if (name == "ChunkNoImage") return Scenario::ChunkNoImage;
   return Scenario::Default;
 }
@@ -1039,6 +1041,16 @@ void fillFrame(BufferData& buffer, std::uint64_t frame, std::uint32_t device = 0
       // complete declared image and eight trailing bytes of undetectable chunk data.
       base(64, 4, mono8, PAYLOAD_TYPE_CHUNK_DATA, 264, 264);
       buffer.image_present_available = false;
+      break;
+    }
+    case Scenario::ChunkImageRangeShort: {
+      // The delivered bytes hold the declared image, but the descriptors end it at 128 of
+      // its 256 bytes and metadata follows there: the image range, not the filled count, bounds it.
+      base(64, 4, mono8, PAYLOAD_TYPE_CHUNK_DATA, 264, 264);
+      buffer.image_present_available = false;
+      buffer.contains_chunk = true;
+      buffer.chunks.push_back({0, 0, 128});
+      buffer.chunks.push_back({0xE1, 128, 136});
       break;
     }
     case Scenario::ChunkNoImage: {

@@ -2,6 +2,7 @@
 // Usage: test_capture_facts <SyntheticGenTL.cti>
 //   <M8: incomplete | M16: exposure chunk | ChunkImageDescriptor: chunk payload, image-present
 //    answer missing, bounded descriptor | ChunkImageDeclared: answer missing, declared image |
+//    ChunkImageRangeShort: answer missing, descriptors end the image early |
 //    ChunkNoImage: chunk payload reported without an image>
 #include "Internal/FixedBufferSink.h"
 #include "ProducerCoordinator.h"
@@ -90,6 +91,12 @@ int main(int argc, char** argv) {
       // A reported absence stays an absence: no image is cut out of the chunk payload.
       assert(frame.payload_type == 4 && !frame.buffer_info.image_present && !frame.buffer_info.incomplete);
       assert(frame.width == 64 && frame.height == 4);
+      assert(frame.chunks.size() == (in_place ? 0U : 2U));
+      assert(in_place ? frame.payload.empty() : frame.payload.size() == 264U);
+    } else if (scenario == "ChunkImageRangeShort") {
+      // The filled bytes hold the declared image, but its descriptors end it at byte 128.
+      assert(frame.payload_type == 4 && !frame.buffer_info.image_present && !frame.buffer_info.incomplete);
+      assert(frame.width == 64 && frame.height == 4 && frame.buffer_info.image_end == 128U);
       assert(frame.chunks.size() == (in_place ? 0U : 2U));
       assert(in_place ? frame.payload.empty() : frame.payload.size() == 264U);
     } else if (scenario == "ChunkImageDescriptor" || scenario == "ChunkImageDeclared") {

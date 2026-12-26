@@ -1451,12 +1451,19 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
   const auto bits_per_pixel = layout.planar ? layout.sample_bits
       : static_cast<std::size_t>((f.pixel_format >> 16U) & 0xffU);
   const auto padding = static_cast<std::size_t>(u64(GenTL::BUFFER_INFO_XPADDING));
-  if (bits_per_pixel
-      && static_cast<std::size_t>(f.width)
-          <= ((std::numeric_limits<std::size_t>::max)() - 7U) / bits_per_pixel) {
-    const auto row_bytes = (static_cast<std::size_t>(f.width) * bits_per_pixel + 7U) / 8U;
-    if (padding <= (std::numeric_limits<std::size_t>::max)() - row_bytes)
-      f.stride = row_bytes + padding;
+  // A stride that cannot be represented is an overflowing layout, not an unknown one.
+  bool stride_overflow = false;
+  if (bits_per_pixel) {
+    if (static_cast<std::size_t>(f.width)
+        > ((std::numeric_limits<std::size_t>::max)() - 7U) / bits_per_pixel) {
+      stride_overflow = true;
+    } else {
+      const auto row_bytes = (static_cast<std::size_t>(f.width) * bits_per_pixel + 7U) / 8U;
+      if (padding <= (std::numeric_limits<std::size_t>::max)() - row_bytes)
+        f.stride = row_bytes + padding;
+      else
+        stride_overflow = true;
+    }
   }
   if (f.payload_type == GenTL::PAYLOAD_TYPE_JPEG && !f.stride) f.stride = filled;
   if (f.buffer_info.incomplete && context.stream_features) {
@@ -1686,12 +1693,13 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
     f.height = declared_height;
 
   // Settle a missing BUFFER_INFO_IMAGEPRESENT answer for a chunk payload from the delivered bytes
-  // alone: a bounded descriptor at the image offset, or the complete declared image inside them.
-  // An incomplete buffer, an overflowing layout, an offset past the delivered data and an
+  // alone: a bounded descriptor at the image offset, or the complete declared image inside them,
+  // each bounded by the earliest valid image end before it lets the evidence pass. An incomplete
+  // buffer, an overflowing layout (stride included), an offset past the delivered data and an
   // announced capacity without a delivered count never settle it; a reported absence does not
   // reach this resolution at all.
   if (image_present_missing && f.payload_type == GenTL::PAYLOAD_TYPE_CHUNK_DATA
-      && !f.buffer_info.incomplete && delivered_known) {
+      && !f.buffer_info.incomplete && delivered_known && !stride_overflow) {
     std::size_t declared_bytes = 0;
     bool declared_known = false;
     bool declared_overflow = false;
@@ -1721,10 +1729,15 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
       }
     }
     const auto offset = f.buffer_info.image_offset;
-    const bool fits_delivered = declared_known && offset <= filled
-        && declared_bytes <= filled - offset;
-    const bool described = !declared_overflow && image_descriptor_bytes && offset <= filled
-        && image_descriptor_bytes <= filled - offset
+    // Both extraction routes keep only descriptors inside the delivered data, so the earliest
+    // image end they settle on bounds the evidence as well: bytes past it may be metadata that
+    // the filled count alone cannot tell apart from image rows.
+    const auto earliest_image_end = f.buffer_info.image_end;
+    const auto limit = earliest_image_end ? (std::min)(earliest_image_end, filled) : filled;
+    const bool fits_delivered = declared_known && offset <= limit
+        && declared_bytes <= limit - offset;
+    const bool described = !declared_overflow && image_descriptor_bytes && offset <= limit
+        && image_descriptor_bytes <= limit - offset
         && (!declared_known || image_descriptor_bytes >= declared_bytes);
     if (fits_delivered || described) f.buffer_info.image_present = true;
   }

@@ -31,6 +31,7 @@ EXPECTED_COMMON_TESTS = {
     "test_capture_facts_M16",
     "test_capture_facts_ChunkImageDescriptor",
     "test_capture_facts_ChunkImageDeclared",
+    "test_capture_facts_ChunkImageRangeShort",
     "test_capture_facts_ChunkNoImage",
     "test_logging",
 }

@@ -179,7 +179,7 @@ if(ONEGEN_BUILD_TESTS)
   add_executable(test_capture_facts Tests/test_capture_facts.cpp)
   target_link_libraries(test_capture_facts PRIVATE OneGen::Producer)
   add_dependencies(test_capture_facts SyntheticGenTL)
-  foreach(_scenario M8 M16 ChunkImageDescriptor ChunkImageDeclared ChunkNoImage)
+  foreach(_scenario M8 M16 ChunkImageDescriptor ChunkImageDeclared ChunkImageRangeShort ChunkNoImage)
     add_test(NAME test_capture_facts_${_scenario} COMMAND test_capture_facts
       $<TARGET_FILE:SyntheticGenTL> ${_scenario})
   endforeach()
@@ -192,7 +192,8 @@ if(ONEGEN_BUILD_TESTS)
   set_tests_properties(test_producer PROPERTIES TIMEOUT 300)
   set_tests_properties(test_acquisition_stop test_camera_lost test_stream_selection test_fixed_buffers
     test_capture_facts_M8 test_capture_facts_M16 test_capture_facts_ChunkImageDescriptor
-    test_capture_facts_ChunkImageDeclared test_capture_facts_ChunkNoImage PROPERTIES TIMEOUT 60)
+    test_capture_facts_ChunkImageDeclared test_capture_facts_ChunkImageRangeShort
+    test_capture_facts_ChunkNoImage PROPERTIES TIMEOUT 60)
   if(MSVC)
     foreach(_variant 1 2)
       add_library(ConflictDependency${_variant} SHARED Tests/ConflictDependency.cpp)
@@ -222,7 +223,8 @@ if(ONEGEN_BUILD_TESTS)
     set_tests_properties(test_producer test_acquisition_stop test_camera_lost test_stream_selection
       test_fixed_buffers test_capture_facts_M8 test_capture_facts_M16
       test_capture_facts_ChunkImageDescriptor test_capture_facts_ChunkImageDeclared
-      test_capture_facts_ChunkNoImage PROPERTIES ENVIRONMENT_MODIFICATION
+      test_capture_facts_ChunkImageRangeShort test_capture_facts_ChunkNoImage
+      PROPERTIES ENVIRONMENT_MODIFICATION
       "PATH=path_list_prepend:${_onegen_core_runtime_dir}")
   endif()
 endif()
@@ -267,6 +269,19 @@ if(ONEGEN_BUILD_PLAYGROUND_ADAPTER)
       $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>
       $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
     add_test(NAME onegen_graphics_frame_adapter_test COMMAND onegen_graphics_frame_adapter_test)
+    add_executable(test_plugin_capture Tests/test_plugin_capture.cpp)
+    target_link_libraries(test_plugin_capture PRIVATE OneGen::PlaygroundAdapter OneGen::Producer)
+    add_dependencies(test_plugin_capture SyntheticGenTL)
+    target_compile_options(test_plugin_capture PRIVATE
+      $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>
+      $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+    foreach(_scenario ChunkImageDescriptor ChunkImageDeclared ChunkImageRangeShort ChunkNoImage)
+      add_test(NAME test_plugin_capture_${_scenario} COMMAND test_plugin_capture
+        $<TARGET_FILE:SyntheticGenTL> ${_scenario})
+    endforeach()
+    set_tests_properties(test_plugin_capture_ChunkImageDescriptor test_plugin_capture_ChunkImageDeclared
+      test_plugin_capture_ChunkImageRangeShort test_plugin_capture_ChunkNoImage PROPERTIES TIMEOUT 60
+      ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   endif()
   message(STATUS "[OneGen] OneGen::PlaygroundAdapter enabled.")
 endif()
