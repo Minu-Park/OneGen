@@ -8,9 +8,9 @@ enumerates cameras, acquires owned frame payloads, and exposes GenApi features.
 Requirements: CMake 3.24+, a C++20 compiler, and network access for the pinned
 EMVA GenICam package cached under `genicam/`. For extracted local packages, set
 `ONEGEN_GENICAM_ROOT`, `ONEGEN_GENICAM_RUNTIME_ROOT`, and `ONEGEN_GENTL_INCLUDE`.
-The Playground plugin additionally needs the installed Plugin SDK and Qt 6
-(for the SDK runtime part compiled into the plugin); no Qt Widgets target is
-built and plugin code does not mention Qt.
+The Playground plugin additionally needs the installed Plugin SDK. SDK 1.0
+ships source and needs no Qt to build the plugin library. Qt 6 is needed
+for the optional plugin tests; the plugin target does not link Qt.
 
 ```sh
 cmake -S . -B build
@@ -24,14 +24,25 @@ The standalone plugin is written against the Playground Plugin SDK v1
 (`<Playground/DevicePlugin.h>`) and built by one
 `playground_add_device_plugin()` call. It consumes the installed
 `PlaygroundPluginSDK` through `find_package`; only this repository, the
-installed SDK, Qt (for the SDK runtime part compiled into the plugin) and the
-pinned EMVA GenICam package are needed. Plugin code and its CMake file never
-mention Qt.
+installed SDK and the pinned EMVA GenICam package are needed. For a package
+build without Qt, disable `ONEGEN_BUILD_TESTS`. If Qt Core is found during
+configuration, the current CMake checks Concurrent as well; this does not
+link Qt to the plugin. The optional plugin tests require Qt Core (and that
+Concurrent configuration check).
+
+Package only (no Qt required):
 
 ```sh
-cmake -S . -B build/plugin -DCMAKE_PREFIX_PATH="<PluginSDK>;<Qt-prefix>" -DCMAKE_CONFIGURATION_TYPES=Release -DCMAKE_BUILD_TYPE=Release -DONEGEN_BUILD_PLAYGROUND_PLUGIN=ON -DONEGEN_BUILD_TESTS=ON
+cmake -S . -B build/plugin -DCMAKE_PREFIX_PATH="<PluginSDK>" -DCMAKE_CONFIGURATION_TYPES=Release -DCMAKE_BUILD_TYPE=Release -DONEGEN_BUILD_PLAYGROUND_PLUGIN=ON -DONEGEN_BUILD_TESTS=OFF
 cmake --build build/plugin --config Release --parallel 4
-ctest --test-dir build/plugin -C Release --output-on-failure
+```
+
+Independent module tests with a Qt kit:
+
+```sh
+cmake -S . -B build/plugin-tests -DCMAKE_PREFIX_PATH="<PluginSDK>;<Qt-prefix>" -DCMAKE_CONFIGURATION_TYPES=Release -DCMAKE_BUILD_TYPE=Release -DONEGEN_BUILD_PLAYGROUND_PLUGIN=ON -DONEGEN_BUILD_TESTS=ON
+cmake --build build/plugin-tests --config Release --parallel 4
+ctest --test-dir build/plugin-tests -C Release --output-on-failure
 ```
 
 The generated package is `build/plugin/packages/Release/plugins/onegen/current`.
@@ -41,11 +52,13 @@ license allows to distribute the libraries only together with these files, so
 the build fails when the runtime does not have them. The package declares
 `per-genTL-producer` instancing with `genTLConsumer` and
 `genTLExternalProducers`, so the Host runs one worker per producer file the
-user chose and prefixes the device ids of each worker. Use a Release SDK with
-the recorded platform, architecture, compiler and exact Qt version; this
-consumer gate rejects non-Release configurations and does not establish
-cross-platform binary compatibility. When selecting another SDK in an
-existing build directory, update `PlaygroundPluginSDK_DIR` explicitly or
+user chose and prefixes the device ids of each worker. Use a source SDK 1.0
+and a Release build for the target platform and architecture.
+The plugin runs on a Playground of the same major version at or above its
+SDK version. It need not use the Host's compiler or Qt; on Windows its MSVC
+toolset must not be newer than the runtime shipped by Playground. This
+consumer gate does not establish cross-platform binary compatibility. When
+selecting another SDK in an existing build directory, update `PlaygroundPluginSDK_DIR` explicitly or
 configure a fresh build directory.
 
 
@@ -234,8 +247,8 @@ sources in `C++/`, internals in `C++/Internal/`, and the Playground plugin under
 The optional `OneGen::PlaygroundAdapter` target holds the frame conversion
 library, and `OneGenPlugin` is the Plugin SDK v1 module built from it by one
 `playground_add_device_plugin()` call, while OneGen keeps its implementation
-and package identity independent. The plugin package stages no Qt Widgets,
-`Playground::UI` (DesignSystem) library, and no OpenGL dependency.
+and package identity independent. The plugin package stages no Qt or
+`Playground::UI` (DesignSystem) library and has no OpenGL dependency.
 
 The current worker-only Playground session state is described under
 [Playground device panel](#playground-device-panel); the retired
