@@ -1412,10 +1412,8 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
   const auto delivered_height = f.buffer_info.delivered_image_height;
   // An incomplete buffer keeps its declared height: the adapter copies the bytes that exist and zero-fills
   // the missing tail, so the lost part is visible. The delivered height stays in buffer_info.
-  if (delivered_height && !f.buffer_info.incomplete
-      && !rounded_delivered_height(f.pixel_format, f.width, f.height, delivered_height,
-                                   filled - (std::min)(f.buffer_info.image_offset, filled)))
-    f.height = delivered_height;
+  const auto declared_height = f.height;
+  if (delivered_height && !f.buffer_info.incomplete) f.height = delivered_height;
   f.payload_type = u64(GenTL::BUFFER_INFO_PAYLOADTYPE);
   f.format_namespace = u64(GenTL::BUFFER_INFO_PIXELFORMAT_NAMESPACE);
   f.pixel_endianness = static_cast<std::uint32_t>(u64(GenTL::BUFFER_INFO_PIXEL_ENDIANNESS));
@@ -1624,11 +1622,6 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
         part.width = static_cast<std::uint32_t>(info(GenTL::BUFFER_PART_INFO_WIDTH));
         part.data_type = info(GenTL::BUFFER_PART_INFO_DATA_TYPE);
         part.data_format = info(GenTL::BUFFER_PART_INFO_DATA_FORMAT);
-        const auto delivered_rows = static_cast<std::uint32_t>(info(GenTL::BUFFER_PART_INFO_DELIVERED_IMAGEHEIGHT));
-        part.height = static_cast<std::uint32_t>(info(GenTL::BUFFER_PART_INFO_HEIGHT));
-        if (delivered_rows
-            && !rounded_delivered_height(part.data_format, part.width, part.height, delivered_rows, part_size))
-          part.height = delivered_rows;
         part.format_namespace = info(GenTL::BUFFER_PART_INFO_DATA_FORMAT_NAMESPACE);
         part.source_id = info(GenTL::BUFFER_PART_INFO_SOURCE_ID);
         part.region_id = info(GenTL::BUFFER_PART_INFO_REGION_ID);
@@ -1637,6 +1630,12 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
         const auto bits = layout.planar ? layout.sample_bits
             : static_cast<std::size_t>((part.data_format >> 16U) & 0xffU);
         const auto padding = static_cast<std::size_t>(info(GenTL::BUFFER_PART_INFO_XPADDING));
+        const auto delivered_rows = static_cast<std::uint32_t>(info(GenTL::BUFFER_PART_INFO_DELIVERED_IMAGEHEIGHT));
+        part.height = static_cast<std::uint32_t>(info(GenTL::BUFFER_PART_INFO_HEIGHT));
+        if (delivered_rows
+            && (padding
+                || !rounded_delivered_height(part.data_format, part.width, part.height, delivered_rows, part_size)))
+          part.height = delivered_rows;
         if (bits && part.width <= ((std::numeric_limits<std::size_t>::max)() - 7U) / bits) {
           const auto packed = (static_cast<std::size_t>(part.width) * bits + 7U) / 8U;
           if (padding <= (std::numeric_limits<std::size_t>::max)() - packed)
@@ -1662,6 +1661,15 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
       }
     }
   }
+
+  // Only a known end of the image tells whether all declared rows are there: the bytes of chunks and the padding
+  // of rows would otherwise pass for further rows.
+  const auto image_offset = f.buffer_info.image_offset;
+  const auto image_end = f.buffer_info.image_end ? (std::min)(f.buffer_info.image_end, filled)
+      : f.buffer_info.contains_chunk_data ? std::size_t{0} : filled;
+  if (!padding && !f.buffer_info.incomplete && f.height < declared_height && image_end > image_offset
+      && rounded_delivered_height(f.pixel_format, f.width, declared_height, f.height, image_end - image_offset))
+    f.height = declared_height;
 
   const std::span<const std::uint8_t> transport_span(base, filled);
   const std::span<const PinnedPart> parts_span(part_spans);

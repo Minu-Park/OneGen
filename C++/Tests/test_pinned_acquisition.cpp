@@ -696,10 +696,32 @@ void rows_that_share_bytes_keep_their_height() {
     assert(chunked.height == 8 && chunked.payload.size() == 60);
   }
 
-  auto parts = image(60, 0);
-  parts.parts.push_back({0, 60, 5, 8, 7, GenTL::PART_DATATYPE_2D_IMAGE, mono12_packed, 0, 0, 0, 0, 0});
-  const auto part = grab(std::move(parts));
-  assert(part.parts.size() == 1 && part.parts[0].height == 8 && part.parts[0].payload.size() == 60);
+  // Seven rows are seven rows, although the bytes with their padding, or with the chunks behind them, would hold eight.
+  auto spaced = image(63, 7);
+  spaced.xpadding = 1;
+  const auto spaced_rows = grab(std::move(spaced));
+  assert(spaced_rows.height == 7 && spaced_rows.stride == 9 && spaced_rows.payload.size() == 63);
+  for (const std::size_t bytes : {std::size_t{53}, std::size_t{56}}) { // Without and with whole bytes for each row.
+    for (const int descriptors : {0, 1, 2}) {
+      auto input = image(60, 7);
+      input.contains_chunk_data = true;
+      if (descriptors == 2) input.chunks.push_back({1, 0, bytes});
+      if (descriptors >= 1) input.chunks.push_back({17, bytes, 60 - bytes});
+      const auto shorter = grab(std::move(input));
+      assert(shorter.height == 7);
+      assert(!descriptors || shorter.payload.size() == bytes);
+    }
+  }
+
+  const auto part = [&](const std::size_t bytes, const std::size_t xpadding) {
+    auto input = image(bytes, 0);
+    input.parts.push_back({0, bytes, 5, 8, 7, GenTL::PART_DATATYPE_2D_IMAGE, mono12_packed, 0, 0, 0, 0, xpadding});
+    const auto frame = grab(std::move(input));
+    assert(frame.parts.size() == 1 && frame.parts[0].payload.size() == bytes);
+    return frame.parts[0].height;
+  };
+  assert(part(60, 0) == 8);
+  assert(part(63, 1) == 7 && part(56, 0) == 7 && part(53, 0) == 7);
 }
 
 // T3

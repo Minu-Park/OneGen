@@ -163,14 +163,14 @@ inline std::uint64_t continuous_image_bytes(std::uint64_t pfnc, std::uint32_t wi
 }
 
 /**
- * True when all @p height rows were delivered without gaps and @p delivered_height is smaller only because the
- * producer divided their bytes by a row size that it had rounded up.
+ * True when an image of @p image_bytes without row padding holds exactly @p height rows without gaps, and
+ * @p delivered_height is smaller only because the producer divided the bytes by a row size that it had rounded up.
  */
 inline bool rounded_delivered_height(std::uint64_t pfnc, std::uint32_t width, std::uint32_t height,
-                                     std::uint32_t delivered_height, std::uint64_t delivered_bytes) noexcept
+                                     std::uint32_t delivered_height, std::uint64_t image_bytes) noexcept
 {
   const auto continuous = continuous_image_bytes(pfnc, width, height);
-  if (!continuous || delivered_height >= height || delivered_bytes < continuous) return false;
+  if (!continuous || delivered_height >= height || image_bytes != continuous) return false;
   const auto row_bytes = (std::uint64_t{width} * pixel_layout(pfnc).bits_per_pixel + 7U) / 8U;
   return continuous / row_bytes == delivered_height;
 }
