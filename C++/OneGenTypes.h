@@ -147,6 +147,15 @@ struct Frame {
   };
   /** SFNC component identity copied before acquisition; duplicate IDs remain ambiguous. */
   struct ComponentIdentity { std::uint64_t id = 0; std::string name; };
+  // Exact transport-reported facts, separate from the existing fitted image/range view.
+  // An absent query is not a reported zero. A byte span supplies the actual readable data length.
+  struct ReportedLayout {
+    std::optional<std::uint64_t> width, height, delivered_height;
+    std::optional<std::uint64_t> x_offset, y_offset, x_padding, y_padding;
+    std::optional<std::uint64_t> format, format_namespace, pixel_endianness;
+    std::optional<std::uint64_t> part_type, source_id, region_id, purpose_id;
+    bool operator==(const ReportedLayout&) const = default;
+  };
   struct Part {
     std::vector<std::uint8_t> payload;
     std::uint32_t width = 0;
@@ -158,6 +167,7 @@ struct Frame {
     std::uint64_t source_id = 0;
     std::uint64_t region_id = 0;
     std::uint64_t purpose_id = 0;
+    ReportedLayout reported_layout;
   };
 
   std::vector<std::uint8_t> payload;
@@ -173,6 +183,7 @@ struct Frame {
   std::uint64_t pixel_format = 0;
   std::uint64_t format_namespace = 0;
   std::uint32_t pixel_endianness = 0;
+  ReportedLayout reported_layout;
   std::uint64_t frame_id = 0;
   /** True when the same buffer reported BUFFER_INFO_FRAMEID; zero is a valid frame ID. */
   bool frame_id_present = false;

@@ -70,6 +70,7 @@ inline void reset_reusable_frame(Frame& dst) noexcept {
   dst.pixel_format = 0;
   dst.format_namespace = 0;
   dst.pixel_endianness = 0;
+  dst.reported_layout = {};
   dst.frame_id = 0;
   dst.frame_id_present = false;
   dst.timestamp = 0;
@@ -108,6 +109,7 @@ inline void copy_frame_metadata_reusing_capacity(Frame& dst, const Frame& src) {
   dst.pixel_format = src.pixel_format;
   dst.format_namespace = src.format_namespace;
   dst.pixel_endianness = src.pixel_endianness;
+  dst.reported_layout = src.reported_layout;
   dst.frame_id = src.frame_id;
   dst.frame_id_present = src.frame_id_present;
   dst.timestamp = src.timestamp;

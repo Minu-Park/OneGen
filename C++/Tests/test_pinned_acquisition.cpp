@@ -89,6 +89,7 @@ struct FakeBuffer {
     std::uint64_t region_id = 0;
     std::uint64_t purpose_id = 0;
     std::size_t xpadding = 0;
+    std::optional<std::size_t> x_offset, y_offset;
   };
   std::vector<Chunk> chunks;
   std::vector<Part> parts;
@@ -318,6 +319,10 @@ GenTL::GC_ERROR GC_CALLTYPE fake_get_part_info(GenTL::DS_HANDLE, GenTL::BUFFER_H
     case GenTL::BUFFER_PART_INFO_REGION_ID: return put_u64(part.region_id);
     case GenTL::BUFFER_PART_INFO_DATA_PURPOSE_ID: return put_u64(part.purpose_id);
     case GenTL::BUFFER_PART_INFO_XPADDING: return put_size(part.xpadding);
+    case GenTL::BUFFER_PART_INFO_XOFFSET:
+      return part.x_offset ? put_size(*part.x_offset) : GenTL::GC_ERR_NOT_IMPLEMENTED;
+    case GenTL::BUFFER_PART_INFO_YOFFSET:
+      return part.y_offset ? put_size(*part.y_offset) : GenTL::GC_ERR_NOT_IMPLEMENTED;
     default: return GenTL::GC_ERR_NOT_IMPLEMENTED;
   }
 }
@@ -405,6 +410,7 @@ bool same_metadata(const onegen::Frame& left, const onegen::Frame& right) {
   if (left.width != right.width || left.height != right.height || left.stride != right.stride
       || left.payload_type != right.payload_type || left.pixel_format != right.pixel_format
       || left.format_namespace != right.format_namespace
+      || left.reported_layout != right.reported_layout
       || left.pixel_endianness != right.pixel_endianness || left.frame_id != right.frame_id
       || left.frame_id_present != right.frame_id_present
       || left.timestamp != right.timestamp || left.timestamp_present != right.timestamp_present
@@ -606,6 +612,42 @@ void capture_metadata_requires_exact_numeric_facts() {
     const auto zero = grab();
     assert(present(zero) && value(zero) == 0);
   }
+}
+
+// Exact reported acquisition facts survive the existing owned transfer, including
+// zero-valued fields and a normally unavailable optional metadata query.
+void source_layout_facts_retained() {
+  Fixture fixture;
+  auto input = make_buffer(2, 2, 0, mono8);
+  input.format_namespace = GenTL::PIXELFORMAT_NAMESPACE_PFNC_32BIT;
+  input.delivered_height = 2;
+  reset_fake(fixture, input);
+  const auto single = onegen::detail::grab_owned(fixture.context, 100);
+  const auto& root = single.reported_layout;
+  assert(root.width == 2 && root.height == 2 && root.delivered_height == 2);
+  assert(root.format == mono8 && root.format_namespace == GenTL::PIXELFORMAT_NAMESPACE_PFNC_32BIT);
+  assert(root.pixel_endianness == 0 && root.x_padding == 0);
+  assert(!root.x_offset && !root.y_offset);
+
+  input.parts.push_back({0, 4, 2, 2, 2, GenTL::PART_DATATYPE_2D_IMAGE, mono8,
+                         GenTL::PIXELFORMAT_NAMESPACE_PFNC_32BIT, 0, 20, 30, 0, 0, 7});
+  reset_fake(fixture, input);
+  const auto multipart = onegen::detail::grab_owned(fixture.context, 100);
+  assert(multipart.parts.size() == 1);
+  const auto& part = multipart.parts.front();
+  const auto& facts = part.reported_layout;
+  assert(part.payload == input.transport);
+  assert(facts.width == 2 && facts.height == 2 && facts.delivered_height == 2);
+  assert(facts.format == mono8 && facts.format_namespace == GenTL::PIXELFORMAT_NAMESPACE_PFNC_32BIT);
+  assert(facts.part_type == GenTL::PART_DATATYPE_2D_IMAGE && facts.source_id == 0);
+  assert(facts.region_id == 20 && facts.purpose_id == 30);
+  assert(facts.x_padding == 0 && facts.x_offset == 0 && facts.y_offset == 7);
+
+  onegen::Frame reused;
+  onegen::detail::copy_frame_metadata_reusing_capacity(reused, single);
+  assert(reused.reported_layout == root);
+  onegen::detail::reset_reusable_frame(reused);
+  assert(reused.reported_layout == onegen::Frame::ReportedLayout{});
 }
 
 // T2
@@ -1279,7 +1321,8 @@ bool same_frame(const onegen::Frame& left, const onegen::Frame& right) {
     if (a.payload != b.payload || a.width != b.width || a.height != b.height
         || a.stride != b.stride || a.data_type != b.data_type || a.data_format != b.data_format
         || a.format_namespace != b.format_namespace || a.source_id != b.source_id
-        || a.region_id != b.region_id || a.purpose_id != b.purpose_id)
+        || a.region_id != b.region_id || a.purpose_id != b.purpose_id
+        || a.reported_layout != b.reported_layout)
       return false;
   }
   for (std::size_t index = 0; index < left.chunks.size(); ++index)
@@ -2099,7 +2142,12 @@ void operator delete[](void* memory, std::size_t) noexcept { std::free(memory); 
 void operator delete(void* memory, const std::nothrow_t&) noexcept { std::free(memory); }
 void operator delete[](void* memory, const std::nothrow_t&) noexcept { std::free(memory); }
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--source-layout") {
+    source_layout_facts_retained();
+    return 0;
+  }
+  source_layout_facts_retained();
   requeue_exactly_once_on_visitor_exception();
   borrowed_copy_happens_while_pinned();
   owned_parity_mono8_bayer_padded();
