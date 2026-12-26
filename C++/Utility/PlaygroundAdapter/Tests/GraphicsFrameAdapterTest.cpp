@@ -261,8 +261,8 @@ void canonicalSourceAliases()
   const auto copied = oneGenGraphicsFrame(mono, 1U, ownedSource);
   assert(copied && copied->sourceComponents().size() == 1U && copied->images().size() == 1U);
   const auto& raw = copied->sourceComponents().front().payload;
-  assert(raw.layout.format.authority == GraphicsFormatAuthority::GenTL);
-  assert(raw.layout.format.namespaceCode == 4U && raw.layout.format.code == mono.pixel_format);
+  assert(raw.layout.format->authority == GraphicsFormatAuthority::GenTL);
+  assert(raw.layout.format->namespaceCode == 4U && raw.layout.format->code == mono.pixel_format);
   assert(raw.layout.parts.front().source.reportedYOffset == 7U);
   assert(raw.layout.parts.front().source.reportedXOffset == 0U);
   assert(samplesEqual(raw.partBytes.front(), mono.payload));
@@ -312,6 +312,45 @@ void canonicalSourceAliases()
   assert(samplesEqual(packedRaw, packed.payload));
   assert(packedRaw.data() == packedFrame->images().front().payload.pixels.data());
   assert(packedSource.allocations == 1U);
+
+  onegen::Frame gev = mono;
+  gev.pixel_format = 0x010c0006U; gev.format_namespace = 1U; gev.stride = 3U;
+  gev.pixel_endianness = 1U;
+  gev.reported_layout.format = gev.pixel_format;
+  gev.reported_layout.format_namespace = gev.format_namespace;
+  gev.reported_layout.x_padding = 0U;
+  gev.reported_layout.pixel_endianness = gev.pixel_endianness;
+  gev.payload = {0x12,0x43,0x56,0x78,0xa9,0xbc};
+  const auto gevFrame = oneGenGraphicsFrame(gev, 11U, ownedSource);
+  assert(gevFrame && gevFrame->sourceComponents().size() == 1U && gevFrame->images().size() == 1U);
+  const auto& gevResource = gevFrame->sourceComponents().front();
+  assert(gevResource.payload.layout.format->namespaceCode == 1U);
+  assert(!gevResource.payload.layout.standardLayoutFormat);
+  assert(gevResource.payload.layout.parts.front().byteOrder == GraphicsSampleByteOrder::NotApplicable);
+  const auto* reportedOrder = gevResource.descriptor.capture.attributes.find("GenTL.BUFFER_INFO_PIXEL_ENDIANNESS");
+  assert(reportedOrder && reportedOrder->integer == 1);
+  assert(gevFrame->images().front().payload.packing == GraphicsImagePacking::PackedPairs);
+  assert(gevResource.payload.partBytes.front().data() == gevFrame->images().front().payload.pixels.data());
+  assert(samplesEqual(gevResource.payload.partBytes.front(), gev.payload));
+
+  const auto rgbaFormat = [](onegen::Frame frame, std::uint64_t format, std::size_t stride) {
+    frame.pixel_format = format;
+    frame.reported_layout.format = format;
+    frame.stride = stride;
+    frame.reported_layout.x_padding = 0U;
+    frame.pixel_endianness = 1U;
+    frame.reported_layout.pixel_endianness = 1U;
+    frame.payload.assign(stride * frame.height, 1U);
+    return frame;
+  };
+  for (const auto& rgb : {rgbaFormat(mono, 0x02200016U, 8U), rgbaFormat(mono, 0x0230001aU, 12U),
+                           rgbaFormat(mono, 0x021000a5U, 4U)}) {
+    const auto frame = oneGenGraphicsFrame(rgb, 12U, ownedSource);
+    assert(frame && frame->sourceComponents().size() == 1U && frame->images().size() == 1U);
+    const auto& rawView = frame->sourceComponents().front().payload.partBytes.front();
+    assert(rawView.data() == frame->images().front().payload.pixels.data());
+    assert(samplesEqual(rawView, rgb.payload));
+  }
 
   onegen::Frame words = mono;
   words.pixel_format = 0x01100007U; words.stride = 4U;
@@ -372,8 +411,9 @@ void canonicalSourceAliases()
   const auto jpegFrame = oneGenGraphicsFrame(jpeg, 7U, jpegSource);
   assert(jpegFrame && jpegFrame->sourceComponents().size() == 1U && jpegFrame->images().size() == 1U);
   const auto& compressed = jpegFrame->sourceComponents().front().payload;
-  assert(compressed.layout.format.authority == GraphicsFormatAuthority::GenTLPayloadType);
-  assert(compressed.layout.format.code == 5U && !compressed.layout.format.namespaceCode);
+  assert(!compressed.layout.format);
+  assert(compressed.layout.parts.front().encoding->authority == GraphicsFormatAuthority::GenTLPayloadType);
+  assert(compressed.layout.parts.front().encoding->code == 5U && !compressed.layout.parts.front().encoding->namespaceCode);
   assert(compressed.layout.parts.front().kind == GraphicsSampleStorageKind::Encoded);
   assert(!compressed.layout.parts.front().raster);
   assert(jpegFrame->images().front().payload.pixelFormat == GraphicsImagePixelFormat::Jpeg);
@@ -404,8 +444,9 @@ void canonicalSourceAliases()
   const auto jpegMixed = oneGenGraphicsFrame(multipartJpeg, 9U, jpegSource);
   assert(jpegMixed && jpegMixed->images().size() == 1U && jpegMixed->sourceComponents().size() == 1U);
   const auto& mixedBytes = jpegMixed->sourceComponents().front().payload;
-  assert(mixedBytes.layout.format.authority == GraphicsFormatAuthority::GenTLPartDataType);
-  assert(mixedBytes.layout.format.code == 10U);
+  assert(!mixedBytes.layout.format);
+  assert(mixedBytes.layout.parts.front().encoding->authority == GraphicsFormatAuthority::GenTLPartDataType);
+  assert(mixedBytes.layout.parts.front().encoding->code == 10U);
   assert(mixedBytes.partBytes.front().data() == jpegMixed->images().front().payload.pixels.data());
   assert(samplesEqual(mixedBytes.partBytes.front(), jpeg.payload));
 
@@ -422,9 +463,27 @@ void canonicalSourceAliases()
   proprietary.reported_layout.format_namespace = proprietary.format_namespace;
   const auto rawOnly = oneGenGraphicsFrame(proprietary, 5U, ownedSource);
   assert(rawOnly && rawOnly->sourceComponents().size() == 1U && rawOnly->images().empty());
-  assert(rawOnly->sourceComponents().front().payload.layout.format.code == proprietary.pixel_format);
-  assert(rawOnly->sourceComponents().front().payload.layout.format.namespaceCode == 1000U);
+  assert(rawOnly->sourceComponents().front().payload.layout.format->code == proprietary.pixel_format);
+  assert(rawOnly->sourceComponents().front().payload.layout.format->namespaceCode == 1000U);
   assert(samplesEqual(rawOnly->sourceComponents().front().payload.partBytes.front(), proprietary.payload));
+
+  // A vendor code may resemble a published PFNC value; its declared namespace is authoritative.
+  proprietary.pixel_format = mono.pixel_format;
+  proprietary.reported_layout.format = proprietary.pixel_format;
+  const auto vendorCollision = oneGenGraphicsFrame(proprietary, 13U, ownedSource);
+  assert(vendorCollision && vendorCollision->images().empty());
+  assert(vendorCollision->sourceComponents().front().payload.layout.format->namespaceCode == 1000U);
+  onegen::Frame unreported = mono;
+  unreported.reported_layout.format.reset();
+  unreported.reported_layout.format_namespace.reset();
+  const auto absentFormat = oneGenGraphicsFrame(unreported, 14U, ownedSource);
+  assert(absentFormat && absentFormat->images().empty());
+  assert(!absentFormat->sourceComponents().front().payload.layout.format);
+  assert(samplesEqual(absentFormat->sourceComponents().front().payload.partBytes.front(), mono.payload));
+  unreported.reported_layout.format = 0U;
+  const auto reportedZero = oneGenGraphicsFrame(unreported, 15U, ownedSource);
+  assert(reportedZero && reportedZero->images().empty());
+  assert(reportedZero->sourceComponents().front().payload.layout.format->code == 0U);
 
   onegen::Frame multi;
   multi.reported_layout.pixel_endianness = 1U; multi.pixel_endianness = 1U;

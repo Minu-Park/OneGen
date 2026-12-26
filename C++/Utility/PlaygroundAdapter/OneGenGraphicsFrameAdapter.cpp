@@ -330,6 +330,15 @@ void noteImage(const Report& report, const std::optional<std::size_t> part,
   return stride * rows;
 }
 
+/** Resolve declared standard domains, never a numeric resemblance or absent report. */
+[[nodiscard]] const GraphicsRegisteredFormat* reportedStandard(const onegen::Frame::ReportedLayout& facts)
+{
+  if (!facts.format) return nullptr;
+  const auto authority = facts.format_namespace == 4U ? GraphicsFormatAuthority::Pfnc
+      : facts.format_namespace == 1U ? GraphicsFormatAuthority::GigEVision : nullptr;
+  return authority ? GraphicsFormatRegistry::find(authority, *facts.format) : nullptr;
+}
+
 /** Preserve the transport facts and actual readable source extent; unknown rows remain unknown. */
 [[nodiscard]] GraphicsSampleComponentLayout canonicalSourceLayout(
     const PartView& part, const std::optional<std::uint64_t> pixelEndianness,
@@ -337,8 +346,9 @@ void noteImage(const Report& report, const std::optional<std::size_t> part,
 {
   const auto& facts = part.reported_layout;
   GraphicsSampleComponentLayout layout;
-  layout.format = {GraphicsFormatAuthority::GenTL, facts.format.value_or(part.data_format),
-                  facts.format_namespace, {}};
+  if (facts.format)
+    layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::GenTL, *facts.format,
+                                            facts.format_namespace, {}};
   layout.source.sourceId = facts.source_id;
   layout.source.regionId = facts.region_id;
   layout.source.purposeId = facts.purpose_id;
@@ -361,8 +371,7 @@ void noteImage(const Report& report, const std::optional<std::size_t> part,
   if (payloadType == kPayloadJpeg || facts.part_type == kPartJpeg || part.data_type == kPartJpeg) {
     // GenTL compressed JPEG payload/part codes are standard transport identities,
     // not PFNC pixel formats. Preserve a separate actually reported logical format.
-    if (facts.format) samplePart.format = layout.format;
-    layout.format = payloadType == kPayloadJpeg
+    samplePart.encoding = payloadType == kPayloadJpeg
         ? GraphicsFormatIdentity{GraphicsFormatAuthority::GenTLPayloadType, kPayloadJpeg, std::nullopt, {}}
         : GraphicsFormatIdentity{GraphicsFormatAuthority::GenTLPartDataType, kPartJpeg, std::nullopt, {}};
     samplePart.kind = GraphicsSampleStorageKind::Encoded;
@@ -371,14 +380,20 @@ void noteImage(const Report& report, const std::optional<std::size_t> part,
     layout.parts.push_back(std::move(samplePart));
     return layout;
   }
+  const auto* standard = reportedStandard(facts);
   if (layout.extent && part.width <= kIntMax && part.height <= kIntMax
-      && facts.format && facts.format_namespace == 4U && *facts.format == part.data_format
+      && standard && facts.format && *facts.format == part.data_format
       && facts.width == part.width && facts.height && facts.x_padding && part.stride && part.stride <= kIntMax
       && (!facts.delivered_height || facts.delivered_height == part.height)
       && (*facts.height == part.height || facts.delivered_height == part.height)) {
     const auto coordinate = onegen::coordinate_format(part.data_format);
     const auto format = pixelFormat(part.data_format);
     const auto packing = packingOf(part.data_format);
+    // The GEV pair sequence is defined by its standard format, not an independent scalar byte order.
+    if (standard->authority == GraphicsFormatAuthority::GigEVision && packing == GraphicsImagePacking::PackedPairs) {
+      samplePart.byteOrder = GraphicsSampleByteOrder::NotApplicable;
+      samplePart.bitOrder = GraphicsSampleBitOrder::NotApplicable;
+    }
     const auto row = coordinate.components ? onegen::coordinate_row_bytes(coordinate,part.width)
         : GraphicsImageValidation::minimumRowBytes(format, packing, static_cast<int>(part.width));
     if (row && row <= part.stride && *facts.x_padding == part.stride - row) {
@@ -1464,6 +1479,9 @@ void describeCapture(GraphicsCaptureInfo& capture, const onegen::Frame& source, 
   capture.camera = camera;
   if (source.exposure_time_us)
     capture.attributes.setReal(GraphicsAttributeName::ExposureTime, *source.exposure_time_us, "us");
+  if (source.reported_layout.pixel_endianness)
+    capture.attributes.setInteger("GenTL.BUFFER_INFO_PIXEL_ENDIANNESS",
+                                  static_cast<std::int64_t>(*source.reported_layout.pixel_endianness));
   const auto& buffer = source.buffer_info;
   if (!buffer.incomplete) return;
   capture.attributes.setBoolean("incomplete", true);
@@ -1628,8 +1646,13 @@ namespace {
  */
 [[nodiscard]] OneGenConversion fillFrame(
     GraphicsFrameBuilder& builder, const onegen::Frame& source, const std::span<const std::uint8_t> payload,
-    const PartViews& parts, const GraphicsCamera& camera)
+    const PartViews& originalParts, const GraphicsCamera& camera)
 {
+  // Interpretation only consumes declared standard IDs; the original parts retain every byte and fact.
+  PartViews parts = originalParts;
+  for (auto& part : parts) {
+    if (!reportedStandard(part.reported_layout)) part.data_format = 0U;
+  }
   OneGenConversion conversion;
   const Report report{&conversion.anomalies, &conversion.imageRejection, &conversion.planarRejection};
   noteRepairs(report, source);
@@ -1735,6 +1758,10 @@ namespace {
     const auto planPartImage = [&](std::size_t index) {
       const auto& part = parts[index];
       ImageInput input;
+      if (!reportedStandard(part.reported_layout) && part.data_type != kPartJpeg) {
+        represented[index] = true;
+        return;
+      }
       if (part.data_type == kPartJpeg) {
         const auto layout = canonicalSourceLayout(part, source.reported_layout.pixel_endianness);
         if (!graphicsSourceCanAliasImage(layout, 0U, part.payload.size())) {
@@ -1826,7 +1853,7 @@ namespace {
     for (std::size_t index = 0; index < parts.size(); ++index) {
       const auto& part = parts[index];
       if (part.payload.empty()) continue;
-      originalLayouts[index] = canonicalSourceLayout(part, source.reported_layout.pixel_endianness);
+      originalLayouts[index] = canonicalSourceLayout(originalParts[index], source.reported_layout.pixel_endianness);
       auto original = builder.addSourceComponent(originalIdFor(index), *originalLayouts[index],
           std::vector<GraphicsSamplePartSource>{{part.payload.data(), part.payload.size()}},
           "Original Part " + std::to_string(index + 1U), groupOf(part));
@@ -1951,6 +1978,7 @@ namespace {
   }
 
   if (source.payload_type == kPayloadJpeg) return finishFrame(); // No known original extent.
+  if (!reportedStandard(source.reported_layout)) return finishFrame();
 
   if (coordinateLayout.components || source.pixel_format == kConfidence32f) {
     const auto row_bytes = coordinateLayout.components
