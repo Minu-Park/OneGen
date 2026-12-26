@@ -1,5 +1,6 @@
 #include "OneGenGraphicsFrameAdapter.h"
 #include "GraphicsJpegSourceFixture.h"
+#include "Internal/CoordinateFormat.h"
 #include <type_traits>
 #include <array>
 #include <algorithm>
@@ -38,6 +39,16 @@ void assertSameFrame(const GraphicsFrame& copied, const GraphicsFrame& fixed)
   const auto same = [](const auto& a, const auto& b) {
     return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin());
   };
+  assert(copied.sourceComponents().size() == fixed.sourceComponents().size());
+  for (std::size_t i = 0; i < copied.sourceComponents().size(); ++i) {
+    const auto& a = copied.sourceComponents()[i];
+    const auto& b = fixed.sourceComponents()[i];
+    assert(a.descriptor.id == b.descriptor.id && a.payload.layout.format == b.payload.layout.format);
+    assert(a.payload.layout.parts.size() == b.payload.layout.parts.size());
+    assert(a.payload.partBytes.size() == b.payload.partBytes.size());
+    for (std::size_t part = 0; part < a.payload.partBytes.size(); ++part)
+      assert(same(a.payload.partBytes[part], b.payload.partBytes[part]));
+  }
   assert(copied.images().size() == fixed.images().size() && copied.ranges().size() == fixed.ranges().size());
   for (std::size_t i = 0; i < copied.images().size(); ++i) {
     const auto& a = copied.images()[i];
@@ -461,8 +472,10 @@ void canonicalSourceAliases()
   proprietary.pixel_format = 0x10001080099ULL; proprietary.format_namespace = 1000U;
   proprietary.reported_layout.format = proprietary.pixel_format;
   proprietary.reported_layout.format_namespace = proprietary.format_namespace;
-  const auto rawOnly = oneGenGraphicsFrame(proprietary, 5U, ownedSource);
+  OneGenFrameAnomalies originalOnlyAnomalies;
+  const auto rawOnly = oneGenGraphicsFrame(proprietary, 5U, ownedSource, nullptr, nullptr, nullptr, {}, nullptr, &originalOnlyAnomalies);
   assert(rawOnly && rawOnly->sourceComponents().size() == 1U && rawOnly->images().empty());
+  assert(originalOnlyAnomalies.total() == 1U && originalOnlyAnomalies.images[0].failure == GraphicsImageFailure::UnsupportedFormat);
   assert(rawOnly->sourceComponents().front().payload.layout.format->code == proprietary.pixel_format);
   assert(rawOnly->sourceComponents().front().payload.layout.format->namespaceCode == 1000U);
   assert(samplesEqual(rawOnly->sourceComponents().front().payload.partBytes.front(), proprietary.payload));
@@ -497,14 +510,87 @@ void canonicalSourceAliases()
   part.reported_layout.format = proprietary.pixel_format; part.reported_layout.format_namespace = 1000U;
   part.reported_layout.source_id = 2U;
   multi.parts.push_back(part);
-  const auto mixed = oneGenGraphicsFrame(multi, 6U, ownedSource);
+  OneGenFrameAnomalies mixedAnomalies;
+  const auto mixed = oneGenGraphicsFrame(multi, 6U, ownedSource, nullptr, nullptr, nullptr, {}, nullptr, &mixedAnomalies);
   assert(mixed && mixed->sourceComponents().size() == 2U && mixed->images().size() == 1U);
+  assert(mixedAnomalies.total() == 1U && mixedAnomalies.parts[0].reason == OneGenPlanarRejection::Reason::UnsupportedPartFormat
+         && mixedAnomalies.parts[0].affectedPart == 1U);
   assert(mixed->sourceComponents().front().payload.partBytes.front().data() == mixed->images().front().payload.pixels.data());
   assert(samplesEqual(mixed->sourceComponents().back().payload.partBytes.front(), proprietary.payload));
 
+  // The existing confidence display is a native scalar pixel-grid preview, not
+  // physical XYZ or a fabricated Mono32 format. It remains visible next to an image.
+  onegen::Frame withConfidence = multi;
+  withConfidence.parts.resize(1U);
+  onegen::Frame::Part confidence;
+  confidence.width = confidence.height = 2U; confidence.stride = 8U;
+  confidence.data_type = 9U; confidence.data_format = 0x012000c8U; confidence.format_namespace = 4U;
+  confidence.reported_layout.format = confidence.data_format;
+  confidence.reported_layout.format_namespace = confidence.format_namespace;
+  confidence.reported_layout.width = confidence.width;
+  confidence.reported_layout.height = confidence.height;
+  confidence.reported_layout.x_padding = 0U;
+  confidence.reported_layout.part_type = confidence.data_type;
+  const std::array<float, 4> values{0.25F, 0.5F, 0.75F, 1.0F};
+  confidence.payload.resize(sizeof(values));
+  std::memcpy(confidence.payload.data(), values.data(), sizeof(values));
+  withConfidence.parts.push_back(confidence);
+  const auto confidenceFrame = oneGenGraphicsFrame(withConfidence, 16U, ownedSource);
+  assert(confidenceFrame && confidenceFrame->images().size() == 1U && confidenceFrame->ranges().size() == 1U);
+  const auto& originalConfidence = confidenceFrame->sourceComponents()[1];
+  const auto& preview = confidenceFrame->ranges().front();
+  assert(samplesEqual(originalConfidence.payload.partBytes.front(), confidence.payload));
+  assert(preview.payload.rangeField.domain == MeasurementValueDomain::Native);
+  assert(preview.payload.usesPixelGridXY() && preview.payload.xValues.empty() && preview.payload.yValues.empty());
+  assert(samplesEqual(preview.payload.zValues, std::vector<float>(values.begin(), values.end())));
+  assert(preview.descriptor.derivedFromSources.size() == 1U);
+  assert(preview.descriptor.derivedFromSources.front().sourceComponentId == originalConfidence.descriptor.id);
 }
 
 } // namespace
+
+// Old adapter fixtures specified standard numeric formats and dimensions directly.
+// Model the corresponding successful GenTL metadata queries explicitly. The new
+// canonical fixtures above deliberately test absent, zero, and vendor identities
+// and do not use this helper.
+std::uint64_t fixtureNamespace(std::uint64_t format)
+{
+  if (GraphicsFormatRegistry::find(GraphicsFormatAuthority::GigEVision, format)) return 1U;
+  return 4U;
+}
+void reportFixturePart(onegen::Frame::Part& part)
+{
+  auto& facts = part.reported_layout;
+  facts.format = part.data_format;
+  if (!part.format_namespace) part.format_namespace = fixtureNamespace(part.data_format);
+  facts.format_namespace = part.format_namespace;
+  facts.width = part.width; facts.height = part.height;
+  facts.source_id = part.source_id; facts.region_id = part.region_id; facts.purpose_id = part.purpose_id;
+  facts.part_type = part.data_type;
+  const auto coord = onegen::coordinate_format(part.data_format);
+  const auto bits = (part.data_format >> 16U) & 0xffU;
+  const auto row = coord.components ? onegen::coordinate_row_bytes(coord, part.width)
+                                   : (part.width * bits + 7U) / 8U;
+  if (part.stride >= row) facts.x_padding = part.stride - row;
+}
+onegen::Frame reportFixture(onegen::Frame frame)
+{
+  auto& facts = frame.reported_layout;
+  facts.format = frame.pixel_format;
+  if (!frame.format_namespace) frame.format_namespace = fixtureNamespace(frame.pixel_format);
+  facts.format_namespace = frame.format_namespace;
+  facts.width = frame.width; facts.height = frame.height;
+  facts.delivered_height = frame.buffer_info.delivered_image_height
+      ? frame.buffer_info.delivered_image_height : frame.height;
+  facts.pixel_endianness = frame.pixel_endianness ? frame.pixel_endianness : 1U;
+  const auto coord = onegen::coordinate_format(frame.pixel_format);
+  const auto bits = (frame.pixel_format >> 16U) & 0xffU;
+  const auto row = coord.components ? onegen::coordinate_row_bytes(coord, frame.width)
+                                   : (frame.width * bits + 7U) / 8U;
+  if (frame.stride >= row) facts.x_padding = frame.stride - row;
+  for (auto& part : frame.parts) reportFixturePart(part);
+  return frame;
+}
 
 int main(int argc, char** argv)
 {
@@ -522,7 +608,7 @@ int main(int argc, char** argv)
   source.pixel_format = 0x01080001;
   source.payload = {1, 2, 0, 0, 3, 4, 0, 0};
 
-  const auto frame = oneGenGraphicsFrame(source, 7, localSource);
+  const auto frame = oneGenGraphicsFrame(reportFixture(source), 7, localSource);
   assert(frame && frame->hasImage());
   assert(frame->images().front().payload.pixelFormat == GraphicsImagePixelFormat::Mono8);
   assert(frame->images().front().payload.stride == 4);
@@ -545,8 +631,7 @@ int main(int argc, char** argv)
     reservedPtr[1] = 2;
     reservedPtr[2] = 3;
     reservedPtr[3] = 4;
-    const auto direct = oneGenBuildDirectImageFrame(
-        directMeta, 8, builder, reservedPtr, slotBytes, usedBytes);
+    const auto direct = oneGenBuildDirectImageFrame(reportFixture(directMeta), 8, builder, reservedPtr, slotBytes, usedBytes);
     assert(directSource.calls == 1 && directSource.beginSizes.front() == slotBytes);
     assert(direct && direct->hasImage());
     assert(direct->images().front().payload.pixels.data() == reservedPtr);
@@ -554,7 +639,7 @@ int main(int argc, char** argv)
     assert(direct->images().front().payload.pixels[0] == 1 && direct->images().front().payload.pixels[3] == 4);
   }
 
-  // Direct path swaps big-endian 16-bit pixels in place, row by row, like the owned path.
+  // Big-endian receipt keeps the reserved bytes and derives a separate presentation in a fresh plan.
   {
     onegen::Frame swapMeta;
     swapMeta.width = 2;
@@ -568,12 +653,18 @@ int main(int argc, char** argv)
     assert(swapPtr != nullptr);
     const std::array<std::uint8_t, 12> raw{1, 2, 3, 4, 9, 9, 5, 6, 7, 8, 9, 9};
     std::copy(raw.begin(), raw.end(), swapPtr);
-    std::optional<OneGenImageRejection> swapObs;
-    const auto swapped = oneGenBuildDirectImageFrame(
-        swapMeta, 10, builder, swapPtr, 16U, raw.size(), nullptr, &swapObs);
-    assert(swapped && swapped->hasImage() && !swapObs);
-    const auto px = swapped->images().front().payload.pixels;
-    assert(px.data() == swapPtr && px.size() == raw.size());
+    const auto reported = reportFixture(swapMeta);
+    assert(!oneGenCanFillDirectFrame(reported, {swapPtr, raw.size()}));
+    GraphicsFrameBuilder derivedBuilder(swapSource);
+    const auto result = oneGenFillBorrowedFrame(derivedBuilder, reported, {swapPtr, raw.size()});
+    assert(result.frame && !result.imageRejection);
+    const auto& swapped = result.frame.value();
+    assert(swapped.hasImage());
+    const auto px = swapped.images().front().payload.pixels;
+    assert(px.data() != swapPtr && px.size() == raw.size());
+    assert(std::equal(raw.begin(), raw.end(), swapPtr));
+    assert(samplesEqual(swapped.sourceComponents().front().payload.partBytes.front(),
+                        std::vector<std::uint8_t>(raw.begin(), raw.end())));
     const std::array<std::uint8_t, 12> expectedSwap{2, 1, 4, 3, 9, 9, 6, 5, 8, 7, 9, 9};
     assert(std::equal(px.begin(), px.end(), expectedSwap.begin()));
   }
@@ -593,8 +684,7 @@ int main(int argc, char** argv)
     const std::array<std::uint8_t, 7> values{1, 2, 3, 4, 5, 6, 7};
     std::copy(values.begin(), values.end(), bytes);
     std::optional<OneGenImageRejection> rejection;
-    const auto imageFrame = oneGenBuildDirectImageFrame(
-        meta, 10, builder, bytes, 16U, values.size(), nullptr, &rejection);
+    const auto imageFrame = oneGenBuildDirectImageFrame(reportFixture(meta), 10, builder, bytes, 16U, values.size(), nullptr, &rejection);
     assert(imageFrame && imageFrame->hasImage() && !rejection);
     const auto& image = imageFrame->images().front().payload;
     assert(image.pixelFormat == GraphicsImagePixelFormat::Mono14 && image.declaredMonoSourceBits == 14);
@@ -602,7 +692,9 @@ int main(int argc, char** argv)
     assert(std::equal(image.pixels.begin(), image.pixels.end(), values.begin()));
   }
 
-  // Direct path publishes the bytes as delivered and counts the packed big-endian conversion it cannot perform.
+  // A receipt that needs layout repair is not published through the already-open
+  // reservation. Preserve its original bytes, and plan the available presentation
+  // from a fresh destination, as the production direct callback does.
   {
     onegen::Frame packedMeta;
     packedMeta.width = 64;
@@ -613,20 +705,21 @@ int main(int argc, char** argv)
     GraphicsFrameBuilder builder(packedSource);
     std::uint8_t* const packedPtr = builder.reserve(16U);
     assert(packedPtr != nullptr);
-    std::optional<OneGenImageRejection> packedObs;
-    OneGenFrameAnomalies packedAnomalies;
-    const auto packedFrame = oneGenBuildDirectImageFrame(
-        packedMeta, 11, builder, packedPtr, 16U, 16U, nullptr, &packedObs, {}, &packedAnomalies);
-    assert(packedFrame && packedFrame->hasImage());
-    assert(packedObs && packedObs->failure == GraphicsImageFailure::UnsupportedConversion);
-    // The 16 delivered bytes are shorter than the declared 64 pixels, so they are published as a raw row.
-    assert(packedAnomalies.imageCount == 2 && packedAnomalies.total() == 2);
-    assert(packedAnomalies.images[1].failure == GraphicsImageFailure::TruncatedBytes);
-    assert(packedFrame->images().front().payload.pixelFormat == GraphicsImagePixelFormat::Mono8);
-    assert(packedFrame->images().front().payload.width == 16 && packedFrame->images().front().payload.height == 1);
+    std::fill_n(packedPtr, 16U, 0x37U);
+    const auto reported = reportFixture(packedMeta);
+    assert(!oneGenCanFillDirectFrame(reported, {packedPtr, 16U}));
+    GraphicsFrameBuilder fresh(packedSource);
+    const auto packedFrame = oneGenFillBorrowedFrame(fresh, reported, {packedPtr, 16U});
+    assert(packedFrame.frame);
+    const auto& result = packedFrame.frame.value();
+    assert(result.sourceComponents().size() == 1U);
+    assert(samplesEqual(result.sourceComponents().front().payload.partBytes.front(),
+                        std::vector<std::uint8_t>(16U, 0x37U)));
+    assert(std::all_of(packedPtr, packedPtr + 16U, [](auto value) { return value == 0x37U; }));
+    assert(packedFrame.anomalies.imageCount >= 1U);
   }
 
-  // A direct stride below the row size is published from the delivered bytes and counted.
+  // A direct receipt with a narrow reported stride uses a fresh plan.
   {
     onegen::Frame badDirect;
     badDirect.width = 2;
@@ -636,10 +729,15 @@ int main(int argc, char** argv)
     GraphicsFrameBuilder builder(localSource);
     std::uint8_t* const badPtr = builder.reserve(16U);
     assert(badPtr != nullptr);
-    std::optional<OneGenImageRejection> directObs;
-    const auto badFrame = oneGenBuildDirectImageFrame(badDirect, 9, builder, badPtr, 16U, 4U, nullptr, &directObs);
-    assert(badFrame && badFrame->hasImage());
-    assert(directObs && directObs->failure == GraphicsImageFailure::StrideBelowMinimum);
+    std::fill_n(badPtr, 4U, 0x21U);
+    const auto reported = reportFixture(badDirect);
+    assert(!oneGenCanFillDirectFrame(reported, {badPtr, 4U}));
+    GraphicsFrameBuilder fresh(localSource);
+    const auto result = oneGenFillBorrowedFrame(fresh, reported, {badPtr, 4U});
+    assert(result.frame && result.frame.value().hasImage());
+    assert(result.imageRejection && result.imageRejection->failure == GraphicsImageFailure::StrideBelowMinimum);
+    assert(samplesEqual(result.frame.value().sourceComponents().front().payload.partBytes.front(),
+                        std::vector<std::uint8_t>(4U, 0x21U)));
   }
 
   onegen::Frame multipleImages;
@@ -648,7 +746,7 @@ int main(int argc, char** argv)
   imagePart.data_type = 1; imagePart.data_format = 0x01080001;
   imagePart.payload = {1, 2, 3, 4};
   multipleImages.parts = {imagePart, imagePart, imagePart};
-  const auto labeled = oneGenGraphicsFrame(multipleImages, 7, localSource);
+  const auto labeled = oneGenGraphicsFrame(reportFixture(multipleImages), 7, localSource);
   assert(labeled && labeled->images().size() == 3);
   for (std::size_t i = 0; i < 3; ++i) {
     assert(labeled->images()[i].descriptor.displayName == "Image " + std::to_string(i + 1));
@@ -658,12 +756,12 @@ int main(int argc, char** argv)
   multipleImages.parts[1].purpose_id = 65281;
   multipleImages.parts[2].purpose_id = 5;
   multipleImages.components = {{1, "Intensity"}, {65281, "Phase"}, {5, "Reflectance"}};
-  const auto named = oneGenGraphicsFrame(multipleImages, 7, localSource);
+  const auto named = oneGenGraphicsFrame(reportFixture(multipleImages), 7, localSource);
   assert(named && named->images()[0].descriptor.displayName == "Intensity");
   assert(named->images()[1].descriptor.displayName == "Phase");
   assert(named->images()[2].descriptor.displayName == "Reflectance");
   multipleImages.components.push_back({1, "Ambiguous"});
-  const auto ambiguousNames = oneGenGraphicsFrame(multipleImages, 7, localSource);
+  const auto ambiguousNames = oneGenGraphicsFrame(reportFixture(multipleImages), 7, localSource);
   assert(ambiguousNames && ambiguousNames->images()[0].descriptor.displayName == "Image 1");
   assert(ambiguousNames->images()[1].descriptor.displayName == "Phase");
   // The builder takes one memory block per frame, so a failure of a later allocation cannot
@@ -673,14 +771,14 @@ int main(int argc, char** argv)
     multipleImages.components.clear();
     FailingNthAllocationContextSource failSecond(2U);
     std::string droppedDiagnostic;
-    const auto partial = oneGenGraphicsFrame(multipleImages, 7, failSecond, &droppedDiagnostic);
+    const auto partial = oneGenGraphicsFrame(reportFixture(multipleImages), 7, failSecond, &droppedDiagnostic);
     assert(partial && partial->images().size() == 3U);
     assert(droppedDiagnostic.empty());
   }
 
   multipleImages.components.clear();
   multipleImages.parts.resize(1);
-  const auto singleImage = oneGenGraphicsFrame(multipleImages, 7, localSource);
+  const auto singleImage = oneGenGraphicsFrame(reportFixture(multipleImages), 7, localSource);
   assert(singleImage && singleImage->images().front().descriptor.displayName == "Image");
 
   source.width = 4;
@@ -690,16 +788,16 @@ int main(int argc, char** argv)
   source.frame_id_present = true;
   source.pixel_format = 0x0110000d;
   source.payload.resize(8);
-  const auto bayer = oneGenGraphicsFrame(source, 8, localSource);
+  const auto bayer = oneGenGraphicsFrame(reportFixture(source), 8, localSource);
   assert(bayer && bayer->images().front().payload.pixelFormat == GraphicsImagePixelFormat::BayerRG10);
   assert(bayer->metadata().frameId == "42" && bayer->metadata().frameIndex == 42U);
   // Zero is a frame number like any other; without one from the device none is made up.
   source.frame_id = 0;
-  const auto numberZero = oneGenGraphicsFrame(source, 8, localSource);
+  const auto numberZero = oneGenGraphicsFrame(reportFixture(source), 8, localSource);
   assert(numberZero && numberZero->metadata().frameId == "0" && numberZero->metadata().frameIndex == 0U);
   source.frame_id_present = false;
   source.frame_id = 42;
-  const auto unnumbered = oneGenGraphicsFrame(source, 8, localSource);
+  const auto unnumbered = oneGenGraphicsFrame(reportFixture(source), 8, localSource);
   assert(unnumbered && unnumbered->metadata().frameId.empty()
       && unnumbered->metadata().frameIndex == GraphicsFrameMetadata{}.frameIndex);
   source.frame_id_present = true;
@@ -707,7 +805,7 @@ int main(int argc, char** argv)
   source.stride = 5;
   source.pixel_format = 0x010a0046;
   source.payload.resize(5);
-  const auto packed = oneGenGraphicsFrame(source, 9, localSource);
+  const auto packed = oneGenGraphicsFrame(reportFixture(source), 9, localSource);
   assert(packed && packed->images().front().payload.pixelFormat == GraphicsImagePixelFormat::Mono10);
 
   source.pixel_format = 0x010e0104; // PFNC Mono14p.
@@ -717,7 +815,7 @@ int main(int argc, char** argv)
     source.width = width;
     source.stride = (width * 14U + 7U) / 8U;
     source.payload.assign(mono14Bytes.begin(), mono14Bytes.begin() + source.stride);
-    const auto packed14 = oneGenGraphicsFrame(source, 9, localSource);
+    const auto packed14 = oneGenGraphicsFrame(reportFixture(source), 9, localSource);
     assert(packed14 && packed14->hasImage());
     const auto& image = packed14->images().front().payload;
     assert(image.pixelFormat == GraphicsImagePixelFormat::Mono14 && image.declaredMonoSourceBits == 14);
@@ -731,7 +829,7 @@ int main(int argc, char** argv)
   source.stride = 12;
   source.pixel_format = 0x02300018;
   source.payload.resize(12);
-  const auto rgb10 = oneGenGraphicsFrame(source, 10, localSource);
+  const auto rgb10 = oneGenGraphicsFrame(reportFixture(source), 10, localSource);
   assert(rgb10 && rgb10->images().front().payload.pixelFormat == GraphicsImagePixelFormat::RGB10);
   assert(rgb10->images().front().payload.packing == GraphicsImagePacking::LowBits);
 
@@ -739,28 +837,31 @@ int main(int argc, char** argv)
   source.stride = 8;
   source.pixel_format = 0x02100032;
   source.payload.resize(8);
-  assert(oneGenGraphicsFrame(source, 11, localSource)->images().front().payload.pixelFormat
+  assert(oneGenGraphicsFrame(reportFixture(source), 11, localSource)->images().front().payload.pixelFormat
          == GraphicsImagePixelFormat::YCbCr422_8);
 
   // An unknown PFNC is fitted: 12 bits per pixel has no whole element size, so rows become raw Mono8 bytes.
   source.pixel_format = 0x010c0fff;
   {
     OneGenFrameAnomalies unknownAnomalies;
-    const auto unknown = oneGenGraphicsFrame(source, 12, localSource, nullptr, nullptr, nullptr, {}, nullptr, &unknownAnomalies);
-    assert(unknown && unknown->hasImage());
-    assert(unknown->images().front().payload.pixelFormat == GraphicsImagePixelFormat::Mono8);
-    assert(unknown->images().front().payload.width == 6 && unknown->images().front().payload.height == 1);
+    const auto unknown = oneGenGraphicsFrame(reportFixture(source), 12, localSource, nullptr, nullptr, nullptr, {}, nullptr, &unknownAnomalies);
+    assert(unknown && !unknown->hasImage() && unknown->sourceComponents().size() == 1U);
+    assert(samplesEqual(unknown->sourceComponents().front().payload.partBytes.front(), source.payload));
     assert(unknownAnomalies.imageCount >= 1 && unknownAnomalies.images[0].failure == GraphicsImageFailure::UnsupportedFormat);
   }
 
   source.pixel_format = 0;
-  assert(oneGenGraphicsFrame(source, 13, localSource)->hasImage());
+  {
+    const auto unknown = oneGenGraphicsFrame(reportFixture(source), 13, localSource);
+    assert(unknown && !unknown->hasImage() && unknown->sourceComponents().size() == 1U);
+    assert(samplesEqual(unknown->sourceComponents().front().payload.partBytes.front(), source.payload));
+  }
 
   source.payload_type = 5;
   source.width = 640;
   source.height = 480;
   source.stride = source.payload.size();
-  assert(oneGenGraphicsFrame(source, 13, localSource)->images().front().payload.pixelFormat == GraphicsImagePixelFormat::Jpeg);
+  assert(oneGenGraphicsFrame(reportFixture(source), 13, localSource)->images().front().payload.pixelFormat == GraphicsImagePixelFormat::Jpeg);
   source.payload_type = 0;
 
   source.pixel_format = 0x01100007;
@@ -769,7 +870,7 @@ int main(int argc, char** argv)
   source.stride = 4;
   source.payload = {1, 2, 3, 4};
   source.pixel_endianness = 2;
-  const auto swapped = oneGenGraphicsFrame(source, 13, localSource);
+  const auto swapped = oneGenGraphicsFrame(reportFixture(source), 13, localSource);
   assert(swapped && swapped->hasImage());
   const auto* bytes = swapped->images().front().payload.pixels.data();
   if (std::endian::native == std::endian::little)
@@ -779,7 +880,7 @@ int main(int argc, char** argv)
   source.pixel_endianness = 0;
 
   RecordingContextSource copyStorage;
-  const auto copied = oneGenGraphicsFrame(source, 70, copyStorage);
+  const auto copied = oneGenGraphicsFrame(reportFixture(source), 70, copyStorage);
   assert(copied && copied->hasImage());
   assert(copyStorage.calls == 1 && copyStorage.buffers.size() == 1);
   assert(copied->images().front().payload.pixels.data() == copyStorage.buffers.front());
@@ -787,12 +888,14 @@ int main(int argc, char** argv)
 
   RecordingContextSource swapStorage;
   source.pixel_endianness = 2;
-  const auto swappedIntoStorage = oneGenGraphicsFrame(source, 71, swapStorage);
+  const auto swappedIntoStorage = oneGenGraphicsFrame(reportFixture(source), 71, swapStorage);
   assert(swappedIntoStorage && swappedIntoStorage->hasImage());
   assert(swapStorage.calls == 1 && swapStorage.buffers.size() == 1);
-  assert(swappedIntoStorage->images().front().payload.pixels.data()
-      == swapStorage.buffers.front());
-  assert(swapStorage.sizes.front() == 4 && std::equal(swapStorage.buffers.front(), swapStorage.buffers.front() + 4, std::array<std::uint8_t, 4>{2, 1, 4, 3}.begin()));
+  const auto& sourceBytes = swappedIntoStorage->sourceComponents().front().payload.partBytes.front();
+  const auto& convertedBytes = swappedIntoStorage->images().front().payload.pixels;
+  assert(samplesEqual(sourceBytes, source.payload));
+  assert(samplesEqual(convertedBytes, std::vector<std::uint8_t>{2, 1, 4, 3}));
+  assert(sourceBytes.data() != convertedBytes.data());
   source.pixel_endianness = 0;
 
   onegen::Frame wordSource;
@@ -803,17 +906,18 @@ int main(int argc, char** argv)
   wordSource.pixel_endianness = 2;
   wordSource.payload = {1, 2, 3, 4};
   RecordingContextSource wordStorage;
-  const auto wordSwapped = oneGenGraphicsFrame(wordSource, 72, wordStorage);
+  const auto wordSwapped = oneGenGraphicsFrame(reportFixture(wordSource), 72, wordStorage);
   assert(wordSwapped && wordSwapped->hasImage());
   assert(wordSwapped->images().front().payload.pixelFormat
       == GraphicsImagePixelFormat::BiColorRGBG10);
   assert(wordStorage.calls == 1 && wordStorage.buffers.size() == 1);
   // A pixel of this format is two samples of one 16-bit word each, so the bytes change places within each word.
-  assert(wordStorage.sizes.front() == 4 && std::equal(wordStorage.buffers.front(), wordStorage.buffers.front() + 4, std::array<std::uint8_t, 4>{2, 1, 4, 3}.begin()));
+  assert(samplesEqual(wordSwapped->sourceComponents().front().payload.partBytes.front(), wordSource.payload));
+  assert(samplesEqual(wordSwapped->images().front().payload.pixels, std::vector<std::uint8_t>{2, 1, 4, 3}));
 
   RefusingContextSource refusedClass(GraphicsFrameError::ClassRefused);
   GraphicsFrameError storageErr = GraphicsFrameError::None;
-  const auto dropped = oneGenGraphicsFrame(source, 73, refusedClass, nullptr, nullptr, nullptr, {}, &storageErr);
+  const auto dropped = oneGenGraphicsFrame(reportFixture(source), 73, refusedClass, nullptr, nullptr, nullptr, {}, &storageErr);
   assert(!dropped && storageErr == GraphicsFrameError::ClassRefused);
 
   // Images of a multipart payload that got no memory are no payload without data.
@@ -833,7 +937,7 @@ int main(int argc, char** argv)
   using Conversion = OneGenImageRejection::Conversion;
   std::optional<OneGenImageRejection> observation;
   RecordingContextSource invalidPlanSource;
-  const auto narrowStride = oneGenGraphicsFrame(mono16, 75, invalidPlanSource, nullptr, &observation);
+  const auto narrowStride = oneGenGraphicsFrame(reportFixture(mono16), 75, invalidPlanSource, nullptr, &observation);
   assert(narrowStride && narrowStride->hasImage());
   assert(invalidPlanSource.calls == 1);
   assert(narrowStride->images().front().payload.stride == 8 && narrowStride->images().front().payload.height == 2);
@@ -844,7 +948,7 @@ int main(int argc, char** argv)
   mono16.payload.resize(15);
   mono16.payload.assign(15, 0xff);
   OneGenFrameAnomalies shortAnomalies;
-  const auto shortFrame = oneGenGraphicsFrame(mono16, 78, invalidPlanSource, nullptr, &observation, nullptr, {}, nullptr, &shortAnomalies);
+  const auto shortFrame = oneGenGraphicsFrame(reportFixture(mono16), 78, invalidPlanSource, nullptr, &observation, nullptr, {}, nullptr, &shortAnomalies);
   assert(shortFrame && shortFrame->hasImage());
   assert(invalidPlanSource.calls == 2);
   {
@@ -858,23 +962,23 @@ int main(int argc, char** argv)
   mono16.payload.resize(16);
   RefusingContextSource refuse(GraphicsFrameError::NoReadyCredit);
   GraphicsFrameError monoErr = GraphicsFrameError::None;
-  assert(!oneGenGraphicsFrame(mono16, 79, refuse, nullptr, &observation, nullptr, {}, &monoErr));
+  assert(!oneGenGraphicsFrame(reportFixture(mono16), 79, refuse, nullptr, &observation, nullptr, {}, &monoErr));
   assert(monoErr == GraphicsFrameError::NoReadyCredit);
   assert(observation && observation->failure == GraphicsImageFailure::StorageRefused);
   mono16.stride = 0;
-  assert(oneGenGraphicsFrame(mono16, 81, localSource, nullptr, &observation));
+  assert(oneGenGraphicsFrame(reportFixture(mono16), 81, localSource, nullptr, &observation));
   assert(!observation);
 
   std::string rejectionReason;
   source.payload_type = 8;
-  assert(oneGenGraphicsFrame(source, 13, localSource, &rejectionReason)->hasImage());
+  assert(oneGenGraphicsFrame(reportFixture(source), 13, localSource, &rejectionReason)->hasImage());
   source.payload_type = 4;
   source.buffer_info.image_present = false;
-  assert(!oneGenGraphicsFrame(source, 13, localSource, &rejectionReason));
+  assert(!oneGenGraphicsFrame(reportFixture(source), 13, localSource, &rejectionReason));
   source.buffer_info.image_present = true;
-  assert(oneGenGraphicsFrame(source, 13, localSource)->hasImage());
+  assert(oneGenGraphicsFrame(reportFixture(source), 13, localSource)->hasImage());
   source.payload_type = 2;
-  assert(oneGenGraphicsFrame(source, 13, localSource)->hasImage());
+  assert(oneGenGraphicsFrame(reportFixture(source), 13, localSource)->hasImage());
   source.payload_type = 0;
 
   onegen::Frame multipart;
@@ -904,7 +1008,7 @@ int main(int argc, char** argv)
   confidence.payload = {10, 20};
   multipart.parts.push_back(confidence);
 
-  const auto scene = oneGenGraphicsFrame(multipart, 14, localSource);
+  const auto scene = oneGenGraphicsFrame(reportFixture(multipart), 14, localSource);
   assert(scene && scene->hasRangeFrame());
   assert(scene->ranges().front().payload.xyCoordinateMode == RangeFrameXYCoordinateMode::ExplicitXY);
   assert(scene->ranges().front().payload.zValues[0] == 2.0F);
@@ -914,12 +1018,17 @@ int main(int argc, char** argv)
 
   // Provided storage receives every range channel once; the sealed spans share the block.
   RecordingContextSource rangeStorage;
-  const auto storedScene = oneGenGraphicsFrame(multipart, 14, rangeStorage, nullptr);
+  const auto storedScene = oneGenGraphicsFrame(reportFixture(multipart), 14, rangeStorage, nullptr);
   assert(storedScene && storedScene->hasRangeFrame());
   assert(rangeStorage.calls == 1 && rangeStorage.buffers.size() == 1);
   const auto& storedRange = storedScene->ranges().front().payload;
-  assert(storedRange.zValues.data()
-      == reinterpret_cast<const float*>(rangeStorage.buffers.front()));
+  assert(storedRange.zValues.allocation()->base()
+      == reinterpret_cast<const std::byte*>(rangeStorage.buffers.front()));
+  for (std::size_t index = 0; index < multipart.parts.size(); ++index) {
+    const auto& raw = storedScene->sourceComponents()[index].payload.partBytes.front();
+    assert(samplesEqual(raw, multipart.parts[index].payload));
+    assert(raw.allocation()->base() == storedRange.zValues.allocation()->base());
+  }
   assert(storedRange.zValues[0] == 2.0F && storedRange.zValues[1] == 3.0F);
   assert(storedRange.xValues[0] == 1.0F && storedRange.xValues[1] == 4.0F);
   assert(storedRange.yValues[0] == 2.0F && storedRange.yValues[1] == 5.0F);
@@ -927,7 +1036,7 @@ int main(int argc, char** argv)
   assert(storedRange.confidence[0] == 10.0F && storedRange.confidence[1] == 20.0F);
 
   RecordingContextSource refusedRangeStorage;
-  const auto refusedScene = oneGenGraphicsFrame(multipart, 14, refuse);
+  const auto refusedScene = oneGenGraphicsFrame(reportFixture(multipart), 14, refuse);
   assert(!refusedScene);
 
   // A frame that is one Range or one confidence map reports refused memory as such.
@@ -937,16 +1046,16 @@ int main(int argc, char** argv)
   oneRange.pixel_format = xyz.data_format;
   oneRange.payload = xyz.payload;
   oneRange.scan3d_geometry = multipart.scan3d_geometry;
-  assert(oneGenGraphicsFrame(oneRange, 15, localSource)->hasRangeFrame());
-  assert(!oneGenGraphicsFrame(oneRange, 15, refuse, nullptr, nullptr, nullptr, {}, &storageErr));
+  assert(oneGenGraphicsFrame(reportFixture(oneRange), 15, localSource)->hasRangeFrame());
+  assert(!oneGenGraphicsFrame(reportFixture(oneRange), 15, refuse, nullptr, nullptr, nullptr, {}, &storageErr));
   assert(storageErr == GraphicsFrameError::NoReadyCredit);
   onegen::Frame oneConfidence;
   oneConfidence.width = 2;
   oneConfidence.height = 1;
   oneConfidence.pixel_format = 0x012000c8;
   oneConfidence.payload.resize(2 * sizeof(float));
-  assert(oneGenGraphicsFrame(oneConfidence, 16, localSource)->hasRangeFrame());
-  assert(!oneGenGraphicsFrame(oneConfidence, 16, refuse, nullptr, nullptr, nullptr, {}, &storageErr));
+  assert(oneGenGraphicsFrame(reportFixture(oneConfidence), 16, localSource)->hasRangeFrame());
+  assert(!oneGenGraphicsFrame(reportFixture(oneConfidence), 16, refuse, nullptr, nullptr, nullptr, {}, &storageErr));
   assert(storageErr == GraphicsFrameError::NoReadyCredit);
 
   onegen::Frame c16Frame;
@@ -962,18 +1071,18 @@ int main(int argc, char** argv)
   c16.payload = {6, 0, 0, 0};
   c16Frame.parts.push_back(c16);
   std::optional<OneGenPlanarRejection> standalonePlanarRejection;
-  const auto c16Scene = oneGenGraphicsFrame(c16Frame, 15, localSource, &rejectionReason, nullptr, &standalonePlanarRejection);
+  const auto c16Scene = oneGenGraphicsFrame(reportFixture(c16Frame), 15, localSource, &rejectionReason, nullptr, &standalonePlanarRejection);
   assert(c16Scene && c16Scene->hasRangeFrame()
       && rejectionReason.empty() && !standalonePlanarRejection);
   assert(c16Scene->ranges().front().payload.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid);
   for (const auto type : {6U, 7U, 8U}) {
     auto planarC = c16Frame;
     planarC.parts.front().data_type = type;
-    const auto plane = oneGenGraphicsFrame(planarC, 15, localSource, &rejectionReason, nullptr, &standalonePlanarRejection);
+    const auto plane = oneGenGraphicsFrame(reportFixture(planarC), 15, localSource, &rejectionReason, nullptr, &standalonePlanarRejection);
     assert(plane && plane->hasRangeFrame() && rejectionReason.empty() && !standalonePlanarRejection);
   }
   RecordingContextSource c16Storage;
-  const auto c16Stored = oneGenGraphicsFrame(c16Frame, 15, c16Storage, nullptr);
+  const auto c16Stored = oneGenGraphicsFrame(reportFixture(c16Frame), 15, c16Storage, nullptr);
   assert(c16Stored && c16Stored->hasRangeFrame());
   const auto& c16Range = c16Stored->ranges().front().payload;
   assert(c16Range.zValues[0] == 6.0F && c16Range.rangeRaw[0] == 6U);
@@ -981,13 +1090,13 @@ int main(int argc, char** argv)
   c16BigEndian.pixel_endianness = 2;
   c16BigEndian.parts[0].payload = {0, 6, 0, 0};
   RecordingContextSource c16BigEndianStorage;
-  const auto c16BigEndianScene = oneGenGraphicsFrame(c16BigEndian, 15, c16BigEndianStorage, nullptr);
+  const auto c16BigEndianScene = oneGenGraphicsFrame(reportFixture(c16BigEndian), 15, c16BigEndianStorage, nullptr);
   assert(c16BigEndianScene && c16BigEndianScene->hasRangeFrame());
   assert(c16BigEndianScene->ranges().front().payload.rangeRaw[0] == 6U);
   auto missingCalibration = c16Frame;
   missingCalibration.scan3d_geometry->calibrated_axes[2] = false;
   // Without usable Z calibration the scalar part is published as an uncalibrated pixel grid and counted.
-  const auto uncalibratedC = oneGenGraphicsFrame(missingCalibration, 15, localSource, &rejectionReason, nullptr, &standalonePlanarRejection);
+  const auto uncalibratedC = oneGenGraphicsFrame(reportFixture(missingCalibration), 15, localSource, &rejectionReason, nullptr, &standalonePlanarRejection);
   assert(uncalibratedC && uncalibratedC->hasRangeFrame() && rejectionReason.empty());
   assert(uncalibratedC->ranges().front().payload.rangeField.domain == MeasurementValueDomain::Native);
   assert(standalonePlanarRejection && standalonePlanarRejection->reason == OneGenPlanarRejection::Reason::InvalidCalibration);
@@ -997,10 +1106,10 @@ int main(int argc, char** argv)
   survivingImage.width = 2; survivingImage.height = 1; survivingImage.stride = 2;
   survivingImage.payload = {1, 2};
   missingCalibration.parts.push_back(survivingImage);
-  const auto partial = oneGenGraphicsFrame(missingCalibration, 15, localSource, &rejectionReason);
+  const auto partial = oneGenGraphicsFrame(reportFixture(missingCalibration), 15, localSource, &rejectionReason);
   assert(partial && partial->hasImage() && partial->hasRangeFrame() && rejectionReason.empty());
   missingCalibration.scan3d_geometry.reset();
-  const auto native = oneGenGraphicsFrame(missingCalibration, 15, localSource, &rejectionReason);
+  const auto native = oneGenGraphicsFrame(reportFixture(missingCalibration), 15, localSource, &rejectionReason);
   assert(native && native->hasRangeFrame() && rejectionReason.empty()
       && native->ranges().front().payload.canDeriveSurface()
       && !native->ranges().front().payload.canDerivePointCloud());
@@ -1014,7 +1123,7 @@ int main(int argc, char** argv)
   orphanConfidence.data_type = 9;
   orphanConfidence.source_id = 999;
   discardedParts.parts.push_back(orphanConfidence);
-  const auto retainedRange = oneGenGraphicsFrame(discardedParts, 16, localSource, &rejectionReason);
+  const auto retainedRange = oneGenGraphicsFrame(reportFixture(discardedParts), 16, localSource, &rejectionReason);
   // A part of an unsupported type and a confidence part without a range are fitted and published as images.
   assert(retainedRange && retainedRange->hasRangeFrame() && retainedRange->images().size() == 2);
   assert(rejectionReason.empty());
@@ -1034,7 +1143,7 @@ int main(int argc, char** argv)
   const auto nan = std::numeric_limits<float>::quiet_NaN();
   floating.parts.push_back(scalarPart(0x012000bf, 5, {0, -2, nan, 6}));
   floating.parts.push_back(scalarPart(0x012000c8, 9, {0.25F, 0.75F, nan, 2}));
-  const auto floatScene = oneGenGraphicsFrame(floating, 17, localSource);
+  const auto floatScene = oneGenGraphicsFrame(reportFixture(floating), 17, localSource);
   assert(floatScene && floatScene->hasRangeFrame());
   const auto& range = floatScene->ranges().front().payload;
   assert(range.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid);
@@ -1050,10 +1159,10 @@ int main(int argc, char** argv)
   single.pixel_format = 0x012000bf;
   single.payload = floating.parts[0].payload;
   single.scan3d_geometry = floating.scan3d_geometry;
-  const auto singleRange = oneGenGraphicsFrame(single, 23, localSource);
+  const auto singleRange = oneGenGraphicsFrame(reportFixture(single), 23, localSource);
   assert(singleRange && singleRange->ranges().front().payload.physicalZAt(3) == 2);
   single.scan3d_geometry.reset();
-  const auto preview = oneGenGraphicsFrame(single, 24, localSource);
+  const auto preview = oneGenGraphicsFrame(reportFixture(single), 24, localSource);
   assert(preview && preview->ranges().front().payload.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid);
   assert(preview->ranges().front().payload.rangeField.domain == MeasurementValueDomain::Native);
   assert(preview->ranges().front().payload.zValues[3] == 6);
@@ -1062,22 +1171,22 @@ int main(int argc, char** argv)
   single.parts = {floating.parts[0]};
   single.parts[0].data_type = 1;
   single.scan3d_geometry.reset();
-  assert(oneGenGraphicsFrame(single, 24, localSource)->ranges().front().payload.canDeriveSurface());
+  assert(oneGenGraphicsFrame(reportFixture(single), 24, localSource)->ranges().front().payload.canDeriveSurface());
   single.parts.clear();
   single.pixel_format = 0x012000c8;
   single.payload = floating.parts[1].payload;
-  const auto confidencePreview = oneGenGraphicsFrame(single, 25, localSource);
+  const auto confidencePreview = oneGenGraphicsFrame(reportFixture(single), 25, localSource);
   assert(confidencePreview && confidencePreview->hasRangeFrame());
   assert(confidencePreview->ranges().front().payload.rangeField.domain == MeasurementValueDomain::Native);
   assert(confidencePreview->ranges().front().payload.zValues[3] == 2);
   assert(confidencePreview->ranges().front().payload.usesPixelGridXY());
   assert(samplesEqual(confidencePreview->ranges().front().payload.validMask, std::vector<std::uint8_t>({1, 1, 0, 1})));
   single.parts = {floating.parts[1]};
-  assert(oneGenGraphicsFrame(single, 26, localSource)->ranges().front().payload.rangeField.displayName == "Confidence");
+  assert(oneGenGraphicsFrame(reportFixture(single), 26, localSource)->ranges().front().payload.rangeField.displayName == "Confidence");
   single.pixel_endianness = 3;
   {
     OneGenFrameAnomalies endianAnomalies;
-    const auto endianFrame = oneGenGraphicsFrame(single, 27, localSource, nullptr, nullptr, nullptr, {}, nullptr, &endianAnomalies);
+    const auto endianFrame = oneGenGraphicsFrame(reportFixture(single), 27, localSource, nullptr, nullptr, nullptr, {}, nullptr, &endianAnomalies);
     assert(endianFrame && endianFrame->hasRangeFrame());
     assert(endianAnomalies.partCount == 1 && endianAnomalies.parts[0].reason == OneGenPlanarRejection::Reason::InvalidLayout);
   }
@@ -1086,15 +1195,15 @@ int main(int argc, char** argv)
     onegen::Frame mono;
     mono.width = 2; mono.height = 2; mono.stride = 6;
     mono.pixel_format = format; mono.payload.resize(12);
-    assert(oneGenGraphicsFrame(mono, 28, localSource)->hasImage());
+    assert(oneGenGraphicsFrame(reportFixture(mono), 28, localSource)->hasImage());
     onegen::Frame::Part imagePart;
     imagePart.width = 2; imagePart.height = 2; imagePart.stride = 6;
     imagePart.data_type = 1; imagePart.data_format = format; imagePart.payload = mono.payload;
     mono.parts = {imagePart};
-    assert(oneGenGraphicsFrame(mono, 29, localSource)->hasImage());
+    assert(oneGenGraphicsFrame(reportFixture(mono), 29, localSource)->hasImage());
     mono.scan3d_geometry = floating.scan3d_geometry;
     mono.parts.insert(mono.parts.begin(), floating.parts[0]);
-    const auto paired = oneGenGraphicsFrame(mono, 30, localSource);
+    const auto paired = oneGenGraphicsFrame(reportFixture(mono), 30, localSource);
     assert(paired && paired->hasImage() && paired->hasRangeFrame());
     assert(paired->images().front().descriptor.groupId == "0:0");
     assert(paired->ranges().front().descriptor.groupId == "0:0");
@@ -1107,7 +1216,7 @@ int main(int argc, char** argv)
     secondImagePart.region_id = 1;
     mono.parts.push_back(std::move(secondRangePart));
     mono.parts.push_back(std::move(secondImagePart));
-    const auto multiple = oneGenGraphicsFrame(mono, 31, localSource);
+    const auto multiple = oneGenGraphicsFrame(reportFixture(mono), 31, localSource);
     assert(multiple && multiple->ranges().size() == 2 && multiple->images().size() == 2);
     assert(multiple->ranges()[0].descriptor.id != multiple->ranges()[1].descriptor.id);
     assert(multiple->images()[0].descriptor.id != multiple->images()[1].descriptor.id);
@@ -1116,12 +1225,12 @@ int main(int argc, char** argv)
   }
   floating.scan3d_geometry->invalid_enabled[2] = true;
   floating.scan3d_geometry->invalid_value[2] = -2;
-  assert(oneGenGraphicsFrame(floating, 18, localSource)->ranges().front().payload.validMask[1] == 0);
+  assert(oneGenGraphicsFrame(reportFixture(floating), 18, localSource)->ranges().front().payload.validMask[1] == 0);
   floating.parts[1].payload.pop_back();
   {
     // The confidence part lacks its last padding byte: the channel stays, the shortfall is counted.
     OneGenFrameAnomalies confidenceAnomalies;
-    const auto shortConfidence = oneGenGraphicsFrame(floating, 19, localSource, nullptr, nullptr, nullptr, {}, nullptr, &confidenceAnomalies);
+    const auto shortConfidence = oneGenGraphicsFrame(reportFixture(floating), 19, localSource, nullptr, nullptr, nullptr, {}, nullptr, &confidenceAnomalies);
     assert(shortConfidence && shortConfidence->ranges().front().payload.confidence.size() == 4);
     assert(confidenceAnomalies.partCount == 1
         && confidenceAnomalies.parts[0].reason == OneGenPlanarRejection::Reason::AuxiliaryLayoutRejected);
@@ -1129,7 +1238,7 @@ int main(int argc, char** argv)
   floating.pixel_endianness = 3;
   {
     OneGenFrameAnomalies endianAnomalies;
-    const auto endianScene = oneGenGraphicsFrame(floating, 20, localSource, nullptr, nullptr, nullptr, {}, nullptr, &endianAnomalies);
+    const auto endianScene = oneGenGraphicsFrame(reportFixture(floating), 20, localSource, nullptr, nullptr, nullptr, {}, nullptr, &endianAnomalies);
     assert(endianScene && endianScene->hasRangeFrame() && endianAnomalies.partCount >= 1);
     assert(endianAnomalies.parts[0].reason == OneGenPlanarRejection::Reason::InvalidLayout);
   }
@@ -1137,14 +1246,14 @@ int main(int argc, char** argv)
   floating.parts[0].payload.pop_back();
   {
     OneGenFrameAnomalies truncatedAnomalies;
-    const auto truncatedRange = oneGenGraphicsFrame(floating, 21, localSource, nullptr, nullptr, nullptr, {}, nullptr, &truncatedAnomalies);
+    const auto truncatedRange = oneGenGraphicsFrame(reportFixture(floating), 21, localSource, nullptr, nullptr, nullptr, {}, nullptr, &truncatedAnomalies);
     assert(truncatedRange && truncatedRange->hasRangeFrame());
     assert(truncatedAnomalies.partCount >= 1
         && truncatedAnomalies.parts[0].reason == OneGenPlanarRejection::Reason::TruncatedPlane);
   }
   floating.parts[0].payload.resize(24);
   floating.scan3d_geometry.reset();
-  const auto uncalibrated = oneGenGraphicsFrame(floating, 22, localSource);
+  const auto uncalibrated = oneGenGraphicsFrame(reportFixture(floating), 22, localSource);
   assert(uncalibrated && uncalibrated->hasRangeFrame());
   assert(uncalibrated->ranges().front().payload.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid);
   assert(uncalibrated->ranges().front().payload.canDeriveSurface());
@@ -1184,7 +1293,7 @@ int main(int argc, char** argv)
       for (unsigned byte = 0; byte < layout.bytes; ++byte)
         coordinates.payload[position + byte] = static_cast<std::uint8_t>(code >> (8 * (endian == 2 ? layout.bytes - 1 - byte : byte)));
     }
-    const auto converted = oneGenGraphicsFrame(coordinates, 31, localSource);
+    const auto converted = oneGenGraphicsFrame(reportFixture(coordinates), 31, localSource);
     assert(converted && converted->hasRangeFrame());
     const auto& decoded = converted->ranges().front().payload;
     assert(decoded.physicalZAt(0) == 9.5 && decoded.physicalZAt(1) == -1);
@@ -1198,7 +1307,7 @@ int main(int argc, char** argv)
     coordinatePart.width = 2; coordinatePart.height = 2; coordinatePart.stride = coordinates.stride;
     coordinatePart.data_type = 5; coordinatePart.data_format = layout.format; coordinatePart.payload = coordinates.payload;
     coordinates.parts = {coordinatePart};
-    assert(oneGenGraphicsFrame(coordinates, 32, localSource)->ranges().front().payload.physicalZAt(0) == 9.5);
+    assert(oneGenGraphicsFrame(reportFixture(coordinates), 32, localSource)->ranges().front().payload.physicalZAt(0) == 9.5);
     if (layout.components == 3 && layout.planar) {
       const std::array<std::uint64_t, 3> planeFormats = layout.bytes == 1
           ? std::array<std::uint64_t, 3>{0x010800af, 0x010800b0, 0x010800b1}
@@ -1212,10 +1321,10 @@ int main(int argc, char** argv)
                              coordinates.payload.begin() + (axis + 1) * planeSize);
         coordinates.parts.push_back(std::move(plane));
       }
-      const auto separated = oneGenGraphicsFrame(coordinates, 42, localSource);
+      const auto separated = oneGenGraphicsFrame(reportFixture(coordinates), 42, localSource);
       assert(separated && separated->ranges().front().payload.xValues[0] == 12 && separated->ranges().front().payload.physicalZAt(0) == 9.5);
       for (auto& plane : coordinates.parts) plane.data_type = 7;
-      const auto declaredPlanes = oneGenGraphicsFrame(coordinates, 42, localSource);
+      const auto declaredPlanes = oneGenGraphicsFrame(reportFixture(coordinates), 42, localSource);
       assert(declaredPlanes && declaredPlanes->hasRangeFrame()
           && declaredPlanes->ranges().front().payload.xValues[0] == 12);
       const auto firstPlanarGroup = coordinates.parts;
@@ -1223,7 +1332,7 @@ int main(int argc, char** argv)
         plane.region_id = 1;
         coordinates.parts.push_back(std::move(plane));
       }
-      const auto multiplePlanar = oneGenGraphicsFrame(coordinates, 68, localSource);
+      const auto multiplePlanar = oneGenGraphicsFrame(reportFixture(coordinates), 68, localSource);
       assert(multiplePlanar && multiplePlanar->ranges().size() == 2);
       assert(multiplePlanar->ranges()[0].descriptor.groupId == "0:0");
       assert(multiplePlanar->ranges()[1].descriptor.groupId == "0:1");
@@ -1232,7 +1341,7 @@ int main(int argc, char** argv)
       using PlanarReason = OneGenPlanarRejection::Reason;
       std::optional<OneGenPlanarRejection> planarRejection;
       const auto inspectPlanar = [&] {
-        return oneGenGraphicsFrame(coordinates, 43, localSource, nullptr, nullptr, &planarRejection);
+        return oneGenGraphicsFrame(reportFixture(coordinates), 43, localSource, nullptr, nullptr, &planarRejection);
       };
       coordinates.parts[1].source_id = 9;
       assert(inspectPlanar());
@@ -1248,11 +1357,19 @@ int main(int argc, char** argv)
       coordinates.parts = firstPlanarGroup;
 
       ++coordinates.parts[1].width;
-      ++coordinates.parts[1].format_namespace;
-      assert(inspectPlanar());
+      // Explicitly declare an incompatible namespace, not an absent metadata field.
+      coordinates.parts[1].format_namespace = 1000U;
+      OneGenFrameAnomalies mismatchAnomalies;
+      const auto mismatched = oneGenGraphicsFrame(reportFixture(coordinates), 43, localSource,
+          nullptr, nullptr, &planarRejection, {}, nullptr, &mismatchAnomalies);
+      assert(mismatched);
       assert(planarRejection && planarRejection->reason == PlanarReason::MissingAxis);
-      assert(planarRejection->matchedAxes == 0b101U && planarRejection->shapeMismatchAxes == 0b010U);
-      assert(planarRejection->namespaceMismatchAxes == 0b010U);
+      assert(planarRejection->matchedAxes == 0b101U);
+      const auto& unmatched = mismatched->sourceComponents()[1].payload;
+      assert(unmatched.layout.format->namespaceCode == 1000U);
+      assert(samplesEqual(unmatched.partBytes.front(), coordinates.parts[1].payload));
+      assert(std::any_of(mismatchAnomalies.parts.begin(), mismatchAnomalies.parts.begin() + mismatchAnomalies.partCount,
+          [](const auto& evidence) { return evidence.reason == PlanarReason::UnsupportedPartFormat && evidence.affectedPart == 1U; }));
       coordinates.parts = firstPlanarGroup;
 
       coordinates.parts.push_back(coordinates.parts.front());
@@ -1295,7 +1412,7 @@ int main(int argc, char** argv)
       unusableImage.payload.clear();
       coordinates.parts.push_back(std::move(unusableImage));
       std::string otherRejections;
-      const auto mixed = oneGenGraphicsFrame(coordinates, 43, localSource, &otherRejections, nullptr, &planarRejection);
+      const auto mixed = oneGenGraphicsFrame(reportFixture(coordinates), 43, localSource, &otherRejections, nullptr, &planarRejection);
       assert(mixed && mixed->hasImage() && planarRejection);
       assert(otherRejections.find("part=4 ") != std::string::npos);
       assert(otherRejections.find("part=1 ") == std::string::npos);
@@ -1305,11 +1422,11 @@ int main(int argc, char** argv)
       assert(!planarRejection);
       auto missingCalibration = coordinates;
       missingCalibration.scan3d_geometry.reset();
-      (void)oneGenGraphicsFrame(missingCalibration, 44, localSource, nullptr, nullptr, &planarRejection);
+      (void)oneGenGraphicsFrame(reportFixture(missingCalibration), 44, localSource, nullptr, nullptr, &planarRejection);
       assert(planarRejection && planarRejection->reason == PlanarReason::MissingCalibration);
       assert(planarRejection->matchedAxes == 0b111U && !planarRejection->affectedPart);
 
-      assert(!oneGenGraphicsFrame(coordinates, 45, refuse, nullptr, nullptr, &planarRejection));
+      assert(!oneGenGraphicsFrame(reportFixture(coordinates), 45, refuse, nullptr, nullptr, &planarRejection));
       assert(planarRejection && planarRejection->reason == PlanarReason::RangeStorageRefused);
     }
     if (layout.components == 3) {
@@ -1321,11 +1438,11 @@ int main(int argc, char** argv)
           std::reverse(bytes.begin() + row * 12 + col * 4, bytes.begin() + row * 12 + col * 4 + 4);
       }
       coordinates.parts.back().source_id = 1;
-      assert(oneGenGraphicsFrame(coordinates, 45, localSource)->ranges().front().payload.confidence.empty());
+      assert(oneGenGraphicsFrame(reportFixture(coordinates), 45, localSource)->ranges().front().payload.confidence.empty());
       coordinates.parts.back().source_id = 0;
-      assert(oneGenGraphicsFrame(coordinates, 46, localSource)->ranges().front().payload.confidence[0] == 0.25F);
+      assert(oneGenGraphicsFrame(reportFixture(coordinates), 46, localSource)->ranges().front().payload.confidence[0] == 0.25F);
       geometry.output_mode = "CalibratedABC_PointCloud";
-      const auto cloudFrame = oneGenGraphicsFrame(coordinates, 47, localSource);
+      const auto cloudFrame = oneGenGraphicsFrame(reportFixture(coordinates), 47, localSource);
       assert(cloudFrame && cloudFrame->hasRangeFrame() && !cloudFrame->hasPointCloud()
           && !cloudFrame->hasSurfaceMesh());
       const RangeFrame& cloudRange = cloudFrame->ranges().front().payload;
@@ -1334,23 +1451,23 @@ int main(int argc, char** argv)
           && cloudRange.yValues[0] == 53 && cloudRange.physicalZAt(0) == 9.5);
       assert(cloudRange.confidence.size() == 4 && cloudRange.confidence[0] == 0.25F);
       geometry.invalid_enabled[2] = true;
-      const auto filteredFrame = oneGenGraphicsFrame(coordinates, 48, localSource);
+      const auto filteredFrame = oneGenGraphicsFrame(reportFixture(coordinates), 48, localSource);
       assert(filteredFrame && filteredFrame->hasRangeFrame() && !filteredFrame->hasPointCloud());
       assert(samplesEqual(filteredFrame->ranges().front().payload.validMask, std::vector<std::uint8_t>({1, 0, 1, 1})));
       geometry.invalid_enabled[2] = false;
       coordinates.parts.clear();
-      const auto singleCloudFrame = oneGenGraphicsFrame(coordinates, 49, localSource);
+      const auto singleCloudFrame = oneGenGraphicsFrame(reportFixture(coordinates), 49, localSource);
       assert(singleCloudFrame && singleCloudFrame->hasRangeFrame()
           && singleCloudFrame->ranges().front().payload.canDerivePointCloud());
       geometry.output_mode = "CalibratedABC_Grid";
     }
     coordinates.parts.clear();
     geometry.invalid_enabled[2] = true; geometry.invalid_value[2] = 0;
-    assert(oneGenGraphicsFrame(coordinates, 33, localSource)->ranges().front().payload.validMask[1] == 0);
+    assert(oneGenGraphicsFrame(reportFixture(coordinates), 33, localSource)->ranges().front().payload.validMask[1] == 0);
     coordinates.payload.pop_back();
     {
       std::optional<OneGenPlanarRejection> shortCoordinates;
-      const auto shortScene = oneGenGraphicsFrame(coordinates, 34, localSource, nullptr, nullptr, &shortCoordinates);
+      const auto shortScene = oneGenGraphicsFrame(reportFixture(coordinates), 34, localSource, nullptr, nullptr, &shortCoordinates);
       assert(shortScene && shortScene->hasRangeFrame());
       assert(shortCoordinates && shortCoordinates->reason == OneGenPlanarRejection::Reason::TruncatedPlane);
     }
@@ -1362,12 +1479,12 @@ int main(int argc, char** argv)
   rectifiedFrame.scan3d_geometry->scale = {2, -3, 0.5};
   rectifiedFrame.scan3d_geometry->offset = {10, 20, -1};
   rectifiedFrame.parts = {scalarPart(0x012000bf, 5, {0, 1, 2, 3})};
-  auto rectifiedScene = oneGenGraphicsFrame(rectifiedFrame, 35, localSource);
+  auto rectifiedScene = oneGenGraphicsFrame(reportFixture(rectifiedFrame), 35, localSource);
   assert(rectifiedScene && rectifiedScene->ranges().front().payload.xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical);
   assert(rectifiedScene->ranges().front().payload.xScale == 2 && rectifiedScene->ranges().front().payload.yScale == -3);
   assert(rectifiedScene->ranges().front().payload.xOffset == 10 && rectifiedScene->ranges().front().payload.yOffset == 20);
   rectifiedFrame.scan3d_geometry->distance_unit = "Meter";
-  const auto meterRectified = oneGenGraphicsFrame(rectifiedFrame, 35, localSource);
+  const auto meterRectified = oneGenGraphicsFrame(reportFixture(rectifiedFrame), 35, localSource);
   assert(meterRectified && meterRectified->ranges().front().payload.xScale == 2000
       && meterRectified->ranges().front().payload.yOffset == 20000);
   rectifiedFrame.scan3d_geometry->distance_unit = "Millimeter";
@@ -1375,7 +1492,7 @@ int main(int argc, char** argv)
   // Rectified C without all axes is fitted as an uncalibrated pixel grid; each fit is counted.
   const auto reasonOf = [&](std::uint64_t sequence) {
     std::optional<OneGenPlanarRejection> evidence;
-    const auto fitted = oneGenGraphicsFrame(rectifiedFrame, sequence, localSource, nullptr, nullptr, &evidence);
+    const auto fitted = oneGenGraphicsFrame(reportFixture(rectifiedFrame), sequence, localSource, nullptr, nullptr, &evidence);
     assert(fitted && fitted->hasRangeFrame());
     return evidence ? std::optional(evidence->reason) : std::nullopt;
   };
@@ -1391,19 +1508,19 @@ int main(int argc, char** argv)
   assert(reasonOf(40) == OneGenPlanarRejection::Reason::UnsupportedGeometry);
   rectifiedFrame.scan3d_geometry->output_mode = "UncalibratedC";
   rectifiedFrame.scan3d_geometry->distance_unit.clear();
-  const auto rawScene = oneGenGraphicsFrame(rectifiedFrame, 41, localSource);
+  const auto rawScene = oneGenGraphicsFrame(reportFixture(rectifiedFrame), 41, localSource);
   assert(rawScene && rawScene->ranges().front().payload.rangeField.domain == MeasurementValueDomain::Native);
   assert(rawScene->ranges().front().payload.zValues[3] == 3 && rawScene->ranges().front().payload.usesPixelGridXY());
 
   rectifiedFrame.scan3d_geometry->output_mode = "CalibratedC";
   rectifiedFrame.scan3d_geometry->distance_unit = "Millimeter";
   rectifiedFrame.scan3d_geometry->scale[2] = 1e100;
-  const auto overflowScene = oneGenGraphicsFrame(rectifiedFrame, 50, localSource);
+  const auto overflowScene = oneGenGraphicsFrame(reportFixture(rectifiedFrame), 50, localSource);
   assert(overflowScene && samplesEqual(overflowScene->ranges().front().payload.validMask, std::vector<std::uint8_t>({1, 0, 0, 0})));
 
   rectifiedFrame.scan3d_geometry->output_mode = "CalibratedABC_PointCloud";
   rectifiedFrame.parts = {scalarPart(0x012000c8, 9, {0.25F, 0.75F, nan, 2})};
-  const auto confidenceOnly = oneGenGraphicsFrame(rectifiedFrame, 51, localSource);
+  const auto confidenceOnly = oneGenGraphicsFrame(reportFixture(rectifiedFrame), 51, localSource);
   assert(confidenceOnly && confidenceOnly->hasRangeFrame() && !confidenceOnly->hasPointCloud());
   assert(confidenceOnly->ranges().front().payload.rangeField.domain == MeasurementValueDomain::Native);
 
@@ -1418,7 +1535,7 @@ int main(int argc, char** argv)
   packedC.scan3d_geometry->output_mode = "CalibratedC";
   packedC.scan3d_geometry->scale = {1, 1, 1};
   packedC.scan3d_geometry->offset = {0, 0, -1};
-  const auto packedScene = oneGenGraphicsFrame(packedC, 52, localSource);
+  const auto packedScene = oneGenGraphicsFrame(reportFixture(packedC), 52, localSource);
   assert(packedScene && packedScene->ranges().front().payload.physicalZAt(0) == 0 && packedScene->ranges().front().payload.physicalZAt(1) == 1);
 
   onegen::Frame f64;
@@ -1431,22 +1548,22 @@ int main(int argc, char** argv)
   const double f64Samples[] = {1.0, 3.0};
   f64.payload.resize(16);
   std::memcpy(f64.payload.data(), f64Samples, sizeof(f64Samples));
-  const auto f64Scene = oneGenGraphicsFrame(f64, 53, localSource);
+  const auto f64Scene = oneGenGraphicsFrame(reportFixture(f64), 53, localSource);
   assert(f64Scene && f64Scene->ranges().front().payload.physicalZAt(0) == 1 && f64Scene->ranges().front().payload.physicalZAt(1) == 5);
   auto be64 = f64;
   be64.pixel_endianness = 2;
   if (std::endian::native == std::endian::little)
     for (std::size_t i = 0; i + 8 <= be64.payload.size(); i += 8)
       std::reverse(be64.payload.begin() + i, be64.payload.begin() + i + 8);
-  assert(oneGenGraphicsFrame(be64, 67, localSource)->ranges().front().payload.physicalZAt(0) == 1);
+  assert(oneGenGraphicsFrame(reportFixture(be64), 67, localSource)->ranges().front().payload.physicalZAt(0) == 1);
   f64.scan3d_geometry->distance_unit = "Meter";
   f64.scan3d_geometry->scale[2] = 1;
   f64.scan3d_geometry->offset[2] = 0;
-  const auto meterScene = oneGenGraphicsFrame(f64, 54, localSource);
+  const auto meterScene = oneGenGraphicsFrame(reportFixture(f64), 54, localSource);
   assert(meterScene && meterScene->ranges().front().payload.physicalZAt(0) == 1000);
   assert(meterScene->ranges().front().payload.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid);
   f64.scan3d_geometry->distance_unit = "Inch";
-  assert(oneGenGraphicsFrame(f64, 60, localSource)->ranges().front().payload.physicalZAt(0) == 25.4F);
+  assert(oneGenGraphicsFrame(reportFixture(f64), 60, localSource)->ranges().front().payload.physicalZAt(0) == 25.4F);
 
   onegen::Frame disparity;
   disparity.parts = {scalarPart(0x012000bf, 5, {2, 4, 2, 4})};
@@ -1456,12 +1573,12 @@ int main(int argc, char** argv)
   disparity.scan3d_geometry->scale = {1, 1, 1};
   disparity.scan3d_geometry->focal_length = 10;
   disparity.scan3d_geometry->baseline = 5;
-  const auto disparityScene = oneGenGraphicsFrame(disparity, 55, localSource);
+  const auto disparityScene = oneGenGraphicsFrame(reportFixture(disparity), 55, localSource);
   assert(disparityScene && disparityScene->ranges().front().payload.physicalZAt(0) == 25);
   assert(disparityScene->ranges().front().payload.physicalZAt(1) == 12.5F);
   disparity.scan3d_geometry->principal_u = 0;
   disparity.scan3d_geometry->principal_v = 0;
-  const auto projected = oneGenGraphicsFrame(disparity, 56, localSource);
+  const auto projected = oneGenGraphicsFrame(reportFixture(disparity), 56, localSource);
   assert(projected && projected->ranges().front().payload.xyCoordinateMode == RangeFrameXYCoordinateMode::ExplicitXY);
   assert(projected->ranges().front().payload.xValues[1] == 1.25F);
 
@@ -1476,7 +1593,7 @@ int main(int argc, char** argv)
   abc.payload.resize(12);
   std::memcpy(abc.payload.data(), polar, sizeof(polar));
   spherical.parts = {abc};
-  const auto sphere = oneGenGraphicsFrame(spherical, 57, localSource);
+  const auto sphere = oneGenGraphicsFrame(reportFixture(spherical), 57, localSource);
   assert(sphere && sphere->ranges().front().payload.xValues[0] == 0 && sphere->ranges().front().payload.yValues[0] == 0);
   assert(sphere->ranges().front().payload.zValues[0] == 2);
 
@@ -1484,7 +1601,7 @@ int main(int argc, char** argv)
   cylindrical.scan3d_geometry->coordinate_system = "Cylindrical";
   const float cyl[] = {0.F, 3.F, 2.F};
   std::memcpy(cylindrical.parts[0].payload.data(), cyl, sizeof(cyl));
-  const auto cylinder = oneGenGraphicsFrame(cylindrical, 58, localSource);
+  const auto cylinder = oneGenGraphicsFrame(reportFixture(cylindrical), 58, localSource);
   assert(cylinder && cylinder->ranges().front().payload.xValues[0] == 2 && cylinder->ranges().front().payload.yValues[0] == 3);
   assert(cylinder->ranges().front().payload.zValues[0] == 0);
 
@@ -1494,7 +1611,7 @@ int main(int argc, char** argv)
   meterCloud.scan3d_geometry->distance_unit = "Meter";
   const float meterAbc[] = {1.F, 2.F, 3.F};
   std::memcpy(meterCloud.parts[0].payload.data(), meterAbc, sizeof(meterAbc));
-  const auto meterPoints = oneGenGraphicsFrame(meterCloud, 66, localSource);
+  const auto meterPoints = oneGenGraphicsFrame(reportFixture(meterCloud), 66, localSource);
   assert(meterPoints && meterPoints->hasRangeFrame() && !meterPoints->hasPointCloud());
   const RangeFrame& meterRange = meterPoints->ranges().front().payload;
   assert(meterRange.canDerivePointCloud());
@@ -1516,13 +1633,13 @@ int main(int argc, char** argv)
   confidenceBits.scan3d_geometry->output_mode = "CalibratedC";
   confidenceBits.scan3d_geometry->scale = {1, 1, 0.5};
   confidenceBits.scan3d_geometry->offset = {0, 0, -1};
-  const auto bitConfidence = oneGenGraphicsFrame(confidenceBits, 59, localSource);
+  const auto bitConfidence = oneGenGraphicsFrame(reportFixture(confidenceBits), 59, localSource);
   assert(bitConfidence && samplesEqual(bitConfidence->ranges().front().payload.confidence, std::vector<float>({1, 0, 1, 0})));
   assert(bitConfidence->ranges().front().payload.confidenceBits == 1);
   confidenceBits.parts[1].data_format = 0x010100c5;
   confidenceBits.parts[1].stride = 1;
   confidenceBits.parts[1].payload = {0x05, 0x05};
-  const auto packedConfidence = oneGenGraphicsFrame(confidenceBits, 61, localSource);
+  const auto packedConfidence = oneGenGraphicsFrame(reportFixture(confidenceBits), 61, localSource);
   assert(packedConfidence && samplesEqual(packedConfidence->ranges().front().payload.confidence, std::vector<float>({1, 0, 1, 0})));
   assert(packedConfidence->ranges().front().payload.confidenceBits == 1);
 
@@ -1536,11 +1653,11 @@ int main(int argc, char** argv)
   packedAc.scan3d_geometry->distance_unit = "Millimeter";
   packedAc.scan3d_geometry->scale = {1, 1, 1};
   packedAc.scan3d_geometry->offset = {0, 5, 0};
-  const auto rectifiedAc = oneGenGraphicsFrame(packedAc, 62, localSource);
+  const auto rectifiedAc = oneGenGraphicsFrame(reportFixture(packedAc), 62, localSource);
   assert(rectifiedAc && rectifiedAc->ranges().front().payload.xValues[0] == 1);
   assert(rectifiedAc->ranges().front().payload.yValues[0] == 5 && rectifiedAc->ranges().front().payload.zValues[0] == 2);
   packedAc.scan3d_geometry->output_mode = "CalibratedAC";
-  assert(oneGenGraphicsFrame(packedAc, 63, localSource)->ranges().front().payload.zValues[0] == 2);
+  assert(oneGenGraphicsFrame(reportFixture(packedAc), 63, localSource)->ranges().front().payload.zValues[0] == 2);
 
   onegen::Frame planar64;
   planar64.scan3d_geometry.emplace();
@@ -1556,7 +1673,7 @@ int main(int argc, char** argv)
     std::memcpy(plane.payload.data(), &planeSamples[axis], 8);
     planar64.parts.push_back(std::move(plane));
   }
-  const auto assembled64 = oneGenGraphicsFrame(planar64, 64, localSource);
+  const auto assembled64 = oneGenGraphicsFrame(reportFixture(planar64), 64, localSource);
   assert(assembled64 && assembled64->ranges().front().payload.xValues[0] == 1);
   assert(assembled64->ranges().front().payload.yValues[0] == 2 && assembled64->ranges().front().payload.zValues[0] == 3);
 
@@ -1568,7 +1685,7 @@ int main(int argc, char** argv)
   sphereRectified.scan3d_geometry->distance_unit = "Millimeter";
   sphereRectified.scan3d_geometry->scale = {2, 3, 1};
   sphereRectified.scan3d_geometry->offset = {0, 0, 0};
-  const auto sphereGrid = oneGenGraphicsFrame(sphereRectified, 65, localSource);
+  const auto sphereGrid = oneGenGraphicsFrame(reportFixture(sphereRectified), 65, localSource);
   assert(sphereGrid && sphereGrid->ranges().front().payload.xValues[0] == 0);
   assert(sphereGrid->ranges().front().payload.yValues[0] == 0 && sphereGrid->ranges().front().payload.zValues[0] == 2);
   // The angles per column and row are not a pitch of X/Y.
@@ -1579,7 +1696,7 @@ int main(int argc, char** argv)
   {
     // An unknown distance unit keeps the values, labeled millimeters, and counts the anomaly.
     OneGenFrameAnomalies unitAnomalies;
-    const auto unitScene = oneGenGraphicsFrame(multipart, 16, localSource, nullptr, nullptr, nullptr, {}, nullptr, &unitAnomalies);
+    const auto unitScene = oneGenGraphicsFrame(reportFixture(multipart), 16, localSource, nullptr, nullptr, nullptr, {}, nullptr, &unitAnomalies);
     assert(unitScene && unitScene->hasRangeFrame());
     assert(unitScene->ranges().front().payload.lengthUnit == GraphicsLengthUnit::Millimeter);
     assert(unitAnomalies.partCount == 1 && unitAnomalies.parts[0].reason == OneGenPlanarRejection::Reason::UnsupportedUnit);
@@ -1590,14 +1707,14 @@ int main(int argc, char** argv)
   static_assert(std::is_trivially_destructible_v<OneGenFrameAnomalies>
       && std::is_trivially_copyable_v<OneGenFrameAnomalies>);
   {
-    // An unknown PFNC maps to the GraphicsEngine format with the same bytes per element.
-    struct UnknownCase { std::uint64_t pfnc; GraphicsImagePixelFormat format; int width; };
+    // An unknown reported format retains its original identity and complete bytes.
+    struct UnknownCase { std::uint64_t pfnc; };
     const UnknownCase unknownCases[] = {
-      {0x01080999, GraphicsImagePixelFormat::Mono8, 4},
-      {0x01100999, GraphicsImagePixelFormat::Mono16, 4},
-      {0x02180999, GraphicsImagePixelFormat::RGB24, 4},
-      {0x02200999, GraphicsImagePixelFormat::Mono32, 4},
-      {0x01400999, GraphicsImagePixelFormat::Mono8, 32}, // 64 bits per pixel: eight raw bytes per pixel
+      {0x01080999},
+      {0x01100999},
+      {0x02180999},
+      {0x02200999},
+      {0x01400999}, // 64 bits per pixel: eight raw bytes per pixel
     };
     for (const auto& unknownCase : unknownCases) {
       onegen::Frame frameSource;
@@ -1607,11 +1724,11 @@ int main(int argc, char** argv)
       frameSource.stride = 4 * bytesPerPixel;
       frameSource.payload.assign(frameSource.stride * 2, 0x5a);
       OneGenFrameAnomalies counted;
-      const auto fitted = oneGenGraphicsFrame(frameSource, 90, localSource, nullptr, nullptr, nullptr, {}, nullptr, &counted);
-      assert(fitted && fitted->hasImage());
-      const auto& image = fitted->images().front().payload;
-      assert(image.pixelFormat == unknownCase.format && image.width == unknownCase.width && image.height == 2);
-      assert(image.pixels.size() == frameSource.payload.size() && image.pixels[0] == 0x5a);
+      const auto fitted = oneGenGraphicsFrame(reportFixture(frameSource), 90, localSource, nullptr, nullptr, nullptr, {}, nullptr, &counted);
+      assert(fitted && !fitted->hasImage() && fitted->sourceComponents().size() == 1U);
+      const auto& original = fitted->sourceComponents().front().payload;
+      assert(original.layout.format && original.layout.format->code == unknownCase.pfnc);
+      assert(samplesEqual(original.partBytes.front(), frameSource.payload));
       assert(counted.total() == 1 && counted.imageCount == 1);
       assert(counted.images[0].failure == GraphicsImageFailure::UnsupportedFormat);
     }
@@ -1623,7 +1740,7 @@ int main(int argc, char** argv)
     shortFrame.pixel_format = 0x01080001;
     shortFrame.payload.assign(10, 0x7f);
     OneGenFrameAnomalies counted;
-    const auto fitted = oneGenGraphicsFrame(shortFrame, 91, localSource, nullptr, nullptr, nullptr, {}, nullptr, &counted);
+    const auto fitted = oneGenGraphicsFrame(reportFixture(shortFrame), 91, localSource, nullptr, nullptr, nullptr, {}, nullptr, &counted);
     assert(fitted && fitted->hasImage());
     const auto pixels = fitted->images().front().payload.pixels;
     assert(pixels.size() == 16 && pixels[9] == 0x7f && pixels[10] == 0 && pixels[15] == 0);
@@ -1639,7 +1756,7 @@ int main(int argc, char** argv)
     shortRange.scan3d_geometry->distance_unit = "Millimeter";
     shortRange.scan3d_geometry->output_mode = "CalibratedC";
     OneGenFrameAnomalies rangeCounted;
-    const auto rangeFrame = oneGenGraphicsFrame(shortRange, 92, localSource, nullptr, nullptr, nullptr, {}, nullptr, &rangeCounted);
+    const auto rangeFrame = oneGenGraphicsFrame(reportFixture(shortRange), 92, localSource, nullptr, nullptr, nullptr, {}, nullptr, &rangeCounted);
     assert(rangeFrame && rangeFrame->hasRangeFrame());
     const auto& shortRangePayload = rangeFrame->ranges().front().payload;
     assert(shortRangePayload.zValues[3] == 0.0F);
@@ -1656,7 +1773,7 @@ int main(int argc, char** argv)
     incomplete.buffer_info.delivered_image_height = 3;
     incomplete.payload.assign(14, 0x33);
     OneGenFrameAnomalies counted;
-    const auto fitted = oneGenGraphicsFrame(incomplete, 89, localSource, nullptr, nullptr, nullptr, {}, nullptr, &counted);
+    const auto fitted = oneGenGraphicsFrame(reportFixture(incomplete), 89, localSource, nullptr, nullptr, nullptr, {}, nullptr, &counted);
     assert(fitted && fitted->hasImage());
     const auto& image = fitted->images().front().payload;
     assert(image.height == 4 && image.pixels.size() == 16);
@@ -1671,7 +1788,7 @@ int main(int argc, char** argv)
     narrow.pixel_format = 0x01080001;
     narrow.payload = {1, 2, 3, 4, 5, 6};
     OneGenFrameAnomalies counted;
-    const auto fitted = oneGenGraphicsFrame(narrow, 93, localSource, nullptr, nullptr, nullptr, {}, nullptr, &counted);
+    const auto fitted = oneGenGraphicsFrame(reportFixture(narrow), 93, localSource, nullptr, nullptr, nullptr, {}, nullptr, &counted);
     assert(fitted && fitted->hasImage());
     const auto& image = fitted->images().front().payload;
     assert(image.stride == 4 && image.height == 3 && image.pixels.size() == 12);
@@ -1681,16 +1798,17 @@ int main(int argc, char** argv)
     onegen::Frame huge = narrow;
     huge.stride = static_cast<std::size_t>(std::numeric_limits<int>::max()) + 100U;
     OneGenFrameAnomalies hugeCounted;
-    const auto hugeFrame = oneGenGraphicsFrame(huge, 94, localSource, nullptr, nullptr, nullptr, {}, nullptr, &hugeCounted);
+    const auto hugeFrame = oneGenGraphicsFrame(reportFixture(huge), 94, localSource, nullptr, nullptr, nullptr, {}, nullptr, &hugeCounted);
     assert(hugeFrame && hugeFrame->hasImage() && hugeFrame->images().front().payload.stride == 4);
     assert(hugeCounted.images[0].failure == GraphicsImageFailure::InvalidStride);
 
-    // Invalid dimensions publish the bytes as a raw row layout instead of dropping them.
+    // Unknown dimensions retain source bytes without an invented raster.
     onegen::Frame empty = narrow;
     empty.width = 0;
     OneGenFrameAnomalies dimensionCounted;
-    const auto dimensionFrame = oneGenGraphicsFrame(empty, 95, localSource, nullptr, nullptr, nullptr, {}, nullptr, &dimensionCounted);
-    assert(dimensionFrame && dimensionFrame->images().front().payload.pixels.size() == 6);
+    const auto dimensionFrame = oneGenGraphicsFrame(reportFixture(empty), 95, localSource, nullptr, nullptr, nullptr, {}, nullptr, &dimensionCounted);
+    assert(dimensionFrame && !dimensionFrame->hasImage() && dimensionFrame->sourceComponents().size() == 1U);
+    assert(samplesEqual(dimensionFrame->sourceComponents().front().payload.partBytes.front(), empty.payload));
     assert(dimensionCounted.images[0].failure == GraphicsImageFailure::InvalidDimensions);
   }
   {
@@ -1705,8 +1823,9 @@ int main(int argc, char** argv)
     parts.parts = {good, truncated, unknown, absent};
     OneGenFrameAnomalies counted;
     std::string description;
-    const auto fitted = oneGenGraphicsFrame(parts, 96, localSource, &description, nullptr, nullptr, {}, nullptr, &counted);
-    assert(fitted && fitted->images().size() == 3);
+    const auto fitted = oneGenGraphicsFrame(reportFixture(parts), 96, localSource, &description, nullptr, nullptr, {}, nullptr, &counted);
+    assert(fitted && fitted->images().size() == 2 && fitted->sourceComponents().size() == 3U);
+    assert(samplesEqual(fitted->sourceComponents()[2].payload.partBytes.front(), unknown.payload));
     assert(description.find("part=3 ") != std::string::npos && description.find("part=1 ") == std::string::npos);
     assert(counted.partCount == 2 && counted.total() == 2);
     assert(counted.parts[0].reason == OneGenPlanarRejection::Reason::TruncatedPlane && counted.parts[0].affectedPart == 1);
@@ -1717,15 +1836,17 @@ int main(int argc, char** argv)
     auto none = parts;
     for (auto& part : none.parts) part.payload.clear();
     std::string noneDescription;
-    assert(!oneGenGraphicsFrame(none, 97, localSource, &noneDescription));
+    assert(!oneGenGraphicsFrame(reportFixture(none), 97, localSource, &noneDescription));
     assert(noneDescription.find("no part with data") != std::string::npos);
 
     // Entries beyond the fixed capacity are still counted per reason.
     onegen::Frame many;
     for (int i = 0; i < 12; ++i) many.parts.push_back(unknown);
     OneGenFrameAnomalies overflow;
-    const auto manyFrame = oneGenGraphicsFrame(many, 98, localSource, nullptr, nullptr, nullptr, {}, nullptr, &overflow);
-    assert(manyFrame && manyFrame->images().size() == 12);
+    const auto manyFrame = oneGenGraphicsFrame(reportFixture(many), 98, localSource, nullptr, nullptr, nullptr, {}, nullptr, &overflow);
+    assert(manyFrame && manyFrame->images().empty() && manyFrame->sourceComponents().size() == 12);
+    for (const auto& resource : manyFrame->sourceComponents())
+      assert(samplesEqual(resource.payload.partBytes.front(), unknown.payload));
     assert(overflow.partCount == OneGenFrameAnomalies::capacity && overflow.total() == 12);
     assert(overflow.partOverflow[static_cast<std::size_t>(OneGenPlanarRejection::Reason::UnsupportedPartFormat)] == 4);
   }
@@ -1742,7 +1863,7 @@ int main(int argc, char** argv)
     intensity.payload = {3, 0}; // one 16-bit sample only
     ranged.parts = {c, intensity};
     OneGenFrameAnomalies counted;
-    const auto scene = oneGenGraphicsFrame(ranged, 99, localSource, nullptr, nullptr, nullptr, {}, nullptr, &counted);
+    const auto scene = oneGenGraphicsFrame(reportFixture(ranged), 99, localSource, nullptr, nullptr, nullptr, {}, nullptr, &counted);
     assert(scene && scene->hasRangeFrame());
     assert(samplesEqual(scene->ranges().front().payload.intensity, std::vector<float>({3.0F, 0.0F})));
     // The intensity part is also an image of its own; both uses of the short part are counted.
@@ -1756,21 +1877,25 @@ int main(int argc, char** argv)
     abcPart.payload.assign(12, 1);
     abc.parts = {abcPart};
     OneGenFrameAnomalies abcCounted;
-    const auto rawAbc = oneGenGraphicsFrame(abc, 100, localSource, nullptr, nullptr, nullptr, {}, nullptr, &abcCounted);
-    assert(rawAbc && rawAbc->hasImage() && !rawAbc->hasRangeFrame());
-    assert(rawAbc->images().front().payload.pixels.size() == 12);
+    const auto rawAbc = oneGenGraphicsFrame(reportFixture(abc), 100, localSource, nullptr, nullptr, nullptr, {}, nullptr, &abcCounted);
+    assert(rawAbc && !rawAbc->hasImage() && !rawAbc->hasRangeFrame() && rawAbc->sourceComponents().size() == 1U);
+    assert(samplesEqual(rawAbc->sourceComponents().front().payload.partBytes.front(), abcPart.payload));
     assert(abcCounted.partCount >= 1 && abcCounted.parts[0].reason == OneGenPlanarRejection::Reason::MissingCalibration);
   }
   {
     // The time in nanoseconds comes first, then the ticks with their rate, then the ticks alone.
     onegen::Frame timed = source;
     const auto captureOf = [&]() {
-      const auto result = oneGenGraphicsFrame(timed, 101, localSource);
+      const auto result = oneGenGraphicsFrame(reportFixture(timed), 101, localSource);
       assert(result);
       return result->images().front().descriptor.capture;
     };
     assert(captureOf().time.clock == GraphicsClock::None);
-    assert(captureOf().attributes.empty() && captureOf().camera.model.empty());
+    assert(captureOf().camera.model.empty());
+    const auto initialCapture = captureOf();
+    assert(!initialCapture.attributes.find(GraphicsAttributeName::ExposureTime) && !initialCapture.attributes.find("incomplete"));
+    const auto* order = initialCapture.attributes.find("GenTL.BUFFER_INFO_PIXEL_ENDIANNESS");
+    assert(order && order->integer == 1);
     timed.timestamp = 500;
     timed.timestamp_present = true;
     assert(captureOf().time.ticks == 500 && captureOf().time.ticksPerSecond == 0);
@@ -1809,7 +1934,7 @@ int main(int argc, char** argv)
     onegen::Frame image = source;
     incomplete(image);
     GraphicsFrameBuilder imageBuilder(localSource);
-    const auto imageResult = oneGenFillFrame(imageBuilder, image, camera);
+    const auto imageResult = oneGenFillFrame(imageBuilder, reportFixture(image), camera);
     assert(imageResult.frame && marked(imageResult.frame.value().images().front().descriptor.capture));
 
     onegen::Frame multipart;
@@ -1824,7 +1949,7 @@ int main(int argc, char** argv)
     intensity.data_format = 0x01080001; intensity.payload = {3, 4};
     multipart.parts = {c, intensity};
     GraphicsFrameBuilder multipartBuilder(localSource);
-    const auto multipartResult = oneGenFillFrame(multipartBuilder, multipart, camera);
+    const auto multipartResult = oneGenFillFrame(multipartBuilder, reportFixture(multipart), camera);
     assert(multipartResult.frame);
     const auto parts = multipartResult.frame.value();
     assert(!parts.ranges().empty() && !parts.images().empty());
@@ -1841,21 +1966,22 @@ int main(int argc, char** argv)
     std::uint8_t* const reserved = directBuilder.reserve(8U);
     assert(reserved);
     std::memset(reserved, 1, 8U);
-    const auto direct = oneGenFillDirectFrame(directBuilder, directMeta, reserved, 8U, 8U, camera);
+    const auto direct = oneGenFillDirectFrame(directBuilder, reportFixture(directMeta), reserved, 8U, 8U, camera);
     assert(direct.frame && marked(direct.frame.value().images().front().descriptor.capture));
 
     // A count that the producer did not give is left out.
     onegen::Frame unknown = source;
     unknown.buffer_info.incomplete = true;
-    const auto flagged = oneGenGraphicsFrame(unknown, 102, localSource);
+    const auto flagged = oneGenGraphicsFrame(reportFixture(unknown), 102, localSource);
     assert(flagged);
     const auto& attributes = flagged->images().front().descriptor.capture.attributes;
     assert(attributes.find("incomplete") && !attributes.find("receivedBytes") && !attributes.find("expectedBytes"));
   }
   {
-    // Zero-copy placement, including Mono12 LSB and short-payload tail clearing.
-    GraphicsFrameBuilder mono12Builder(localSource);
-    std::uint8_t* const mono12Buf = mono12Builder.reserve(16U);
+    // Fixed-slot original receipt, including Mono12 LSB and a separate repaired presentation.
+    FixedTestSource mono12Fixed(16U);
+    GraphicsFrameBuilder mono12Builder(mono12Fixed);
+    std::uint8_t* const mono12Buf = mono12Fixed.data();
     assert(mono12Buf);
     std::memset(mono12Buf, 0xAB, 16U);
     const std::uint16_t pixels[4] = {0x0123U, 0x0456U, 0x0789U, 0x0ABCU};
@@ -1865,27 +1991,35 @@ int main(int argc, char** argv)
     mono12Meta.height = 2;
     mono12Meta.stride = 4;
     mono12Meta.pixel_format = 0x01100005; // Mono12 in 16-bit container
-    const auto mono12Conv = oneGenFillFixedFrame(mono12Builder, mono12Meta, mono12Buf, 16U, {mono12Buf, 6U});
+    const auto mono12Conv = oneGenFillFixedFrame(mono12Builder, reportFixture(mono12Meta), mono12Buf, 16U, {mono12Buf, 6U});
     assert(mono12Conv.frame);
     const GraphicsImage& mono12Img = mono12Conv.frame.value().firstImage()->payload;
     assert(mono12Img.pixelFormat == GraphicsImagePixelFormat::Mono16);
     assert(mono12Img.packing == GraphicsImagePacking::Packed); // 16-bit samples have no gaps.
     assert(mono12Img.declaredMonoSourceBits == 12);
-    assert(mono12Img.pixels.data() == mono12Buf); // Zero-copy: exact buffer address.
+    const auto& mono12Raw = mono12Conv.frame.value().sourceComponents().front().payload.partBytes.front();
+    assert(mono12Raw.data() == mono12Buf && mono12Raw.size() == 6U);
+    assert(mono12Img.pixels.data() != mono12Buf);
+    assert(std::memcmp(mono12Buf, pixels, 6U) == 0); // Delivered source bytes never repaired in place.
     assert(mono12Img.pixels[0] == 0x23U && mono12Img.pixels[5] == 0x07U);
     assert(mono12Img.pixels[6] == 0x00U && mono12Img.pixels[7] == 0x00U); // Short-payload tail cleared!
 
-    // An incomplete fixed frame is shown in place like a copied one: marked, and cleared behind the received bytes.
-    GraphicsFrameBuilder incompleteBuilder(localSource);
-    std::uint8_t* const incBuf = incompleteBuilder.reserve(16U);
+    // An incomplete fixed frame retains the received bytes, derives a cleared tail, and keeps its marker.
+    FixedTestSource incompleteFixed(16U);
+    GraphicsFrameBuilder incompleteBuilder(incompleteFixed);
+    std::uint8_t* const incBuf = incompleteFixed.data();
     assert(incBuf);
+    std::memcpy(incBuf, pixels, 6U);
+    std::memset(incBuf + 6U, 0xAB, 10U);
     onegen::Frame incMeta = mono12Meta;
     incMeta.buffer_info.incomplete = true;
-    const auto incConv = oneGenFillFixedFrame(incompleteBuilder, incMeta, incBuf, 16U, {incBuf, 6U});
+    const auto incConv = oneGenFillFixedFrame(incompleteBuilder, reportFixture(incMeta), incBuf, 16U, {incBuf, 6U});
     assert(incConv.frame && incConv.rejection.empty());
     const GraphicsImage& incImg = incConv.frame.value().firstImage()->payload;
-    assert(incImg.pixels.data() == incBuf);
+    assert(incConv.frame.value().sourceComponents().front().payload.partBytes.front().data() == incBuf);
+    assert(incImg.pixels.data() != incBuf);
     assert(incImg.pixels.size() == 8U && incImg.pixels[6] == 0U && incImg.pixels[7] == 0U);
+    assert(std::memcmp(incBuf, pixels, 6U) == 0);
     const auto* const incMark = incConv.frame.value().firstImage()->descriptor.capture.attributes.find("incomplete");
     assert(incMark && incMark->integer == 1);
 
@@ -1901,7 +2035,7 @@ int main(int argc, char** argv)
     GraphicsFrameBuilder beBuilder(beFixed);
     onegen::Frame beMeta = mono12Meta;
     beMeta.pixel_endianness = 2;
-    const auto beConv = oneGenFillFixedFrame(beBuilder, beMeta, beFixed.data(), beFixed.size(), {beFixed.data(), 8U});
+    const auto beConv = oneGenFillFixedFrame(beBuilder, reportFixture(beMeta), beFixed.data(), beFixed.size(), {beFixed.data(), 8U});
     assert(beConv.frame);
     const GraphicsImage& beImg = beConv.frame.value().firstImage()->payload;
     assert(beImg.pixels.data() != beFixed.data()); // Converted into ordinary frame memory.
@@ -1918,9 +2052,10 @@ int main(int argc, char** argv)
     imgPart.width = 4U;
     imgPart.height = 4U;
     imgPart.stride = 4U;
+    reportFixturePart(imgPart);
     std::vector<OneGenFixedPartView> mpViews{{&imgPart, mpFixed.data(), 16U}};
     GraphicsFrameBuilder mpBuilder(mpFixed);
-    const auto mpConv = oneGenFillFixedFrame(mpBuilder, mpMeta, mpFixed.data(), mpFixed.size(), {}, mpViews);
+    const auto mpConv = oneGenFillFixedFrame(mpBuilder, reportFixture(mpMeta), mpFixed.data(), mpFixed.size(), {}, mpViews);
     assert(mpConv.frame && mpConv.frame.value().firstImage() != nullptr);
     assert(mpConv.frame.value().firstImage()->payload.pixels.data() == mpFixed.data());
     assert(mpConv.frame.value().firstImage()->payload.pixels[0] == 0x50U);
@@ -1953,6 +2088,7 @@ int main(int argc, char** argv)
         part.height = shape.height;
         part.stride = shape.stride;
         part.region_id = shape.region;
+        reportFixturePart(part);
         described.push_back(part);
         part.payload.assign(buffer.data() + offset, buffer.data() + offset + shape.bytes);
         copy.parts.push_back(std::move(part));
@@ -1963,15 +2099,21 @@ int main(int argc, char** argv)
         views.push_back({&described[i], buffer.data() + offset, shapes[i].bytes});
 
       GraphicsFrameBuilder copyBuilder(localSource);
-      const auto copied = oneGenFillFrame(copyBuilder, copy);
+      const auto copied = oneGenFillFrame(copyBuilder, reportFixture(copy));
       assert(copied.frame);
       GraphicsFrameBuilder fixedBuilder(buffer);
       g_largestAllocation = 0;
-      const auto fixed = oneGenFillFixedFrame(fixedBuilder, meta, buffer.data(), buffer.size(), {}, views);
+      const auto fixed = oneGenFillFixedFrame(fixedBuilder, reportFixture(meta), buffer.data(), buffer.size(), {}, views);
       const auto largest = g_largestAllocation;
       assert(fixed.frame && fixed.rejection == copied.rejection);
       assert(fixed.anomalies.total() == copied.anomalies.total());
       assertSameFrame(copied.frame.value(), fixed.frame.value());
+      for (std::size_t i = 0; i < views.size(); ++i) {
+        const auto& raw = fixed.frame.value().sourceComponents()[i].payload.partBytes.front();
+        assert(raw.size() == views[i].size);
+        assert(samplesEqual(raw, copy.parts[i].payload));
+        assert((raw.data() == views[i].data) == (buffer.fallbackCalls == 0U));
+      }
       std::vector<std::size_t> kept;
       for (std::size_t i = 0; i < fixed.frame.value().images().size(); ++i) {
         const auto* const pixels = fixed.frame.value().images()[i].payload.pixels.data();
@@ -1995,8 +2137,8 @@ int main(int argc, char** argv)
         {image, 0x01100005, 8, 4, 20, 80, 6},            // Mono12 with row padding
         {image, 0x010c0047, 8, 4, 12, 48, 7}};           // Mono12p, shown as it is
     // Neither the big image nor any other image passes through memory of its own on the way.
-    assert(compare(mixed, 1, 8192, {0, 2, 3, 4}) < big);
-    assert(compare(mixed, 2, 8192, {}) < big); // Mono12 changes its byte order, so the frame moves.
+    assert(compare(mixed, 1, 8192, {0, 3, 4}) < big);
+    assert(compare(mixed, 2, 8192, {0}) < big); // Mono8 still aliases; converted word planes occupy spare storage.
     assert(compare(mixed, 1, 0, {}) < big);
     // Every layout of 10, 12 and 14-bit samples keeps all its bytes, in the buffer of the device and copied.
     using Format = GraphicsImagePixelFormat;
@@ -2010,7 +2152,7 @@ int main(int argc, char** argv)
     };
     for (const auto& layout : std::vector<Layout>{
              {0x0110000d, Format::BayerRG10, Packing::LowBits, 8}, {0x01100011, Format::BayerRG12, Packing::LowBits, 8},
-             {0x0110002b, Format::BayerRG14, Packing::LowBits, 8}, {0x010a0058, Format::BayerRG10, Packing::Packed, 5},
+             {0x0110010a, Format::BayerRG14, Packing::LowBits, 8}, {0x010e0106, Format::BayerRG14, Packing::Packed, 7}, {0x010a0058, Format::BayerRG10, Packing::Packed, 5},
              {0x010c0059, Format::BayerRG12, Packing::Packed, 6}, {0x010c0027, Format::BayerRG10, Packing::PackedPairs, 6},
              {0x010c002b, Format::BayerRG12, Packing::PackedPairs, 6}, {0x010a0046, Format::Mono10, Packing::Packed, 5},
              {0x010e0104, Format::Mono14, Packing::Packed, 7}, {0x010c0004, Format::Mono10, Packing::PackedPairs, 6},
@@ -2028,9 +2170,9 @@ int main(int argc, char** argv)
         for (std::size_t i = 0; i < buffer.size(); ++i) buffer.data()[i] = static_cast<std::uint8_t>(37U * i + 11U);
         meta.payload.assign(buffer.data(), buffer.data() + buffer.size());
         GraphicsFrameBuilder fixedBuilder(buffer);
-        const auto fixed = oneGenFillFixedFrame(fixedBuilder, meta, buffer.data(), buffer.size(),
+        const auto fixed = oneGenFillFixedFrame(fixedBuilder, reportFixture(meta), buffer.data(), buffer.size(),
                                                 {buffer.data(), buffer.size()});
-        const auto copied = oneGenGraphicsFrame(meta, 1, localSource);
+        const auto copied = oneGenGraphicsFrame(reportFixture(meta), 1, localSource);
         assert(fixed.frame && !fixed.anomalies.total() && copied);
         assert(fixed.frame.value().images().front().payload.pixels.data() == buffer.data());
         for (const auto* const frame : {&fixed.frame.value(), &*copied}) {
@@ -2052,7 +2194,7 @@ int main(int argc, char** argv)
       meta.stride = 4;
       meta.pixel_endianness = 2;
       meta.payload = {0x0A, 0xBC, 0x01, 0x23};
-      const auto swapped = oneGenGraphicsFrame(meta, 1, localSource);
+      const auto swapped = oneGenGraphicsFrame(reportFixture(meta), 1, localSource);
       const std::array<std::uint8_t, 4> expected{0xBC, 0x0A, 0x23, 0x01};
       assert(swapped && std::equal(expected.begin(), expected.end(), swapped->images().front().payload.pixels.begin()));
     }
@@ -2104,9 +2246,9 @@ int main(int argc, char** argv)
         FixedTestSource buffer(padded.size());
         std::copy(payload->begin(), payload->end(), buffer.data());
         GraphicsFrameBuilder fixedBuilder(buffer);
-        const auto fixed = oneGenFillFixedFrame(fixedBuilder, meta, buffer.data(), buffer.size(),
+        const auto fixed = oneGenFillFixedFrame(fixedBuilder, reportFixture(meta), buffer.data(), buffer.size(),
                                                 {buffer.data(), payload->size()});
-        const auto copied = oneGenGraphicsFrame(meta, 1, localSource);
+        const auto copied = oneGenGraphicsFrame(reportFixture(meta), 1, localSource);
         assert(fixed.frame && copied);
         const bool sameRows = rows.count == 1U || rowBits % 8U == 0U;
         const bool sameSize = !sameRows && padded.size() == continuous.size();
@@ -2114,9 +2256,10 @@ int main(int argc, char** argv)
         if (sameSize) {
           assert(fixed.anomalies.total() == 1 && fixed.anomalies.images[0].failure == GraphicsImageFailure::InvalidStride);
           for (const auto* const frame : {&fixed.frame.value(), &*copied}) {
-            const auto& shown = frame->images().front().payload;
-            assert(shown.pixelFormat == GraphicsImagePixelFormat::Mono8 && shown.pixels.size() == payload->size());
-            assert(std::equal(payload->begin(), payload->end(), shown.pixels.begin()));
+            assert(frame->images().empty() && frame->sourceComponents().size() == 1U);
+            const auto& original = frame->sourceComponents().front().payload;
+            assert(!original.layout.parts.front().raster);
+            assert(samplesEqual(original.partBytes.front(), *payload));
           }
           continue;
         }
@@ -2130,8 +2273,9 @@ int main(int argc, char** argv)
         }
       }
     }
-    // Confidence alone is shown as a range; next to an image it is an image as well, in whichever order.
+    // Float32 confidence remains a semantic preview with or without a separate image.
     compare({{confidence, 0x012000c8, 4, 4, 16, 64, 1}}, 1, 0, {});
-    compare({{confidence, 0x012000c8, 4, 4, 16, 64, 1}, {image, 0x01080001, 4, 4, 4, 16, 2}}, 1, 0, {0, 1});
+    compare({{confidence, 0x012000c8, 4, 4, 16, 64, 1}, {image, 0x01080001, 4, 4, 4, 16, 2}}, 1, 0, {});
+    compare({{image, 0x01080001, 4, 4, 4, 16, 2}, {confidence, 0x012000c8, 4, 4, 16, 64, 1}}, 1, 128, {0});
   }
 }

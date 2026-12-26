@@ -63,10 +63,14 @@ GraphicsImagePixelFormat pixelFormat(std::uint64_t pfnc) noexcept
     case 0x01100012: return GraphicsImagePixelFormat::BayerGB12;
     case 0x010c002d:
     case 0x01100013: return GraphicsImagePixelFormat::BayerBG12;
-    case 0x0110002a: return GraphicsImagePixelFormat::BayerGR14;
-    case 0x0110002b: return GraphicsImagePixelFormat::BayerRG14;
-    case 0x0110002c: return GraphicsImagePixelFormat::BayerGB14;
-    case 0x0110002d: return GraphicsImagePixelFormat::BayerBG14;
+    case 0x01100109:
+    case 0x010e0105: return GraphicsImagePixelFormat::BayerGR14;
+    case 0x0110010a:
+    case 0x010e0106: return GraphicsImagePixelFormat::BayerRG14;
+    case 0x0110010b:
+    case 0x010e0107: return GraphicsImagePixelFormat::BayerGB14;
+    case 0x0110010c:
+    case 0x010e0108: return GraphicsImagePixelFormat::BayerBG14;
     case 0x0110002e: return GraphicsImagePixelFormat::BayerGR16;
     case 0x0110002f: return GraphicsImagePixelFormat::BayerRG16;
     case 0x01100030: return GraphicsImagePixelFormat::BayerGB16;
@@ -1759,6 +1763,7 @@ namespace {
       const auto& part = parts[index];
       ImageInput input;
       if (!reportedStandard(part.reported_layout) && part.data_type != kPartJpeg) {
+        notePart(report, PlanarReason::UnsupportedPartFormat, index, part.stride, part.stride, 0U, part.payload.size());
         represented[index] = true;
         return;
       }
@@ -1826,16 +1831,17 @@ namespace {
       if (plannedImages[imageIndex].displayName == "Image")
         plannedImages[imageIndex].displayName = "Image " + std::to_string(imageIndex + 1);
 
-    if (plannedRanges.empty() && plannedImages.empty()) {
-      for (std::size_t index = 0; index < parts.size(); ++index) {
-        const auto& part = parts[index];
-        if (part.data_format != kConfidence32f || represented[index] || part.payload.empty()) continue;
-        if (prepareConfidencePreviewSpec(part, source.pixel_endianness, report, index)) {
-          confidence_used[index] = true;
-          represented[index] = true;
-          const auto group = groupOf(part);
-          plannedConfidences.push_back({index, "confidence." + group + "." + std::to_string(index), group});
-        }
+    // A separate Float32 confidence part remains visible as a scalar preview.
+    // Associated confidence is already presented by its range; never substitute Mono32.
+    for (std::size_t index = 0; index < parts.size(); ++index) {
+      const auto& part = parts[index];
+      if (part.data_format != kConfidence32f || represented[index] || confidence_used[index]
+          || part.payload.empty()) continue;
+      if (prepareConfidencePreviewSpec(part, source.pixel_endianness, report, index)) {
+        confidence_used[index] = true;
+        represented[index] = true;
+        const auto group = groupOf(part);
+        plannedConfidences.push_back({index, "confidence." + group + "." + std::to_string(index), group});
       }
     }
     // Remaining supported image parts retain a typed presentation; all others keep their raw bytes.
@@ -1955,7 +1961,16 @@ namespace {
   const auto finishFrame = [&]() {
     numberFrame(builder.metadata(), source);
     conversion.frame = builder.publish();
-    if (!conversion.frame) conversion.rejection.clear();
+    if (!conversion.frame) {
+      conversion.rejection.clear();
+      const auto error = conversion.frame.error();
+      if (error == GraphicsFrameError::Capacity || error == GraphicsFrameError::Allocation ||
+          error == GraphicsFrameError::ClassNotPrepared || error == GraphicsFrameError::NoReadyCredit ||
+          error == GraphicsFrameError::ClassRefused) {
+        noteImage(report, std::nullopt, GraphicsImageFailure::StorageRefused,
+                  OneGenImageRejection::Conversion::None, source.stride, source.stride, 0U, payload.size(), 0U);
+      }
+    }
     return conversion;
   };
 
@@ -1978,7 +1993,11 @@ namespace {
   }
 
   if (source.payload_type == kPayloadJpeg) return finishFrame(); // No known original extent.
-  if (!reportedStandard(source.reported_layout)) return finishFrame();
+  if (!reportedStandard(source.reported_layout)) {
+    noteImage(report, std::nullopt, GraphicsImageFailure::UnsupportedFormat,
+              OneGenImageRejection::Conversion::None, source.stride, source.stride, 0U, payload.size(), 0U);
+    return finishFrame();
+  }
 
   if (coordinateLayout.components || source.pixel_format == kConfidence32f) {
     const auto row_bytes = coordinateLayout.components
