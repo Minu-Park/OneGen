@@ -64,7 +64,21 @@ configure a fresh build directory.
 
 ## Runtime
 
-The adapter never rejects device data for a validation reason: data that exists is fitted into a GraphicsEngine layout and published, and a broken-looking image is left to the user to judge. An unknown PFNC maps to the GraphicsEngine format with the same bytes per element (Mono8, Mono16, RGB24, Mono32) and otherwise to raw Mono8 rows; an unusable extent publishes the bytes as a raw row layout; a short buffer is planned at its declared size, copied only as far as the delivered bytes reach and zero-filled; a stride below the row size or beyond the integer range is rewritten row by row into a valid stride; a big-endian packed pixel the adapter cannot swap is published as delivered. Only a part with no bytes, a chunk payload that reports no image, an extent the allocation bounds cannot represent, and transport readiness or storage refusals publish nothing. A producer that cannot answer whether a chunk payload contains an image is not treated as reporting that there is none: acquisition keeps the image only when a bounded chunk descriptor at the image offset or the complete declared image inside the delivered bytes and inside the earliest valid image end shows one, never from the announced buffer capacity alone, never for an incomplete buffer and never from a layout whose stride overflows; a payload that reports no image is still rejected.
+The adapter retains the original readable transport bytes and reported GenTL
+format identity, namespace, part layout and capture facts. A recognized standard
+format is interpreted only when its reported namespace and layout support that
+interpretation. A byte-compatible image or Float32 depth plane shares the
+original storage; converted presentations have a separate derived resource
+linked to their original source. Unknown formats, missing format identity, and
+encoded JPEG without a reported extent remain original source components
+without an invented image layout. A recognized image may still need a separate
+zero-filled or row-normalized presentation if its delivered bytes do not match
+its declared layout; the original remains unchanged. A payload with no readable
+image or part bytes, a chunk payload that reports no image, and storage or
+transport refusals publish no frame. A producer that cannot answer whether a
+chunk payload contains an image is not treated as reporting that there is none:
+acquisition retains the image only when bounded image evidence lies inside the
+delivered bytes, not from announced buffer capacity alone.
 
 Every fit is an anomaly counted in a fixed-capacity per-frame record (`OneGenFrameAnomalies`, eight entries per kind plus per-reason overflow counters, no allocation per frame). Anomalies become sampled log text in the plugin (the first fitted frame and every hundredth, and the first and every hundredth rejected frame); there are no structured rejection records in Plugin SDK v1.
 
@@ -81,7 +95,7 @@ When the camera or the producer does not end an acquisition cleanly, `Camera::st
 
 `Camera::lost()` tells whether an open camera has disappeared. It reads one register that every GigE Vision, USB3 Vision, CoaXPress and GenCP camera has, past the GenApi caches, because a producer may go on to list a camera without power and to report it as open. The camera is lost once it has not answered for three seconds, or at once when the producer reports no access. A camera that waits for a trigger answers, so missing frames never count. A camera that does not have the register is only lost when the producer says so. The plugin asks once a second and reports the loss with `deviceLost()`; Playground then stops and closes the camera, and it can be opened again when it is back.
 
-Live and Single announce the frame buffers of Playground to the producer (`DSAnnounceBuffer`), so the producer receives straight into them. An image in a layout that GraphicsEngine shows unchanged is not copied, also in front of chunk data or as a part of a multipart buffer of such images; everything else is converted. A frame has one block of memory, so an image that arrives together with parts to convert, such as range data, is copied with them unless the buffer has room for their result. A buffer returns to the producer when nobody reads its frame any more. Such a frame says the same as a copied one, incomplete frames included.
+Live and Single announce the frame buffers of Playground to the producer (`DSAnnounceBuffer`), so the producer receives straight into them. A source plane in a layout that GraphicsEngine can interpret directly is retained without a second physical allocation, including multipart images. Other supported presentations are derived separately without changing the original source bytes; unrecognized layouts remain original-only. A fixed frame uses the announced slot when all original and derived spans fit; otherwise the frame uses the existing whole-frame fallback. A buffer returns to the producer when nobody reads its frame any more. Such a frame says the same as a copied one, incomplete frames included.
 
 When the producer has no `DSAnnounceBuffer`, refuses the buffers or needs an alignment above 4096 bytes, the plugin logs the reason and uses the buffers of the producer and the direct frame path when the stream payload size is known: the GenTL buffer is written once into `GraphicsFrameBuilder` memory reserved in place (several builders can be open at a time), and when no memory or lease slot is free the buffer is requeued without copying and the drop is counted by the SDK. Layouts the direct path cannot represent use the owned path.
 

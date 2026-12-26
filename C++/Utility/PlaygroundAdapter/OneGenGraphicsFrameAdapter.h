@@ -98,10 +98,10 @@ struct OneGenConversion {
 
 /** @brief Fits owned PFNC data into @p builder, which must be a fresh builder.
  *
- * Data that exists is always published: unknown formats map to the nearest GraphicsEngine format or
- * to raw Mono8 bytes, short buffers are zero-filled at the declared size, and a bad stride is rewritten
- * row by row. Every anomaly goes to the conversion record. Nothing is published only when no part has
- * any bytes, or a storage request is refused in publish().
+ * Readable original bytes retain their reported source identity and layout. A supported typed view
+ * aliases the original when compatible; conversions produce a distinct derived resource. Unknown
+ * source formats remain original-only. Presentation repair does not modify source bytes. The
+ * conversion record retains observations about the typed presentation and publication.
  *
  * Every resource gets the same capture information: the device time, @p camera, the exposure time when the
  * buffer carries it, and for an incomplete buffer the attributes `incomplete`, `receivedBytes` and
