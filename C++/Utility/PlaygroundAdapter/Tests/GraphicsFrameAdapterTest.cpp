@@ -205,6 +205,47 @@ private:
   return std::move(conversion.frame).value();
 }
 
+class FixedTestSource final : public GraphicsFrameContextSource {
+public:
+  explicit FixedTestSource(std::size_t cap) : storage(cap, 0U), alloc(std::make_shared<Alloc>(storage.data(), cap)) {}
+  std::uint8_t* data() noexcept { return storage.data(); }
+  std::size_t size() const noexcept { return storage.size(); }
+  std::size_t fallbackCalls = 0;
+private:
+  class Ref final : public graphics_frame_detail::GraphicsAllocation {
+  public:
+    Ref(std::byte* p, std::size_t n) noexcept
+        : GraphicsAllocation(p, n, graphics_frame_detail::GraphicsAllocationOrigin::Managed, 0U,
+                             graphics_frame_detail::GraphicsAllocationState::Writable) {}
+    void destroy() noexcept override { delete this; }
+  };
+  class Alloc final : public graphics_frame_detail::GraphicsFrameAllocator {
+  public:
+    Alloc(std::uint8_t* p, std::size_t n) noexcept : ptr(p), len(n) {}
+    GraphicsResult<graphics_frame_detail::GraphicsAllocationSlice> allocate(std::size_t b, std::size_t) noexcept override {
+      if (b > len) return GraphicsFrameError::Capacity;
+      return graphics_frame_detail::GraphicsAllocationSlice{
+          graphics_frame_detail::GraphicsAllocationRef::adoptNew(new Ref(reinterpret_cast<std::byte*>(ptr), len)), 0U, b};
+    }
+    std::uint8_t* ptr;
+    std::size_t len;
+  };
+  GraphicsResult<graphics_frame_detail::GraphicsFrameContext> beginFrame(std::size_t b) noexcept override {
+    return b <= storage.size()
+        ? GraphicsResult<graphics_frame_detail::GraphicsFrameContext>(graphics_frame_detail::GraphicsFrameContext(alloc, pool))
+        : GraphicsResult<graphics_frame_detail::GraphicsFrameContext>(GraphicsFrameError::Capacity);
+  }
+  GraphicsResult<graphics_frame_detail::GraphicsFrameContext> beginFallbackFrame(std::size_t) noexcept override {
+    ++fallbackCalls;
+    return graphics_frame_detail::GraphicsFrameContext::local().withContentPool(pool);
+  }
+  std::shared_ptr<graphics_frame_detail::GraphicsFrameContentPool> contentPool() const noexcept override { return pool; }
+  std::size_t fixedBufferBytes() const noexcept override { return storage.size(); }
+  std::vector<std::uint8_t> storage;
+  std::shared_ptr<Alloc> alloc;
+  std::shared_ptr<graphics_frame_detail::GraphicsFrameContentPool> pool = graphics_frame_detail::GraphicsFrameContentPool::create(4U);
+};
+
 void canonicalSourceAliases()
 {
   onegen::Frame mono;
@@ -258,6 +299,94 @@ void canonicalSourceAliases()
   assert(samplesEqual(view.zValues, std::vector<float>(samples.begin(), samples.end())));
   assert(samplesEqual(view.validMask, std::vector<std::uint8_t>{1,1,1,1}));
   assert(view.rangeField.domain == MeasurementValueDomain::Native);
+  onegen::Frame packed = mono;
+  packed.pixel_format = 0x010c0047U; packed.width = 4U; packed.stride = 6U;
+  packed.reported_layout.format = packed.pixel_format; packed.reported_layout.width = packed.width;
+  packed.reported_layout.x_padding = 0U;
+  packed.payload = {1,2,3,4,5,6,7,8,9,10,11,12};
+  RecordingContextSource packedSource;
+  const auto packedFrame = oneGenGraphicsFrame(packed, 3U, packedSource);
+  assert(packedFrame && packedFrame->sourceComponents().size() == 1U && packedFrame->images().size() == 1U);
+  const auto& packedRaw = packedFrame->sourceComponents().front().payload.partBytes.front();
+  assert(samplesEqual(packedRaw, packed.payload));
+  assert(packedRaw.data() == packedFrame->images().front().payload.pixels.data());
+  assert(packedSource.allocations == 1U);
+
+  onegen::Frame words = mono;
+  words.pixel_format = 0x01100007U; words.stride = 4U;
+  words.reported_layout.format = words.pixel_format; words.reported_layout.x_padding = 0U;
+  words.pixel_endianness = 2U; words.reported_layout.pixel_endianness = 2U;
+  words.payload = {0x12,0x34,0x45,0x67,0x89,0xab,0xcd,0xef};
+  RecordingContextSource wordSource;
+  GraphicsFrameBuilder wordBuilder(wordSource);
+  auto* wordReserve = wordBuilder.reserve(words.payload.size());
+  assert(wordReserve);
+  std::memcpy(wordReserve, words.payload.data(), words.payload.size());
+  assert(!oneGenCanFillDirectFrame(words, {wordReserve, words.payload.size()}));
+  RecordingContextSource fallbackSource;
+  GraphicsFrameBuilder fallbackBuilder(fallbackSource);
+  const auto fallback = oneGenFillBorrowedFrame(fallbackBuilder, words, {wordReserve, words.payload.size()});
+  assert(fallback.frame);
+  const auto wordFrame = fallback.frame.value();
+  assert(wordFrame.sourceComponents().size() == 1U && wordFrame.images().size() == 1U);
+  const auto& rawWords = wordFrame.sourceComponents().front().payload.partBytes.front();
+  const auto& derived = wordFrame.images().front();
+  assert(samplesEqual(rawWords, words.payload));
+  assert(std::equal(words.payload.begin(), words.payload.end(), wordReserve));
+  assert(rawWords.data() != derived.payload.pixels.data());
+  assert(samplesEqual(derived.payload.pixels, std::vector<std::uint8_t>{0x34,0x12,0x67,0x45,0xab,0x89,0xef,0xcd}));
+  assert(derived.descriptor.derivedFromSources.size() == 1U);
+  assert(derived.descriptor.derivedFromSources.front().sourceComponentId
+      == wordFrame.sourceComponents().front().descriptor.id);
+
+  FixedTestSource fixedMono(mono.payload.size());
+  std::memcpy(fixedMono.data(), mono.payload.data(), mono.payload.size());
+  GraphicsFrameBuilder fixedMonoBuilder(fixedMono);
+  const auto fixedMonoResult = oneGenFillFixedFrame(fixedMonoBuilder, mono, fixedMono.data(), fixedMono.size(),
+      {fixedMono.data(), mono.payload.size()});
+  assert(fixedMonoResult.frame && fixedMono.fallbackCalls == 0U);
+  assert(fixedMonoResult.frame.value().sourceComponents().front().payload.partBytes.front().data() == fixedMono.data());
+  assert(fixedMonoResult.frame.value().images().front().payload.pixels.data() == fixedMono.data());
+
+  FixedTestSource fixedWords(words.payload.size());
+  std::memcpy(fixedWords.data(), words.payload.data(), words.payload.size());
+  GraphicsFrameBuilder fixedWordsBuilder(fixedWords);
+  const auto fixedWordsResult = oneGenFillFixedFrame(fixedWordsBuilder, words, fixedWords.data(), fixedWords.size(),
+      {fixedWords.data(), words.payload.size()});
+  assert(fixedWordsResult.frame && fixedWords.fallbackCalls == 1U);
+  const auto& fixedWordFrame = fixedWordsResult.frame.value();
+  assert(fixedWordFrame.sourceComponents().front().payload.partBytes.front().data() != fixedWords.data());
+  assert(samplesEqual(fixedWordFrame.sourceComponents().front().payload.partBytes.front(), words.payload));
+  assert(samplesEqual(fixedWordFrame.images().front().payload.pixels, std::vector<std::uint8_t>{0x34,0x12,0x67,0x45,0xab,0x89,0xef,0xcd}));
+  assert(std::equal(words.payload.begin(), words.payload.end(), fixedWords.data()));
+
+  onegen::Frame proprietary = mono;
+  proprietary.pixel_format = 0x10001080099ULL; proprietary.format_namespace = 1000U;
+  proprietary.reported_layout.format = proprietary.pixel_format;
+  proprietary.reported_layout.format_namespace = proprietary.format_namespace;
+  const auto rawOnly = oneGenGraphicsFrame(proprietary, 5U, ownedSource);
+  assert(rawOnly && rawOnly->sourceComponents().size() == 1U && rawOnly->images().empty());
+  assert(rawOnly->sourceComponents().front().payload.layout.format.code == proprietary.pixel_format);
+  assert(rawOnly->sourceComponents().front().payload.layout.format.namespaceCode == 1000U);
+  assert(samplesEqual(rawOnly->sourceComponents().front().payload.partBytes.front(), proprietary.payload));
+
+  onegen::Frame multi;
+  multi.reported_layout.pixel_endianness = 1U; multi.pixel_endianness = 1U;
+  onegen::Frame::Part part;
+  part.width = mono.width; part.height = mono.height; part.stride = mono.stride;
+  part.data_type = 1U; part.data_format = mono.pixel_format; part.format_namespace = 4U;
+  part.reported_layout = mono.reported_layout; part.reported_layout.source_id = 0U;
+  part.reported_layout.part_type = 1U; part.payload = mono.payload;
+  multi.parts.push_back(part);
+  part.data_format = proprietary.pixel_format; part.format_namespace = 1000U;
+  part.reported_layout.format = proprietary.pixel_format; part.reported_layout.format_namespace = 1000U;
+  part.reported_layout.source_id = 2U;
+  multi.parts.push_back(part);
+  const auto mixed = oneGenGraphicsFrame(multi, 6U, ownedSource);
+  assert(mixed && mixed->sourceComponents().size() == 2U && mixed->images().size() == 1U);
+  assert(mixed->sourceComponents().front().payload.partBytes.front().data() == mixed->images().front().payload.pixels.data());
+  assert(samplesEqual(mixed->sourceComponents().back().payload.partBytes.front(), proprietary.payload));
+
 }
 
 } // namespace
@@ -1647,41 +1776,7 @@ int main(int argc, char** argv)
 
     // Big-endian multi-byte fixed frame converts cleanly via one-copy fallback
     // without touching the fixed buffer bytes.
-    class FixedTestSource final : public GraphicsFrameContextSource {
-    public:
-      explicit FixedTestSource(std::size_t cap) : storage(cap, 0U), alloc(std::make_shared<Alloc>(storage.data(), cap)) {}
-      std::uint8_t* data() noexcept { return storage.data(); }
-      std::size_t size() const noexcept { return storage.size(); }
-    private:
-      class Ref final : public graphics_frame_detail::GraphicsAllocation {
-      public:
-        Ref(std::byte* p, std::size_t n) noexcept
-            : GraphicsAllocation(p, n, graphics_frame_detail::GraphicsAllocationOrigin::Managed, 0U,
-                                 graphics_frame_detail::GraphicsAllocationState::Writable) {}
-        void destroy() noexcept override { delete this; }
-      };
-      class Alloc final : public graphics_frame_detail::GraphicsFrameAllocator {
-      public:
-        Alloc(std::uint8_t* p, std::size_t n) noexcept : ptr(p), len(n) {}
-        GraphicsResult<graphics_frame_detail::GraphicsAllocationSlice> allocate(std::size_t b, std::size_t) noexcept override {
-          if (b > len) return GraphicsFrameError::Capacity;
-          return graphics_frame_detail::GraphicsAllocationSlice{
-              graphics_frame_detail::GraphicsAllocationRef::adoptNew(new Ref(reinterpret_cast<std::byte*>(ptr), len)), 0U, b};
-        }
-        std::uint8_t* ptr;
-        std::size_t len;
-      };
-      GraphicsResult<graphics_frame_detail::GraphicsFrameContext> beginFrame(std::size_t b) noexcept override {
-        return b <= storage.size()
-            ? GraphicsResult<graphics_frame_detail::GraphicsFrameContext>(graphics_frame_detail::GraphicsFrameContext(alloc, pool))
-            : GraphicsResult<graphics_frame_detail::GraphicsFrameContext>(GraphicsFrameError::Capacity);
-      }
-      std::shared_ptr<graphics_frame_detail::GraphicsFrameContentPool> contentPool() const noexcept override { return pool; }
-      std::size_t fixedBufferBytes() const noexcept override { return storage.size(); }
-      std::vector<std::uint8_t> storage;
-      std::shared_ptr<Alloc> alloc;
-      std::shared_ptr<graphics_frame_detail::GraphicsFrameContentPool> pool = graphics_frame_detail::GraphicsFrameContentPool::create(4U);
-    };
+
 
     FixedTestSource beFixed(32U);
     beFixed.data()[0] = 0x12U; beFixed.data()[1] = 0x34U;

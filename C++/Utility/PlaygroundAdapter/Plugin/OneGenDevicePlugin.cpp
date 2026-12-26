@@ -767,11 +767,14 @@ void CameraDevice::onDirectFrame(const producer::SharedFrame& shared)
     auto* slot = static_cast<DirectSlot*>(shared.lease->owner().get());
     if (!slot || !slot->destination) return;
     const Frame& metadata = shared.lease->metadata();
-    if (!oneGenRowsStartAtBytes(metadata, shared.lease->bytes().size()))
+    if (!oneGenCanFillDirectFrame(metadata, shared.lease->bytes()))
     {
-        Frame owned = metadata;
-        owned.payload.assign(shared.lease->bytes().begin(), shared.lease->bytes().end());
-        onOwnedFrame(owned);
+        // The old elastic reservation was opened once, before metadata arrived. Plan
+        // the original and converted resources together in a new frame while the
+        // producer lease still owns the readable input; no staging vector or mutation.
+        GraphicsFrameBuilder builder = frameBuilder();
+        OneGenConversion conversion = oneGenFillBorrowedFrame(builder, metadata, shared.lease->bytes(), camera_);
+        handleConversion(conversion, metadata);
         return;
     }
     OneGenConversion conversion = oneGenFillDirectFrame(

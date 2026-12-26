@@ -117,11 +117,19 @@ struct OneGenConversion {
  */
 [[nodiscard]] bool oneGenRowsStartAtBytes(const onegen::Frame& source, std::size_t bytes) noexcept;
 
+/** True only for a byte-compatible presentation in an already reserved elastic frame. */
+[[nodiscard]] bool oneGenCanFillDirectFrame(const onegen::Frame& source,
+                                            std::span<const std::uint8_t> payload);
+/** Plans a new frame while the caller still owns the immutable producer payload. */
+[[nodiscard]] OneGenConversion oneGenFillBorrowedFrame(
+    GraphicsFrameBuilder& builder, const onegen::Frame& source,
+    std::span<const std::uint8_t> payload, const GraphicsCamera& camera = {});
+
 /** @brief Completes a zero-copy live direct 2D frame from an already-reserved write region.
  *
  * @p reserved is the writable base returned by builder.reserve() for this frame; the producer has
  * already written @p used_bytes transport bytes there. The builder has not added any resource yet, and
- * oneGenRowsStartAtBytes() holds for the image.
+ * oneGenCanFillDirectFrame() holds for the image.
  */
 [[nodiscard]] OneGenConversion oneGenFillDirectFrame(
     GraphicsFrameBuilder& builder, const onegen::Frame& source,
