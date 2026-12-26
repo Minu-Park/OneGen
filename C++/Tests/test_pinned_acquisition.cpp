@@ -1587,6 +1587,133 @@ void owned_repairs_descriptors() {
   }
 }
 
+// A producer that cannot answer BUFFER_INFO_IMAGEPRESENT has not reported an absent image.
+// Acquisition resolves the missing answer only from a bounded descriptor at the image offset
+// or from the complete declared image inside the delivered bytes; a reported absence, an
+// incomplete buffer, a capacity-only count, an offset or a declared size that the delivered
+// bytes (or an overflowing layout) do not hold never resolve it. The owned and direct routes
+// keep the same metadata and payload, and the in-place route cuts out the same image.
+void missing_image_present_resolution() {
+  Fixture fixture;
+  const auto refuse_image_present = [&] {
+    BufferInfoOverride value;
+    value.result = GenTL::GC_ERR_NOT_IMPLEMENTED;
+    value.type = GenTL::INFO_DATATYPE_UNKNOWN;
+    value.size = 0;
+    fixture.state.buffer_info_overrides[static_cast<int>(GenTL::BUFFER_INFO_IMAGEPRESENT)] = value;
+  };
+  const auto chunk_input = [] {
+    auto input = make_buffer(4, 2, 0, mono8);
+    input.payload_type = GenTL::PAYLOAD_TYPE_CHUNK_DATA;
+    input.transport.resize(10);
+    fill_transport(input.transport);
+    input.size_filled = 10;
+    input.data_size = 10;
+    input.capacity = 10;
+    return input;
+  };
+  const auto with_descriptor = [&](FakeBuffer input) {
+    input.contains_chunk_data = true;
+    input.chunks.push_back({0, 0, 8});
+    input.chunks.push_back({17, 8, 2});
+    return input;
+  };
+  const auto check = [&](const FakeBuffer& input, const bool missing,
+                         const bool present, const std::size_t payload) {
+    reset_fake(fixture, input);
+    if (missing) refuse_image_present();
+    const auto owned = onegen::detail::grab_owned(fixture.context, 100);
+    assert(fixture.state.queue_count == 1);
+    assert(owned.buffer_info.image_present == present);
+    assert(owned.payload.size() == payload);
+
+    reset_fake(fixture, input);
+    if (missing) refuse_image_present();
+    std::vector<std::uint8_t> backing(64, guard_byte);
+    auto destination = std::span<std::uint8_t>(backing).subspan(16, 32);
+    const auto direct = onegen::detail::acquire_into_or_owned(fixture.context, 100, {destination});
+    assert(fixture.state.queue_count == 1);
+    assert(direct.status == onegen::detail::DirectStatus::OwnedFallback);
+    assert(direct.reason == onegen::detail::FallbackReason::NonImagePayload);
+    assert(same_frame(owned, direct.frame));
+    assert(std::all_of(backing.begin(), backing.end(),
+                       [](std::uint8_t b) { return b == guard_byte; }));
+  };
+
+  check(with_descriptor(chunk_input()), true, true, 8);
+  check(chunk_input(), true, true, 8);
+  {
+    auto input = with_descriptor(chunk_input());
+    input.image_present = false;
+    check(input, false, false, 10);
+  }
+  {
+    auto input = with_descriptor(chunk_input());
+    input.incomplete = true;
+    check(input, true, false, 10);
+  }
+  {
+    auto input = chunk_input();
+    input.size_filled = 0;
+    input.data_size = 0;
+    check(input, true, false, 10);
+  }
+  {
+    auto input = chunk_input();
+    input.image_offset = 11;
+    check(input, true, false, 10);
+  }
+  {
+    FakeBuffer input;
+    input.width = 4;
+    input.height = 2;
+    input.xpadding = (std::numeric_limits<std::size_t>::max)() - 4;
+    input.pixel_format = mono8;
+    input.payload_type = GenTL::PAYLOAD_TYPE_CHUNK_DATA;
+    input.image_present = true;
+    input.size_filled = 10;
+    input.capacity = 10;
+    input.data_size = 10;
+    input.transport.assign(10, 1);
+    fill_transport(input.transport);
+    check(input, true, false, 10);
+  }
+  {
+    auto input = with_descriptor(chunk_input());
+    input.chunks[0].length = 4;
+    input.chunks[1] = {17, 4, 1};
+    input.size_filled = 5;
+    input.data_size = 5;
+    input.capacity = 5;
+    input.transport.resize(5);
+    check(input, true, false, 5);
+  }
+  {
+    auto input = with_descriptor(chunk_input());
+    input.chunks[0].length = 99;
+    input.size_filled = 5;
+    input.data_size = 5;
+    input.capacity = 5;
+    input.transport.resize(5);
+    check(input, true, false, 5);
+  }
+
+  {
+    reset_fake(fixture, with_descriptor(chunk_input()));
+    refuse_image_present();
+    onegen::Frame scratch;
+    onegen::detail::with_pinned_buffer(
+        fixture.context, 100, onegen::detail::PinnedExtraction::InPlace, scratch,
+        [](onegen::detail::PinnedBuffer& buffer) {
+          assert(buffer.metadata().buffer_info.image_present);
+          assert(buffer.metadata().chunks.empty());
+          const auto payload = onegen::single_payload(buffer.metadata(), buffer.transport());
+          assert(payload.size() == 8);
+        });
+    assert(fixture.state.queue_count == 1);
+  }
+}
+
 // T20
 void direct_run_step_order_and_cancel() {
   Fixture fixture;
@@ -1941,6 +2068,7 @@ int main() {
   direct_capacity_keeps_guard();
   direct_malformed_falls_back_to_owned();
   owned_repairs_descriptors();
+  missing_image_present_resolution();
   direct_run_step_order_and_cancel();
   direct_no_intermediate_allocation();
   direct_timeout_cancels_once();

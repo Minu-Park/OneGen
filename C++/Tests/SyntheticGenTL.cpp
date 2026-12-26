@@ -53,6 +53,9 @@ enum class Scenario {
   M15,
   M16,
   PlanarPartial,
+  ChunkImageDescriptor,
+  ChunkImageDeclared,
+  ChunkNoImage,
 };
 
 Scenario loadScenario() {
@@ -76,6 +79,9 @@ Scenario loadScenario() {
   if (name == "M15") return Scenario::M15;
   if (name == "M16") return Scenario::M16;
   if (name == "PlanarPartial") return Scenario::PlanarPartial;
+  if (name == "ChunkImageDescriptor") return Scenario::ChunkImageDescriptor;
+  if (name == "ChunkImageDeclared") return Scenario::ChunkImageDeclared;
+  if (name == "ChunkNoImage") return Scenario::ChunkNoImage;
   return Scenario::Default;
 }
 
@@ -200,6 +206,7 @@ struct BufferData {
   std::int32_t pixel_endianness = 0;
   bool incomplete = false;
   bool image_present = true;
+  bool image_present_available = true;
   bool contains_chunk = false;
   bool data_larger_than_buffer = false;
   std::vector<ChunkData> chunks;
@@ -818,6 +825,7 @@ void resetFrame(BufferData& buffer) {
   buffer.pixel_endianness = 0;
   buffer.incomplete = false;
   buffer.image_present = true;
+  buffer.image_present_available = true;
   buffer.contains_chunk = false;
   buffer.data_larger_than_buffer = false;
   buffer.chunks.clear();
@@ -1014,6 +1022,32 @@ void fillFrame(BufferData& buffer, std::uint64_t frame, std::uint32_t device = 0
       b.data_format = 0x010800b0;
       buffer.parts = {image, a, b};
       buffer.image_present = false;
+      break;
+    }
+    case Scenario::ChunkImageDescriptor: {
+      // Chunk payload whose producer cannot answer BUFFER_INFO_IMAGEPRESENT; its chunk
+      // descriptor at the image offset bounds the complete 64x4 Mono8 image, then a chunk.
+      base(64, 4, mono8, PAYLOAD_TYPE_CHUNK_DATA, 264, 264);
+      buffer.image_present_available = false;
+      buffer.contains_chunk = true;
+      buffer.chunks.push_back({0, 0, 256});
+      buffer.chunks.push_back({0xE1, 256, 8});
+      break;
+    }
+    case Scenario::ChunkImageDeclared: {
+      // The same missing answer, but no chunk descriptor: the delivered bytes hold the
+      // complete declared image and eight trailing bytes of undetectable chunk data.
+      base(64, 4, mono8, PAYLOAD_TYPE_CHUNK_DATA, 264, 264);
+      buffer.image_present_available = false;
+      break;
+    }
+    case Scenario::ChunkNoImage: {
+      // The producer answers that the chunk payload holds no image, descriptor notwithstanding.
+      base(64, 4, mono8, PAYLOAD_TYPE_CHUNK_DATA, 264, 264);
+      buffer.image_present = false;
+      buffer.contains_chunk = true;
+      buffer.chunks.push_back({0, 0, 256});
+      buffer.chunks.push_back({0xE1, 256, 8});
       break;
     }
     default:
@@ -2005,7 +2039,10 @@ TEST_EXPORT GC_ERROR GC_CALLTYPE DSGetBufferInfo(DS_HANDLE stream, BUFFER_HANDLE
       return value.frame_id_available
           ? give(type, out, size, INFO_DATATYPE_UINT64, value.frame_id)
           : GC_ERR_NOT_IMPLEMENTED;
-    case BUFFER_INFO_IMAGEPRESENT: return give(type, out, size, INFO_DATATYPE_BOOL8, b8(value.image_present));
+    case BUFFER_INFO_IMAGEPRESENT:
+      return value.image_present_available
+          ? give(type, out, size, INFO_DATATYPE_BOOL8, b8(value.image_present))
+          : GC_ERR_NOT_IMPLEMENTED;
     case BUFFER_INFO_IMAGEOFFSET: return give(type, out, size, INFO_DATATYPE_SIZET, value.image_offset);
     case BUFFER_INFO_PAYLOADTYPE: return give(type, out, size, INFO_DATATYPE_SIZET, static_cast<std::size_t>(value.payload_type));
     case BUFFER_INFO_PIXELFORMAT: return give(type, out, size, INFO_DATATYPE_UINT64, value.pixel_format);

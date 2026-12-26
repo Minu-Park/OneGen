@@ -179,7 +179,7 @@ if(ONEGEN_BUILD_TESTS)
   add_executable(test_capture_facts Tests/test_capture_facts.cpp)
   target_link_libraries(test_capture_facts PRIVATE OneGen::Producer)
   add_dependencies(test_capture_facts SyntheticGenTL)
-  foreach(_scenario M8 M16)
+  foreach(_scenario M8 M16 ChunkImageDescriptor ChunkImageDeclared ChunkNoImage)
     add_test(NAME test_capture_facts_${_scenario} COMMAND test_capture_facts
       $<TARGET_FILE:SyntheticGenTL> ${_scenario})
   endforeach()
@@ -191,7 +191,8 @@ if(ONEGEN_BUILD_TESTS)
   endforeach()
   set_tests_properties(test_producer PROPERTIES TIMEOUT 300)
   set_tests_properties(test_acquisition_stop test_camera_lost test_stream_selection test_fixed_buffers
-    test_capture_facts_M8 test_capture_facts_M16 PROPERTIES TIMEOUT 60)
+    test_capture_facts_M8 test_capture_facts_M16 test_capture_facts_ChunkImageDescriptor
+    test_capture_facts_ChunkImageDeclared test_capture_facts_ChunkNoImage PROPERTIES TIMEOUT 60)
   if(MSVC)
     foreach(_variant 1 2)
       add_library(ConflictDependency${_variant} SHARED Tests/ConflictDependency.cpp)
@@ -219,7 +220,9 @@ if(ONEGEN_BUILD_TESTS)
 
   if(ONEGEN_GENICAM_RUNTIME_FILES)
     set_tests_properties(test_producer test_acquisition_stop test_camera_lost test_stream_selection
-      test_fixed_buffers test_capture_facts_M8 test_capture_facts_M16 PROPERTIES ENVIRONMENT_MODIFICATION
+      test_fixed_buffers test_capture_facts_M8 test_capture_facts_M16
+      test_capture_facts_ChunkImageDescriptor test_capture_facts_ChunkImageDeclared
+      test_capture_facts_ChunkNoImage PROPERTIES ENVIRONMENT_MODIFICATION
       "PATH=path_list_prepend:${_onegen_core_runtime_dir}")
   endif()
 endif()

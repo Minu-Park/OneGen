@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep the image of a chunk payload when the producer cannot answer `BUFFER_INFO_IMAGEPRESENT`, as the pylon GEV producer does not: acquisition distinguishes a missing answer from a reported absence and resolves only the missing one from a bounded chunk descriptor at the image offset or the complete declared image inside the delivered bytes, never from buffer capacity alone and never for an incomplete buffer, on the owned, direct and in-place routes. A payload that reports no image is still rejected. Synthetic-producer tests cover both outcomes; checking a real camera in chunk mode with both the pylon GEV and Gigelink producers remains pending.
+
 - Let the producer receive Live images straight into Playground's frame memory, so an image that needs no conversion is not copied any more. Producers that do not accept foreign buffers work as before, and the log says why frames are copied.
 
 - Show GigE `Packed` images of an odd width with all their rows and without a shift. Their rows follow each other inside a byte, and producers report fewer rows than they deliver.

@@ -1,5 +1,8 @@
 // What acquisition keeps about the capture of a buffer, against the synthetic GenTL producer.
-// Usage: test_capture_facts <SyntheticGenTL.cti> <M8: incomplete | M16: exposure chunk>
+// Usage: test_capture_facts <SyntheticGenTL.cti>
+//   <M8: incomplete | M16: exposure chunk | ChunkImageDescriptor: chunk payload, image-present
+//    answer missing, bounded descriptor | ChunkImageDeclared: answer missing, declared image |
+//    ChunkNoImage: chunk payload reported without an image>
 #include "Internal/FixedBufferSink.h"
 #include "ProducerCoordinator.h"
 
@@ -83,6 +86,19 @@ int main(int argc, char** argv) {
       assert(frame.buffer_info.incomplete && !frame.exposure_time_us);
       assert(frame.buffer_info.size_filled == 128 && frame.buffer_info.data_size == 256);
       assert(frame.height == 4);
+    } else if (scenario == "ChunkNoImage") {
+      // A reported absence stays an absence: no image is cut out of the chunk payload.
+      assert(frame.payload_type == 4 && !frame.buffer_info.image_present && !frame.buffer_info.incomplete);
+      assert(frame.width == 64 && frame.height == 4);
+      assert(frame.chunks.size() == (in_place ? 0U : 2U));
+      assert(in_place ? frame.payload.empty() : frame.payload.size() == 264U);
+    } else if (scenario == "ChunkImageDescriptor" || scenario == "ChunkImageDeclared") {
+      // The producer did not answer whether an image is present; the delivered bytes show one.
+      assert(frame.payload_type == 4 && frame.buffer_info.image_present && !frame.buffer_info.incomplete);
+      assert(frame.width == 64 && frame.height == 4);
+      assert(frame.chunks.size()
+          == (in_place ? 0U : scenario == "ChunkImageDescriptor" ? 2U : 0U));
+      assert(in_place ? frame.payload.empty() : frame.payload.size() == 256U);
     } else {
       assert(!frame.buffer_info.incomplete && frame.chunks.size() == (in_place ? 0U : 1U));
       // Each buffer states its own exposure, so none may keep that of an earlier one.

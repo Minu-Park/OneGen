@@ -1390,13 +1390,22 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
   f.buffer_info.delivered_image_height = static_cast<std::uint32_t>(
       u64(GenTL::BUFFER_INFO_DELIVERED_IMAGEHEIGHT));
   f.buffer_info.incomplete = u64(GenTL::BUFFER_INFO_IS_INCOMPLETE) != 0;
-  f.buffer_info.image_present = u64(GenTL::BUFFER_INFO_IMAGEPRESENT) != 0;
+  // A producer that cannot answer has not reported an absent image; keep the two apart until
+  // the delivered bytes themselves settle it below.
+  const auto image_present = generic_optional_buffer_info(context.gentl, context.stream,
+                                                          data.BufferHandle,
+                                                          GenTL::BUFFER_INFO_IMAGEPRESENT);
+  const bool image_present_missing = !image_present.has_value();
+  f.buffer_info.image_present = image_present.value_or(0) != 0;
   f.buffer_info.contains_chunk_data = u64(GenTL::BUFFER_INFO_CONTAINS_CHUNKDATA) != 0;
 
   auto* base = reinterpret_cast<const std::uint8_t*>(static_cast<uintptr_t>(u64(GenTL::BUFFER_INFO_BASE)));
   const auto capacity = f.buffer_info.capacity;
   size_t filled = f.buffer_info.size_filled;
   if (filled == 0) filled = f.buffer_info.data_size;
+  // Only a reported delivered count is evidence about delivered bytes; the capacity fallback
+  // below merely names the announced storage.
+  const bool delivered_known = filled != 0;
   if (filled == 0 && (f.buffer_info.contains_chunk_data || f.buffer_info.incomplete))
     throw Error("grab: delivered byte count is unavailable for chunk or incomplete data");
   if (filled == 0) filled = capacity;
@@ -1491,6 +1500,8 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
   }
 
   std::vector<PinnedPart> part_spans;
+  // Longest kept chunk descriptor at the image offset, bounded by the delivered data; zero when none.
+  std::size_t image_descriptor_bytes = 0;
   bool borrowable = false;
   if (extraction == PinnedExtraction::BorrowedImageOnly
       || extraction == PinnedExtraction::DirectOrOwned) {
@@ -1546,6 +1557,9 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
           for (std::size_t index = 0; index < chunk_count; ++index) {
             const auto start = static_cast<std::size_t>(chunks[index].ChunkOffset);
             if (start < f.buffer_info.image_offset) continue;
+            if (start == f.buffer_info.image_offset && chunks[index].ChunkLength)
+              image_descriptor_bytes = (std::max)(image_descriptor_bytes,
+                  static_cast<std::size_t>(chunks[index].ChunkLength));
             const auto end = start == f.buffer_info.image_offset ? start + chunks[index].ChunkLength : start;
             auto& image_end = f.buffer_info.image_end;
             image_end = image_end ? (std::min)(image_end, end) : end;
@@ -1670,6 +1684,50 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
   if (!padding && !f.buffer_info.incomplete && f.height < declared_height && image_end > image_offset
       && rounded_delivered_height(f.pixel_format, f.width, declared_height, f.height, image_end - image_offset))
     f.height = declared_height;
+
+  // Settle a missing BUFFER_INFO_IMAGEPRESENT answer for a chunk payload from the delivered bytes
+  // alone: a bounded descriptor at the image offset, or the complete declared image inside them.
+  // An incomplete buffer, an overflowing layout, an offset past the delivered data and an
+  // announced capacity without a delivered count never settle it; a reported absence does not
+  // reach this resolution at all.
+  if (image_present_missing && f.payload_type == GenTL::PAYLOAD_TYPE_CHUNK_DATA
+      && !f.buffer_info.incomplete && delivered_known) {
+    std::size_t declared_bytes = 0;
+    bool declared_known = false;
+    bool declared_overflow = false;
+    if (f.stride && f.height) {
+      if (f.height > (std::numeric_limits<std::size_t>::max)() / f.stride) {
+        declared_overflow = true;
+      } else {
+        declared_bytes = f.stride * f.height;
+        declared_known = true;
+        if (layout.planar && layout.components) {
+          if (declared_bytes > (std::numeric_limits<std::size_t>::max)() / layout.components) {
+            declared_overflow = true;
+            declared_known = false;
+          } else {
+            declared_bytes *= layout.components;
+          }
+        }
+        if (declared_known && !padding) {
+          // Rows that follow each other inside a byte hold fewer bytes than stride * height.
+          const auto continuous = continuous_image_bytes(f.pixel_format, f.width, f.height);
+          const auto bits = pixel_layout(f.pixel_format).bits_per_pixel;
+          if (continuous && bits && f.width <= ((std::numeric_limits<std::size_t>::max)() - 7U) / bits
+              && f.stride == (static_cast<std::size_t>(f.width) * bits + 7U) / 8U
+              && continuous <= declared_bytes)
+            declared_bytes = static_cast<std::size_t>(continuous);
+        }
+      }
+    }
+    const auto offset = f.buffer_info.image_offset;
+    const bool fits_delivered = declared_known && offset <= filled
+        && declared_bytes <= filled - offset;
+    const bool described = !declared_overflow && image_descriptor_bytes && offset <= filled
+        && image_descriptor_bytes <= filled - offset
+        && (!declared_known || image_descriptor_bytes >= declared_bytes);
+    if (fits_delivered || described) f.buffer_info.image_present = true;
+  }
 
   const std::span<const std::uint8_t> transport_span(base, filled);
   const std::span<const PinnedPart> parts_span(part_spans);

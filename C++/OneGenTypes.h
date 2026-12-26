@@ -114,6 +114,7 @@ struct Frame {
     /** Transport offset at which a chunk descriptor ends the image; zero when none does. */
     std::size_t image_end = 0;
     bool incomplete = false;
+    /** Reported image presence; a missing producer answer is settled by acquisition from the delivered bytes. */
     bool image_present = false;
     bool contains_chunk_data = false;
     /** Transport descriptors the producer reported that acquisition repaired instead of rejecting. */

@@ -29,6 +29,9 @@ EXPECTED_COMMON_TESTS = {
     "test_fixed_buffers",
     "test_capture_facts_M8",
     "test_capture_facts_M16",
+    "test_capture_facts_ChunkImageDescriptor",
+    "test_capture_facts_ChunkImageDeclared",
+    "test_capture_facts_ChunkNoImage",
     "test_logging",
 }
 EXPECTED_WINDOWS_EXTRA_TESTS = {
