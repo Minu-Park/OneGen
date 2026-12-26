@@ -1408,11 +1408,14 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
   }
   f.width = static_cast<std::uint32_t>(u64(GenTL::BUFFER_INFO_WIDTH));
   f.height = static_cast<std::uint32_t>(u64(GenTL::BUFFER_INFO_HEIGHT));
+  f.pixel_format = u64(GenTL::BUFFER_INFO_PIXELFORMAT);
   const auto delivered_height = f.buffer_info.delivered_image_height;
   // An incomplete buffer keeps its declared height: the adapter copies the bytes that exist and zero-fills
   // the missing tail, so the lost part is visible. The delivered height stays in buffer_info.
-  if (delivered_height && !f.buffer_info.incomplete) f.height = delivered_height;
-  f.pixel_format = u64(GenTL::BUFFER_INFO_PIXELFORMAT);
+  if (delivered_height && !f.buffer_info.incomplete
+      && !rounded_delivered_height(f.pixel_format, f.width, f.height, delivered_height,
+                                   filled - (std::min)(f.buffer_info.image_offset, filled)))
+    f.height = delivered_height;
   f.payload_type = u64(GenTL::BUFFER_INFO_PAYLOADTYPE);
   f.format_namespace = u64(GenTL::BUFFER_INFO_PIXELFORMAT_NAMESPACE);
   f.pixel_endianness = static_cast<std::uint32_t>(u64(GenTL::BUFFER_INFO_PIXEL_ENDIANNESS));
@@ -1542,6 +1545,13 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
             chunks[kept++] = chunks[index];
           }
           chunk_count = kept;
+          for (std::size_t index = 0; index < chunk_count; ++index) {
+            const auto start = static_cast<std::size_t>(chunks[index].ChunkOffset);
+            if (start < f.buffer_info.image_offset) continue;
+            const auto end = start == f.buffer_info.image_offset ? start + chunks[index].ChunkLength : start;
+            auto& image_end = f.buffer_info.image_end;
+            image_end = image_end ? (std::min)(image_end, end) : end;
+          }
           for (std::size_t index = 0; extraction != PinnedExtraction::InPlace && index < chunk_count; ++index) {
             const auto& chunk = chunks[index];
             Frame::Chunk owned;
@@ -1612,11 +1622,13 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
             static_cast<uintptr_t>(info(GenTL::BUFFER_PART_INFO_BASE)));
         const auto part_size = static_cast<std::size_t>(info(GenTL::BUFFER_PART_INFO_DATA_SIZE));
         part.width = static_cast<std::uint32_t>(info(GenTL::BUFFER_PART_INFO_WIDTH));
-        part.height = static_cast<std::uint32_t>(info(GenTL::BUFFER_PART_INFO_DELIVERED_IMAGEHEIGHT));
-        if (!part.height)
-          part.height = static_cast<std::uint32_t>(info(GenTL::BUFFER_PART_INFO_HEIGHT));
         part.data_type = info(GenTL::BUFFER_PART_INFO_DATA_TYPE);
         part.data_format = info(GenTL::BUFFER_PART_INFO_DATA_FORMAT);
+        const auto delivered_rows = static_cast<std::uint32_t>(info(GenTL::BUFFER_PART_INFO_DELIVERED_IMAGEHEIGHT));
+        part.height = static_cast<std::uint32_t>(info(GenTL::BUFFER_PART_INFO_HEIGHT));
+        if (delivered_rows
+            && !rounded_delivered_height(part.data_format, part.width, part.height, delivered_rows, part_size))
+          part.height = delivered_rows;
         part.format_namespace = info(GenTL::BUFFER_PART_INFO_DATA_FORMAT_NAMESPACE);
         part.source_id = info(GenTL::BUFFER_PART_INFO_SOURCE_ID);
         part.region_id = info(GenTL::BUFFER_PART_INFO_REGION_ID);

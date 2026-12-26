@@ -661,6 +661,47 @@ void owned_parity_parts_and_chunks() {
   }
 }
 
+// Producers divide the bytes of an image by whole bytes for each row. Eight rows of five 12-bit samples that follow
+// each other take 60 bytes, so such a producer reports seven rows of eight bytes.
+void rows_that_share_bytes_keep_their_height() {
+  constexpr std::uint64_t mono12_packed = 0x010c0006;
+  const auto grab = [](FakeBuffer input) {
+    Fixture fixture;
+    reset_fake(fixture, std::move(input));
+    return onegen::detail::grab_owned(fixture.context, 100);
+  };
+  const auto image = [&](const std::size_t filled, const std::uint32_t delivered) {
+    auto input = make_buffer(5, 8, 0, mono12_packed);
+    input.transport.resize(filled);
+    input.capacity = input.size_filled = input.data_size = filled;
+    input.delivered_height = delivered;
+    return input;
+  };
+  const auto whole = grab(image(60, 7));
+  assert(whole.height == 8 && whole.stride == 8 && whole.payload.size() == 60);
+  assert(whole.buffer_info.delivered_image_height == 7);
+  const auto padded = grab(image(64, 8));
+  assert(padded.height == 8 && padded.payload.size() == 64);
+  // A camera that really ends the image early keeps the smaller height.
+  const auto partial = grab(image(30, 3));
+  assert(partial.height == 3);
+
+  // Chunks behind the image, with and without a descriptor for the image itself.
+  for (const bool described : {true, false}) {
+    auto input = image(78, 7);
+    input.contains_chunk_data = true;
+    if (described) input.chunks.push_back({1, 0, 60});
+    input.chunks.push_back({17, described ? std::size_t{68} : std::size_t{60}, 2});
+    const auto chunked = grab(std::move(input));
+    assert(chunked.height == 8 && chunked.payload.size() == 60);
+  }
+
+  auto parts = image(60, 0);
+  parts.parts.push_back({0, 60, 5, 8, 7, GenTL::PART_DATATYPE_2D_IMAGE, mono12_packed, 0, 0, 0, 0, 0});
+  const auto part = grab(std::move(parts));
+  assert(part.parts.size() == 1 && part.parts[0].height == 8 && part.parts[0].payload.size() == 60);
+}
+
 // T3
 void borrowed_matches_owned() {
   for (const auto format : {mono8, bayer_rg8}) {
@@ -1860,6 +1901,7 @@ int main() {
   capture_identity_presence_and_zero();
   capture_metadata_requires_exact_numeric_facts();
   owned_parity_parts_and_chunks();
+  rows_that_share_bytes_keep_their_height();
   borrowed_matches_owned();
   view_not_retained();
   no_intermediate_image_allocation();

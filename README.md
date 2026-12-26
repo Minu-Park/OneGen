@@ -102,7 +102,7 @@ device-family profile before removing their SDK paths.
 | Existing module capability | GenICam replacement in OneGen | Status |
 | --- | --- | --- |
 | Camera discovery, connection, feature tree, Single/Live/Stop | GenTL system/interface/device/stream plus remote GenApi | Implemented |
-| Camera 2D image delivery | PFNC image payload, standard GenTL JPEG payload, and owned buffer copy | Implemented; unpacked multi-byte pixels convert both byte orders; packed `p` stays LSB-first and GigE `Packed` 10/12-bit samples keep their own layout, both without unpacking; `p` rows that start inside a byte are rewritten to start on one |
+| Camera 2D image delivery | PFNC image payload, standard GenTL JPEG payload, and owned buffer copy | Implemented; unpacked multi-byte pixels convert both byte orders; packed `p` stays LSB-first and GigE `Packed` 10/12-bit samples keep their own layout, both without unpacking; rows that start inside a byte are rewritten to start on one |
 | Camera multipart XYZ, intensity, confidence | GenTL parts plus PFNC and SFNC Scan3d metadata | Implemented for unpacked/packed C/AC/ABC, 64f, disparity, RectifiedAC, and spherical/cylindrical reconstruction |
 | Camera stereo DisparityC | SFNC baseline, focal length, and optional principal-point reconstruction | Implemented; hardware pending |
 | Camera GenDC | GenDC descriptor parsing | Pending payload evidence |
@@ -175,7 +175,7 @@ including in delivered frames; a descriptor outside the delivered bytes is skipp
 recorded in `Frame::BufferInfo::repaired` without removing the image. A buffer whose
 announced data exceeds its storage is cut at the storage end, a part that reaches past the
 delivered bytes keeps only the bytes that exist, and an image layout larger than the
-delivered bytes keeps the delivered prefix for the adapter to zero-fill. An incomplete buffer keeps its declared height instead of shrinking to the complete rows, so the lost tail is zero-filled and counted as truncation. A missing storage
+delivered bytes keeps the delivered prefix for the adapter to zero-fill. An incomplete buffer keeps its declared height instead of shrinking to the complete rows, so the lost tail is zero-filled and counted as truncation. The declared height also stays when samples that share bytes follow each other across the rows and all of them arrived: a producer that divides their bytes by whole bytes for each row reports fewer rows than it delivered. A missing storage
 pointer is an SDK failure and still fails the acquisition. Chunk-only and other non-image payloads retain
 their raw bytes but are not interpreted as images by the graphics adapter.
 Chunk geometry is read while attached to the GenApi node map; the only decoded

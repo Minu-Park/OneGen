@@ -132,6 +132,12 @@ bool isBitStream(const GraphicsImagePixelFormat format, const GraphicsImagePacki
   return packing == GraphicsImagePacking::Packed && bits > 8U && bits < 16U;
 }
 
+/** True for samples that share bytes, so that the end of a row may lie inside a byte. */
+bool samplesShareBytes(const GraphicsImagePixelFormat format, const GraphicsImagePacking packing) noexcept
+{
+  return packing == GraphicsImagePacking::PackedPairs || isBitStream(format, packing);
+}
+
 /** Where a row of an image starts. */
 enum class RowStart
 {
@@ -141,14 +147,14 @@ enum class RowStart
 };
 
 /**
- * PFNC (section 6.7) allows both for samples of 10, 12 and 14 bits, and no GenTL value names the choice. The size of
+ * PFNC (section 6.7) allows both for samples that share bytes, and no GenTL value names the choice. The size of
  * the image does: padding each row up to a byte takes more bytes, except for two or three rows, where the bits that
  * are left over may fit into the last byte.
  */
 RowStart rowStart(const GraphicsImagePixelFormat format, const GraphicsImagePacking packing, const std::size_t width,
                   const std::size_t height, const std::size_t stride, const std::size_t available) noexcept
 {
-  if (!isBitStream(format, packing) || height < 2U) return RowStart::Byte;
+  if (!samplesShareBytes(format, packing) || height < 2U) return RowStart::Byte;
   const auto rowBits = std::uint64_t{width}
       * static_cast<unsigned>(GraphicsImageValidation::storedBitsPerPixel(format, packing));
   const auto rowBytes = (rowBits + 7U) / 8U;
@@ -1405,9 +1411,39 @@ void describeCapture(GraphicsCaptureInfo& capture, const onegen::Frame& source, 
     capture.attributes.setInteger("expectedBytes", static_cast<std::int64_t>(buffer.data_size), "B");
 }
 
+/**
+ * Writes rows of GigE Vision "Packed" samples that follow each other as rows that start with a new pair. The outer
+ * bytes of a pair hold the high bits of its two samples, the halves of the middle one their low bits. The width is
+ * odd, since other rows end with a whole pair.
+ */
+void writeContinuousPairs(std::uint8_t* target, const PlannedImageSpec& spec) noexcept
+{
+  const std::size_t pairs = spec.width / 2U;
+  for (std::size_t row = 0; row < spec.height; ++row) {
+    auto* bytes = target + row * spec.stride;
+    const auto first = row * spec.width;
+    const auto* pair = spec.data + first / 2U * 3U;
+    if (first % 2U == 0U) {
+      std::memcpy(bytes, pair, pairs * 3U + 1U);
+      bytes[pairs * 3U + 1U] = pair[pairs * 3U + 1U] & 0x0FU;
+    } else {
+      // The row starts with the second sample of a pair, so each pair of it takes a half of two others.
+      for (std::size_t index = 0; index < pairs; ++index, bytes += 3, pair += 3) {
+        bytes[0] = pair[2];
+        bytes[1] = static_cast<std::uint8_t>(pair[1] >> 4U | (pair[4] & 0x0FU) << 4U);
+        bytes[2] = pair[3];
+      }
+      bytes[0] = pair[2];
+      bytes[1] = pair[1] >> 4U;
+    }
+    std::memset(target + row * spec.stride + spec.minimum, 0, spec.stride - spec.minimum);
+  }
+}
+
 /** Writes rows whose first bit follows the last bit of the row before as rows that start at a byte. */
 void writeContinuousRows(std::uint8_t* target, const PlannedImageSpec& spec) noexcept
 {
+  if (spec.packing == GraphicsImagePacking::PackedPairs) return writeContinuousPairs(target, spec);
   const std::uint64_t rowBits = std::uint64_t{spec.width}
       * static_cast<unsigned>(GraphicsImageValidation::storedBitsPerPixel(spec.format, spec.packing));
   for (std::uint64_t row = 0; row < spec.height; ++row) {
@@ -2070,7 +2106,7 @@ bool oneGenRowsStartAtBytes(const onegen::Frame& source, const std::size_t bytes
   if (source.payload_type == kPayloadJpeg) return true;
   const auto format = pixelFormat(source.pixel_format);
   const auto packing = packingOf(source.pixel_format);
-  if (source.width > kIntMax || !isBitStream(format, packing)) return true;
+  if (source.width > kIntMax || !samplesShareBytes(format, packing)) return true;
   const auto stride = source.stride ? static_cast<std::size_t>(source.stride)
       : GraphicsImageValidation::minimumRowBytes(format, packing, static_cast<int>(source.width));
   return rowStart(format, packing, source.width, source.height, stride, bytes) == RowStart::Byte;

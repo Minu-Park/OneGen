@@ -1790,19 +1790,30 @@ int main()
     {
       std::uint64_t pfnc;
       unsigned bits;    // Of one sample.
-      unsigned samples; // In one of the three pixels of a row.
+      unsigned samples; // In one pixel.
       std::size_t count = 5U; // Enough rows that the missing bits make the buffer shorter.
+      std::size_t width = 3U;
+      bool pairs = false; // GigE Vision "Packed": the outer bytes of a pair hold the high bits of its samples.
     };
     // Two or three rows of three Mono10p samples take the same size either way. Neither is shown as the other:
     // the frame keeps the bytes and says that the row layout is not known.
     for (const auto& rows : {Rows{0x010c0047, 12U, 1U}, Rows{0x010a0046, 10U, 1U}, Rows{0x010e0104, 14U, 1U},
                              Rows{0x021400a8, 10U, 2U}, Rows{0x021800ac, 12U, 2U}, Rows{0x010a0046, 10U, 1U, 1U},
-                             Rows{0x010a0046, 10U, 1U, 2U}, Rows{0x010a0046, 10U, 1U, 3U}}) {
-      const std::size_t rowSamples = 3U * rows.samples;
+                             Rows{0x010a0046, 10U, 1U, 2U}, Rows{0x010a0046, 10U, 1U, 3U},
+                             Rows{0x010c0006, 12U, 1U, 5U, 7U, true}, Rows{0x010c002b, 12U, 1U, 2U, 7U, true},
+                             Rows{0x010c0004, 12U, 1U, 3U, 1U, true}, Rows{0x010c0006, 12U, 1U, 5U, 8U, true}}) {
+      const std::size_t rowSamples = rows.width * rows.samples;
       const std::size_t rowBits = rowSamples * rows.bits;
       const std::size_t rowBytes = (rowBits + 7U) / 8U;
       const auto put = [&](std::uint8_t* const bytes, const std::size_t bit, const std::size_t sample) {
         const auto value = static_cast<unsigned>(0x29A3U + 0x111U * sample);
+        if (rows.pairs) {
+          auto* const pair = bytes + bit / 24U * 3U;
+          const bool second = bit % 24U != 0U;
+          pair[second ? 2U : 0U] = static_cast<std::uint8_t>(value >> 4U);
+          pair[1] |= static_cast<std::uint8_t>((value & 0x0FU) << (second ? 4U : 0U));
+          return;
+        }
         for (unsigned i = 0; i < rows.bits; ++i)
           bytes[(bit + i) / 8U] |= static_cast<std::uint8_t>(((value >> i) & 1U) << ((bit + i) % 8U));
       };
@@ -1814,7 +1825,7 @@ int main()
       for (const auto* const payload : {&continuous, &padded}) {
         onegen::Frame meta;
         meta.payload_type = 1;
-        meta.width = 3;
+        meta.width = static_cast<std::uint32_t>(rows.width);
         meta.height = static_cast<std::uint32_t>(rows.count);
         meta.pixel_format = rows.pfnc;
         meta.stride = rowBytes;
@@ -1841,7 +1852,8 @@ int main()
         assert(!fixed.anomalies.total());
         for (const auto* const frame : {&fixed.frame.value(), &*copied}) {
           const auto& shown = frame->images().front().payload;
-          assert(shown.width == 3 && shown.packing == Packing::Packed);
+          assert(shown.width == static_cast<int>(rows.width));
+          assert(shown.packing == (rows.pairs ? Packing::PackedPairs : Packing::Packed));
           assert(shown.stride == static_cast<int>(rowBytes) && shown.pixels.size() == padded.size());
           assert(std::equal(padded.begin(), padded.end(), shown.pixels.begin()));
         }

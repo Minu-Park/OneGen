@@ -91,6 +91,7 @@ inline void copy_frame_metadata_reusing_capacity(Frame& dst, const Frame& src) {
   dst.buffer_info.image_offset = src.buffer_info.image_offset;
   dst.buffer_info.y_padding = src.buffer_info.y_padding;
   dst.buffer_info.delivered_image_height = src.buffer_info.delivered_image_height;
+  dst.buffer_info.image_end = src.buffer_info.image_end;
   dst.buffer_info.incomplete = src.buffer_info.incomplete;
   dst.buffer_info.image_present = src.buffer_info.image_present;
   dst.buffer_info.contains_chunk_data = src.buffer_info.contains_chunk_data;

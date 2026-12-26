@@ -111,6 +111,8 @@ struct Frame {
     std::size_t image_offset = 0;
     std::size_t y_padding = 0;
     std::uint32_t delivered_image_height = 0;
+    /** Transport offset at which a chunk descriptor ends the image; zero when none does. */
+    std::size_t image_end = 0;
     bool incomplete = false;
     bool image_present = false;
     bool contains_chunk_data = false;

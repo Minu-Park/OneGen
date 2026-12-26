@@ -99,7 +99,16 @@ inline ImageSpan fitted_image_span(const Frame& frame, std::size_t filled) noexc
       if (start < end) end = start;
     }
   }
-  if (sized) end = offset + (std::min)(bytes, filled - offset);
+  if (sized) {
+    // Rows that start inside a byte end before the size that whole bytes for each row give.
+    const auto image_end = frame.buffer_info.image_end;
+    const auto delivered = image_end > offset ? (std::min)(image_end, filled) : filled;
+    const auto continuous = continuous_image_bytes(frame.pixel_format, frame.width, frame.height);
+    const bool tight = continuous && !frame.buffer_info.incomplete
+        && frame.stride == (std::uint64_t{frame.width} * pixel_layout(frame.pixel_format).bits_per_pixel + 7U) / 8U
+        && delivered - offset >= continuous && delivered - offset < bytes;
+    end = offset + (std::min)(tight ? static_cast<std::size_t>(continuous) : bytes, filled - offset);
+  }
   return {offset, end};
 }
 

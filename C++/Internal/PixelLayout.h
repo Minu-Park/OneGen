@@ -146,6 +146,35 @@ inline PixelLayout pixel_layout(std::uint64_t pfnc) noexcept
   }
 }
 
+/**
+ * Bytes of @p height rows whose samples follow each other without a gap, for a format whose rows then end inside a
+ * byte; zero for any other image. Producers count such rows in whole bytes and report a size or height that is off.
+ */
+inline std::uint64_t continuous_image_bytes(std::uint64_t pfnc, std::uint32_t width, std::uint32_t height) noexcept
+{
+  const auto layout = pixel_layout(pfnc);
+  if (layout.packing != PixelPacking::PackedLsb && layout.packing != PixelPacking::PackedPairs
+      && layout.packing != PixelPacking::BiColor)
+    return 0;
+  const auto row_bits = std::uint64_t{width} * layout.bits_per_pixel;
+  if (row_bits % 8U == 0U || row_bits > ((std::numeric_limits<std::uint64_t>::max)() - 7U) / (height ? height : 1U))
+    return 0;
+  return (row_bits * height + 7U) / 8U;
+}
+
+/**
+ * True when all @p height rows were delivered without gaps and @p delivered_height is smaller only because the
+ * producer divided their bytes by a row size that it had rounded up.
+ */
+inline bool rounded_delivered_height(std::uint64_t pfnc, std::uint32_t width, std::uint32_t height,
+                                     std::uint32_t delivered_height, std::uint64_t delivered_bytes) noexcept
+{
+  const auto continuous = continuous_image_bytes(pfnc, width, height);
+  if (!continuous || delivered_height >= height || delivered_bytes < continuous) return false;
+  const auto row_bytes = (std::uint64_t{width} * pixel_layout(pfnc).bits_per_pixel + 7U) / 8U;
+  return continuous / row_bytes == delivered_height;
+}
+
 namespace detail {
 
 inline RepresentVerdict geometry_verdict(const PixelLayout& layout, std::uint32_t width,
