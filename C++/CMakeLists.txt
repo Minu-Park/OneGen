@@ -278,6 +278,10 @@ if(ONEGEN_BUILD_PLAYGROUND_ADAPTER)
     foreach(_scenario ChunkImageDescriptor ChunkImageDeclared ChunkImageRangeShort ChunkNoImage)
       add_test(NAME test_plugin_capture_${_scenario} COMMAND test_plugin_capture
         $<TARGET_FILE:SyntheticGenTL> ${_scenario})
+      if(ONEGEN_GENICAM_RUNTIME_FILES)
+        set_tests_properties(test_plugin_capture_${_scenario} PROPERTIES ENVIRONMENT_MODIFICATION
+          "PATH=path_list_prepend:${_onegen_core_runtime_dir}")
+      endif()
     endforeach()
     set_tests_properties(test_plugin_capture_ChunkImageDescriptor test_plugin_capture_ChunkImageDeclared
       test_plugin_capture_ChunkImageRangeShort test_plugin_capture_ChunkNoImage PROPERTIES TIMEOUT 60
