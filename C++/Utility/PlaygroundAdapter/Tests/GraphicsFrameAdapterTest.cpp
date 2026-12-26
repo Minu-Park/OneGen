@@ -461,6 +461,31 @@ void canonicalSourceAliases()
   assert(mixedBytes.partBytes.front().data() == jpegMixed->images().front().payload.pixels.data());
   assert(samplesEqual(mixedBytes.partBytes.front(), jpeg.payload));
 
+  // A camera's Width/Height feature fallback is not a report about this JPEG.
+  // Keep the exact valid compressed bytes, not a guessed typed image.
+  auto featureFallback = jpeg;
+  featureFallback.reported_layout.width.reset();
+  featureFallback.reported_layout.height.reset();
+  assert(featureFallback.width > 0 && featureFallback.height > 0);
+  const auto fallbackJpeg = oneGenGraphicsFrame(featureFallback, 10U, jpegSource);
+  assert(fallbackJpeg && fallbackJpeg->images().empty() && fallbackJpeg->sourceComponents().size() == 1U);
+  const auto& fallbackOriginal = fallbackJpeg->sourceComponents().front().payload;
+  assert(!fallbackOriginal.layout.extent && !fallbackOriginal.layout.parts.front().extent);
+  assert(samplesEqual(fallbackOriginal.partBytes.front(), jpeg.payload));
+  assert(!oneGenCanFillDirectFrame(featureFallback, featureFallback.payload));
+  // One reported dimension is not a complete raster extent.
+  featureFallback.reported_layout.width = jpeg.width;
+  const auto oneDimension = oneGenGraphicsFrame(featureFallback, 10U, jpegSource);
+  assert(oneDimension && oneDimension->images().empty() && oneDimension->sourceComponents().size() == 1U);
+  assert(!oneDimension->sourceComponents().front().payload.layout.extent);
+  assert(samplesEqual(oneDimension->sourceComponents().front().payload.partBytes.front(), jpeg.payload));
+  auto multipartFallback = multipartJpeg;
+  multipartFallback.parts.front().reported_layout.height.reset();
+  const auto fallbackPart = oneGenGraphicsFrame(multipartFallback, 10U, jpegSource);
+  assert(fallbackPart && fallbackPart->images().empty() && fallbackPart->sourceComponents().size() == 1U);
+  assert(!fallbackPart->sourceComponents().front().payload.layout.extent);
+  assert(samplesEqual(fallbackPart->sourceComponents().front().payload.partBytes.front(), jpeg.payload));
+
   jpeg.width = jpeg.height = 0U;
   jpeg.reported_layout.width.reset(); jpeg.reported_layout.height.reset();
   const auto jpegWithoutGeometry = oneGenGraphicsFrame(jpeg, 10U, jpegSource);

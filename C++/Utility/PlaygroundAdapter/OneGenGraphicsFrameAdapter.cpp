@@ -357,11 +357,6 @@ void noteImage(const Report& report, const std::optional<std::size_t> part,
   layout.source.regionId = facts.region_id;
   layout.source.purposeId = facts.purpose_id;
   GraphicsSamplePartLayout samplePart;
-  if (part.width && part.height) {
-    layout.extent = GraphicsSampleExtent{part.width, part.height};
-    samplePart.extent = layout.extent;
-    samplePart.kind = GraphicsSampleStorageKind::Raster;
-  }
   samplePart.byteOrder = pixelEndianness == 1U ? GraphicsSampleByteOrder::LittleEndian
       : pixelEndianness == 2U ? GraphicsSampleByteOrder::BigEndian : GraphicsSampleByteOrder::Unspecified;
   samplePart.source.partType = facts.part_type;
@@ -379,10 +374,21 @@ void noteImage(const Report& report, const std::optional<std::size_t> part,
         ? GraphicsFormatIdentity{GraphicsFormatAuthority::GenTLPayloadType, kPayloadJpeg, std::nullopt, {}}
         : GraphicsFormatIdentity{GraphicsFormatAuthority::GenTLPartDataType, kPartJpeg, std::nullopt, {}};
     samplePart.kind = GraphicsSampleStorageKind::Encoded;
+    // Feature-derived or otherwise fitted Width/Height are not a report about
+    // this compressed image. Use only actual per-buffer/part reported geometry.
+    if (facts.width && *facts.width && facts.height && *facts.height) {
+      layout.extent = GraphicsSampleExtent{*facts.width, *facts.height};
+      samplePart.extent = layout.extent;
+    }
     samplePart.byteOrder = GraphicsSampleByteOrder::NotApplicable;
     samplePart.bitOrder = GraphicsSampleBitOrder::NotApplicable;
     layout.parts.push_back(std::move(samplePart));
     return layout;
+  }
+  if (part.width && part.height) {
+    layout.extent = GraphicsSampleExtent{part.width, part.height};
+    samplePart.extent = layout.extent;
+    samplePart.kind = GraphicsSampleStorageKind::Raster;
   }
   const auto* standard = reportedStandard(facts);
   if (layout.extent && part.width <= kIntMax && part.height <= kIntMax
