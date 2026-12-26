@@ -18,6 +18,7 @@ EXPECTED_COMMON_TESTS = {
     "test_open_query",
     "test_node",
     "test_pinned_acquisition",
+    "test_source_layout_metadata",
     "test_pixel_layout",
     "test_module_guard",
     "test_xml_http",
