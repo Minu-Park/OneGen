@@ -211,12 +211,13 @@ struct PartView
   std::uint64_t source_id = 0;
   std::uint64_t region_id = 0;
   std::uint64_t purpose_id = 0;
+  onegen::Frame::ReportedLayout reported_layout;
 };
 
 [[nodiscard]] PartView viewOf(const onegen::Frame::Part& part, const std::span<const std::uint8_t> payload) noexcept
 {
   return {payload, part.width, part.height, part.stride, part.data_type, part.data_format,
-          part.format_namespace, part.source_id, part.region_id, part.purpose_id};
+          part.format_namespace, part.source_id, part.region_id, part.purpose_id, part.reported_layout};
 }
 
 using PartViews = std::vector<PartView>;
@@ -326,6 +327,58 @@ void noteImage(const Report& report, const std::optional<std::size_t> part,
 {
   if (!stride || !rows || rows > kSizeMax / stride) return 0U;
   return stride * rows;
+}
+
+/** The first exact source views accepted by the canonical GE contract. Other formats
+ * retain their existing interpretation until the full canonical adapter cutover. */
+[[nodiscard]] std::optional<GraphicsSampleComponentLayout> exactSourceViewLayout(
+    const PartView& part, const std::optional<std::uint64_t> pixelEndianness)
+{
+  const auto& facts = part.reported_layout;
+  if (!facts.format || facts.format_namespace != 4U || *facts.format != part.data_format
+      || (part.data_format != 0x01080001U && part.data_format != 0x012000bfU)
+      || !facts.width || *facts.width != part.width || !facts.height
+      || !part.width || !part.height || !part.stride
+      || checkedExtent(part.stride, part.height) != part.payload.size()
+      || part.stride > kIntMax) return std::nullopt;
+  if (facts.delivered_height && *facts.delivered_height != part.height) return std::nullopt;
+  if (*facts.height != part.height && facts.delivered_height != part.height) return std::nullopt;
+  if (!facts.x_padding) return std::nullopt;
+  const std::uint64_t minimum = static_cast<std::uint64_t>(part.width)
+      * (part.data_format == 0x012000bfU ? 4U : 1U);
+  if (minimum > part.stride || *facts.x_padding != part.stride - minimum) return std::nullopt;
+
+  GraphicsSampleComponentLayout layout;
+  layout.format = {GraphicsFormatAuthority::GenTL, *facts.format, facts.format_namespace, {}};
+  layout.extent = GraphicsSampleExtent{part.width, part.height};
+  layout.source.sourceId = facts.source_id;
+  layout.source.regionId = facts.region_id;
+  layout.source.purposeId = facts.purpose_id;
+  GraphicsSamplePartLayout samplePart;
+  samplePart.kind = GraphicsSampleStorageKind::Raster;
+  samplePart.extent = layout.extent;
+  samplePart.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded,
+                                          static_cast<std::uint64_t>(part.stride) * 8U};
+  samplePart.byteOrder = pixelEndianness == 1U ? GraphicsSampleByteOrder::LittleEndian
+      : pixelEndianness == 2U ? GraphicsSampleByteOrder::BigEndian : GraphicsSampleByteOrder::Unspecified;
+  samplePart.source.partType = facts.part_type;
+  samplePart.source.reportedWidth = facts.width;
+  samplePart.source.reportedHeight = facts.height;
+  samplePart.source.reportedDeliveredHeight = facts.delivered_height;
+  samplePart.source.reportedXOffset = facts.x_offset;
+  samplePart.source.reportedYOffset = facts.y_offset;
+  samplePart.source.reportedXPadding = facts.x_padding;
+  samplePart.source.reportedYPadding = facts.y_padding;
+  layout.parts.push_back(std::move(samplePart));
+  const auto shape = graphics_frame_detail::sourceViewShape(layout, 0U);
+  return shape && shape->bytes == part.payload.size() ? std::optional{std::move(layout)} : std::nullopt;
+}
+
+[[nodiscard]] PartView singlePartView(const onegen::Frame& source,
+                                      const std::span<const std::uint8_t> payload)
+{
+  return {payload, source.width, source.height, source.stride, 0U, source.pixel_format,
+          source.format_namespace, 0U, 0U, 0U, source.reported_layout};
 }
 
 double readCoordinateUnchecked(const std::uint8_t* bytes, const onegen::CoordinateFormat& layout,
@@ -786,10 +839,10 @@ enum class RangeWrite {
 };
 
 [[nodiscard]] RangeWrite writeRangeSpec(const PlannedRangeSpec& spec, GraphicsFrameBuilder::Range& range,
-                          const Report& report)
+                          const Report& report, const bool sourceZAlias = false)
 {
   float* const zProbe = range.z();
-  if (!zProbe) return RangeWrite::NoMemory;
+  if (!sourceZAlias && !zProbe) return RangeWrite::NoMemory;
 
   const auto& part = spec.part;
   const auto& layout = spec.layout;
@@ -802,6 +855,7 @@ enum class RangeWrite {
   float* const xValues = range.x();
   float* const yValues = range.y();
   std::uint8_t* const validMask = range.validMask();
+  if (!validMask) return RangeWrite::NoMemory;
   std::uint16_t* const rangeRaw = range.rangeRaw();
 
   double zScale = spec.zScale;
@@ -827,7 +881,7 @@ enum class RangeWrite {
         if (axis == 0) { if (xValues) xValues[index] = backed ? stored : 0.F; }
         else if (axis == 1) { if (yValues) yValues[index] = backed ? stored : 0.F; }
         else {
-          zValues[index] = backed ? stored : 0.F;
+          if (zValues) zValues[index] = backed ? stored : 0.F;
           if (rangeRaw) rangeRaw[index] = backed ? static_cast<std::uint16_t>(sample) : 0U;
         }
       }
@@ -952,7 +1006,8 @@ enum class RangeWrite {
     payload.confidenceBits = spec.auxiliary.confidence_bits;
     payload.confidenceField.bitsPerSample = spec.auxiliary.confidence_bits;
   }
-  return payload.isValid() ? RangeWrite::Written : RangeWrite::Invalid;
+  // GE binds and validates the immutable source alias at publish, after all channels are ready.
+  return (sourceZAlias || payload.isValid()) ? RangeWrite::Written : RangeWrite::Invalid;
 }
 
 constexpr std::array<std::array<std::uint64_t, 4>, 6> planarFormats{{
@@ -1910,6 +1965,21 @@ namespace {
     return conversion;
   };
 
+  if (source.pixel_format == 0x01080001U && (source.payload_type == 0U || source.payload_type == 1U
+      || source.payload_type == 4U)) {
+    const auto part = singlePartView(source, payload);
+    if (const auto layout = exactSourceViewLayout(part, source.reported_layout.pixel_endianness)) {
+      auto original = builder.addSourceComponent("source.image", *layout,
+          std::vector<GraphicsSamplePartSource>{{payload.data(), payload.size()}}, "Original Image");
+      describe(original);
+      auto image = builder.addSourceImageView("image", "source.image", 0U, "Image");
+      image->bitsPerPixel = 8;
+      image->sourceFormat = static_cast<int>(source.pixel_format);
+      describe(image);
+      return finishFrame();
+    }
+  }
+
   if (coordinateLayout.components || source.pixel_format == kConfidence32f) {
     const auto row_bytes = coordinateLayout.components
         ? onegen::coordinate_row_bytes(coordinateLayout, source.width)
@@ -1923,6 +1993,7 @@ namespace {
     part.stride = source.stride ? source.stride : row_bytes;
     part.data_format = source.pixel_format;
     part.data_type = kPart3dImage;
+    part.reported_layout = source.reported_layout;
 
     if (source.pixel_format == kConfidence32f) {
       if (!part.payload.empty() && prepareConfidencePreviewSpec(part, source.pixel_endianness, report, std::nullopt)) {
@@ -1939,10 +2010,18 @@ namespace {
           : prepareRangeSpec(part, source, {}, rangeSpec, report, std::nullopt);
       if (rangePlan == RangePlan::TooLarge) return reject("range size exceeds supported allocation bounds");
       if (rangePlan == RangePlan::Planned) {
-        auto range = builder.addRange("range", part.width, part.height,
-                                      rangeSpec.channels, "Range");
+        const auto layout = !rangeSpec.disparity && !rangeSpec.polar && rangeSpec.layout.components == 1U
+            ? exactSourceViewLayout(part, source.reported_layout.pixel_endianness) : std::nullopt;
+        if (layout) {
+          auto original = builder.addSourceComponent("source.range", *layout,
+              std::vector<GraphicsSamplePartSource>{{payload.data(), payload.size()}}, "Original Range");
+          describe(original);
+        }
+        auto range = layout ? builder.addSourceRangeView("range", "source.range", 0U,
+                                      rangeSpec.channels, "Range")
+                            : builder.addRange("range", part.width, part.height, rangeSpec.channels, "Range");
         describe(range);
-        if (writeRangeSpec(rangeSpec, range, report) == RangeWrite::Invalid)
+        if (writeRangeSpec(rangeSpec, range, report, layout.has_value()) == RangeWrite::Invalid)
           return reject("converted range layout is invalid");
         return finishFrame();
       }
@@ -2014,6 +2093,13 @@ OneGenConversion oneGenFillDirectFrame(
   if (used_bytes > reserved_bytes) {
     note(GraphicsImageFailure::TruncatedBytes);
     used_bytes = reserved_bytes;
+  }
+
+  if (source.pixel_format == 0x01080001U && reserved
+      && (source.payload_type == 0U || source.payload_type == 1U || source.payload_type == 4U)) {
+    const auto part = singlePartView(source, {reserved, used_bytes});
+    if (exactSourceViewLayout(part, source.reported_layout.pixel_endianness))
+      return fillFrame(builder, source, part.payload, {}, camera, std::nullopt);
   }
 
   // The producer already wrote the raw bytes into the region. The frame is published from them in

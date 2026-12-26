@@ -5,6 +5,7 @@
 #include <bit>
 #include <memory>
 #include <span>
+#include <string_view>
 
 #include <cassert>
 #include <cmath>
@@ -204,10 +205,70 @@ private:
   return std::move(conversion.frame).value();
 }
 
+void canonicalSourceAliases()
+{
+  onegen::Frame mono;
+  mono.width = 2U; mono.height = 2U; mono.stride = 4U;
+  mono.pixel_format = 0x01080001U; mono.format_namespace = 4U;
+  mono.payload = {1U, 2U, 91U, 92U, 3U, 4U, 93U, 94U};
+  auto& facts = mono.reported_layout;
+  facts.format = mono.pixel_format; facts.format_namespace = mono.format_namespace;
+  facts.width = mono.width; facts.height = mono.height; facts.delivered_height = mono.height;
+  facts.x_padding = 2U; facts.x_offset = 0U; facts.y_offset = 7U;
+  RecordingContextSource ownedSource;
+  const auto copied = oneGenGraphicsFrame(mono, 1U, ownedSource);
+  assert(copied && copied->sourceComponents().size() == 1U && copied->images().size() == 1U);
+  const auto& raw = copied->sourceComponents().front().payload;
+  assert(raw.layout.format.authority == GraphicsFormatAuthority::GenTL);
+  assert(raw.layout.format.namespaceCode == 4U && raw.layout.format.code == mono.pixel_format);
+  assert(raw.layout.parts.front().source.reportedYOffset == 7U);
+  assert(raw.layout.parts.front().source.reportedXOffset == 0U);
+  assert(samplesEqual(raw.partBytes.front(), mono.payload));
+  assert(raw.partBytes.front().data() == copied->images().front().payload.pixels.data());
+  assert(ownedSource.allocations == 1U);
+
+  RecordingContextSource directSource;
+  GraphicsFrameBuilder builder(directSource);
+  auto* reserve = builder.reserve(mono.payload.size());
+  assert(reserve);
+  std::memcpy(reserve, mono.payload.data(), mono.payload.size());
+  const auto direct = oneGenBuildDirectImageFrame(mono, 1U, builder, reserve,
+                                                  mono.payload.size(), mono.payload.size());
+  assert(direct && direct->sourceComponents().size() == 1U);
+  assert(direct->sourceComponents().front().payload.partBytes.front().data() == reserve);
+  assert(direct->images().front().payload.pixels.data() == reserve);
+  assert(samplesEqual(direct->sourceComponents().front().payload.partBytes.front(), mono.payload));
+  assert(directSource.allocations == 1U);
+
+  onegen::Frame depth = mono;
+  depth.pixel_format = 0x012000bfU; depth.stride = 8U;
+  depth.reported_layout.format = depth.pixel_format; depth.reported_layout.x_padding = 0U;
+  depth.pixel_endianness = std::endian::native == std::endian::little ? 1U : 2U;
+  depth.reported_layout.pixel_endianness = depth.pixel_endianness;
+  const std::array<float, 4> samples{1.F, 2.F, 3.F, 4.F};
+  depth.payload.resize(sizeof(samples));
+  std::memcpy(depth.payload.data(), samples.data(), sizeof(samples));
+  RecordingContextSource rangeSource;
+  const auto range = oneGenGraphicsFrame(depth, 2U, rangeSource);
+  assert(range && range->sourceComponents().size() == 1U && range->ranges().size() == 1U);
+  const auto& source = range->sourceComponents().front().payload;
+  const auto& view = range->ranges().front().payload;
+  assert(samplesEqual(source.partBytes.front(), depth.payload));
+  assert(reinterpret_cast<const void*>(source.partBytes.front().data()) == view.zValues.data());
+  assert(samplesEqual(view.zValues, std::vector<float>(samples.begin(), samples.end())));
+  assert(samplesEqual(view.validMask, std::vector<std::uint8_t>{1,1,1,1}));
+  assert(view.rangeField.domain == MeasurementValueDomain::Native);
+}
+
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+  if (argc == 2 && std::string_view(argv[1]) == "--canonical-source-views") {
+    canonicalSourceAliases();
+    return 0;
+  }
+  canonicalSourceAliases();
   RecordingContextSource localSource;
 
   onegen::Frame source;

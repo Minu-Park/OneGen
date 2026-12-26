@@ -270,6 +270,7 @@ if(ONEGEN_BUILD_PLAYGROUND_ADAPTER)
       $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>
       $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
     add_test(NAME onegen_graphics_frame_adapter_test COMMAND onegen_graphics_frame_adapter_test)
+    add_test(NAME onegen_canonical_source_views COMMAND onegen_graphics_frame_adapter_test --canonical-source-views)
     add_executable(test_plugin_capture Tests/test_plugin_capture.cpp)
     target_link_libraries(test_plugin_capture PRIVATE OneGen::PlaygroundAdapter OneGen::Producer)
     add_dependencies(test_plugin_capture SyntheticGenTL)
