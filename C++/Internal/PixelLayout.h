@@ -77,17 +77,18 @@ inline PixelLayout pixel_layout(std::uint64_t pfnc) noexcept
     case 0x0230001b:
     case 0x02300033:
       return entry(PixelPacking::Unpacked, true);
-    case 0x0110002a:
-    case 0x0110002b:
-    case 0x0110002c:
-    case 0x0110002d: {
-      auto legacy = entry(PixelPacking::Unpacked, true);
-      legacy.legacy_host_only = true;
-      return legacy;
-    }
+    case 0x01100109:
+    case 0x0110010a:
+    case 0x0110010b:
+    case 0x0110010c:
+      return entry(PixelPacking::Unpacked, true);
     case 0x010a0046:
     case 0x010c0047:
     case 0x010e0104:  // PFNC Mono14p
+    case 0x010e0105:
+    case 0x010e0106:
+    case 0x010e0107:
+    case 0x010e0108:
     case 0x010a0052:
     case 0x010a0054:
     case 0x010a0056:

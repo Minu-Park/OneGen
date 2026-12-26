@@ -82,6 +82,7 @@ if(ONEGEN_BUILD_TESTS)
   add_executable(test_pinned_acquisition Tests/test_pinned_acquisition.cpp)
   target_link_libraries(test_pinned_acquisition PRIVATE onegen)
   add_test(NAME test_pinned_acquisition COMMAND test_pinned_acquisition)
+  add_test(NAME test_source_layout_metadata COMMAND test_pinned_acquisition --source-layout)
 
   add_executable(test_pixel_layout Tests/test_pixel_layout.cpp)
   target_link_libraries(test_pixel_layout PRIVATE onegen)
@@ -117,7 +118,7 @@ if(ONEGEN_BUILD_TESTS)
   if(ONEGEN_GENICAM_RUNTIME_FILES)
     list(GET ONEGEN_GENICAM_RUNTIME_FILES 0 _onegen_core_runtime_file)
     get_filename_component(_onegen_core_runtime_dir "${_onegen_core_runtime_file}" DIRECTORY)
-    set_tests_properties(test_open_query test_node test_gentl_init test_pinned_acquisition PROPERTIES ENVIRONMENT_MODIFICATION
+    set_tests_properties(test_open_query test_node test_gentl_init test_pinned_acquisition test_source_layout_metadata PROPERTIES ENVIRONMENT_MODIFICATION
       "PATH=path_list_prepend:${_onegen_core_runtime_dir}")
   endif()
 
@@ -269,6 +270,7 @@ if(ONEGEN_BUILD_PLAYGROUND_ADAPTER)
       $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>
       $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
     add_test(NAME onegen_graphics_frame_adapter_test COMMAND onegen_graphics_frame_adapter_test)
+    add_test(NAME onegen_canonical_source_views COMMAND onegen_graphics_frame_adapter_test --canonical-source-views)
     add_executable(test_plugin_capture Tests/test_plugin_capture.cpp)
     target_link_libraries(test_plugin_capture PRIVATE OneGen::PlaygroundAdapter OneGen::Producer)
     add_dependencies(test_plugin_capture SyntheticGenTL)

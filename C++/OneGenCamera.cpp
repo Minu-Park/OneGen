@@ -227,14 +227,14 @@ std::string incomplete_error(Gentl* g, GenTL::DS_HANDLE hds, const Frame::Buffer
   return out.str();
 }
 
-std::uint64_t part_info(Gentl* g, GenTL::DS_HANDLE hds, GenTL::BUFFER_HANDLE b,
+std::optional<std::uint64_t> part_info(Gentl* g, GenTL::DS_HANDLE hds, GenTL::BUFFER_HANDLE b,
                         std::uint32_t part, GenTL::BUFFER_PART_INFO_CMD cmd) {
   unsigned char raw[16] = {};
   size_t n = sizeof(raw);
   GenTL::INFO_DATATYPE t = GenTL::INFO_DATATYPE_UNKNOWN;
   if (!g || !g->DSGetBufferPartInfo ||
       g->DSGetBufferPartInfo(hds, b, part, cmd, &t, raw, &n) != GenTL::GC_ERR_SUCCESS)
-    return 0;
+    return std::nullopt;
   std::uint64_t value = 0;
   std::memcpy(&value, raw, n < sizeof(value) ? n : sizeof(value));
   return value;
@@ -1379,16 +1379,19 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
   BufferRequeue requeue(context.gentl, context.stream, data.BufferHandle);
 
   reset_reusable_frame(f);
-  auto u64 = [&](GenTL::BUFFER_INFO_CMD cmd) {
-    return buffer_info(context.gentl, context.stream, data.BufferHandle, cmd);
+  const auto reported = [&](GenTL::BUFFER_INFO_CMD cmd) {
+    return generic_optional_buffer_info(context.gentl, context.stream, data.BufferHandle, cmd);
   };
+  const auto u64 = [&](GenTL::BUFFER_INFO_CMD cmd) { return reported(cmd).value_or(0); };
+  auto& layoutFacts = f.reported_layout;
   f.buffer_info.capacity = static_cast<std::size_t>(u64(GenTL::BUFFER_INFO_SIZE));
   f.buffer_info.size_filled = static_cast<std::size_t>(u64(GenTL::BUFFER_INFO_SIZE_FILLED));
   f.buffer_info.data_size = static_cast<std::size_t>(u64(GenTL::BUFFER_INFO_DATA_SIZE));
   f.buffer_info.image_offset = static_cast<std::size_t>(u64(GenTL::BUFFER_INFO_IMAGEOFFSET));
-  f.buffer_info.y_padding = static_cast<std::size_t>(u64(GenTL::BUFFER_INFO_YPADDING));
-  f.buffer_info.delivered_image_height = static_cast<std::uint32_t>(
-      u64(GenTL::BUFFER_INFO_DELIVERED_IMAGEHEIGHT));
+  layoutFacts.y_padding = reported(GenTL::BUFFER_INFO_YPADDING);
+  layoutFacts.delivered_height = reported(GenTL::BUFFER_INFO_DELIVERED_IMAGEHEIGHT);
+  f.buffer_info.y_padding = static_cast<std::size_t>(layoutFacts.y_padding.value_or(0));
+  f.buffer_info.delivered_image_height = static_cast<std::uint32_t>(layoutFacts.delivered_height.value_or(0));
   f.buffer_info.incomplete = u64(GenTL::BUFFER_INFO_IS_INCOMPLETE) != 0;
   // A producer that cannot answer has not reported an absent image; keep the two apart until
   // the delivered bytes themselves settle it below.
@@ -1415,17 +1418,24 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
     filled = (std::min)(filled, capacity);
     f.buffer_info.repaired |= Frame::BufferInfo::DataLargerThanBuffer;
   }
-  f.width = static_cast<std::uint32_t>(u64(GenTL::BUFFER_INFO_WIDTH));
-  f.height = static_cast<std::uint32_t>(u64(GenTL::BUFFER_INFO_HEIGHT));
-  f.pixel_format = u64(GenTL::BUFFER_INFO_PIXELFORMAT);
+  layoutFacts.width = reported(GenTL::BUFFER_INFO_WIDTH);
+  layoutFacts.height = reported(GenTL::BUFFER_INFO_HEIGHT);
+  layoutFacts.format = reported(GenTL::BUFFER_INFO_PIXELFORMAT);
+  layoutFacts.x_offset = reported(GenTL::BUFFER_INFO_XOFFSET);
+  layoutFacts.y_offset = reported(GenTL::BUFFER_INFO_YOFFSET);
+  f.width = static_cast<std::uint32_t>(layoutFacts.width.value_or(0));
+  f.height = static_cast<std::uint32_t>(layoutFacts.height.value_or(0));
+  f.pixel_format = layoutFacts.format.value_or(0);
   const auto delivered_height = f.buffer_info.delivered_image_height;
   // An incomplete buffer keeps its declared height: the adapter copies the bytes that exist and zero-fills
   // the missing tail, so the lost part is visible. The delivered height stays in buffer_info.
   const auto declared_height = f.height;
   if (delivered_height && !f.buffer_info.incomplete) f.height = delivered_height;
   f.payload_type = u64(GenTL::BUFFER_INFO_PAYLOADTYPE);
-  f.format_namespace = u64(GenTL::BUFFER_INFO_PIXELFORMAT_NAMESPACE);
-  f.pixel_endianness = static_cast<std::uint32_t>(u64(GenTL::BUFFER_INFO_PIXEL_ENDIANNESS));
+  layoutFacts.format_namespace = reported(GenTL::BUFFER_INFO_PIXELFORMAT_NAMESPACE);
+  layoutFacts.pixel_endianness = reported(GenTL::BUFFER_INFO_PIXEL_ENDIANNESS);
+  f.format_namespace = layoutFacts.format_namespace.value_or(0);
+  f.pixel_endianness = static_cast<std::uint32_t>(layoutFacts.pixel_endianness.value_or(0));
   const auto integer_feature = [&](const char* name) -> std::uint64_t {
     if (!context.features) return 0;
     auto node = context.features->find(name);
@@ -1450,7 +1460,8 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
   const auto layout = coordinate_format(f.pixel_format);
   const auto bits_per_pixel = layout.planar ? layout.sample_bits
       : static_cast<std::size_t>((f.pixel_format >> 16U) & 0xffU);
-  const auto padding = static_cast<std::size_t>(u64(GenTL::BUFFER_INFO_XPADDING));
+  layoutFacts.x_padding = reported(GenTL::BUFFER_INFO_XPADDING);
+  const auto padding = static_cast<std::size_t>(layoutFacts.x_padding.value_or(0));
   // A stride that cannot be represented is an overflowing layout, not an unknown one.
   bool stride_overflow = false;
   if (bits_per_pixel) {
@@ -1634,25 +1645,39 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
       part_spans.reserve(part_count);
       for (std::uint32_t index = 0; index < part_count; ++index) {
         Frame::Part part;
-        auto info = [&](GenTL::BUFFER_PART_INFO_CMD cmd) {
+        const auto reportedPart = [&](GenTL::BUFFER_PART_INFO_CMD cmd) {
           return part_info(context.gentl, context.stream, data.BufferHandle, index, cmd);
         };
+        const auto info = [&](GenTL::BUFFER_PART_INFO_CMD cmd) { return reportedPart(cmd).value_or(0); };
+        auto& facts = part.reported_layout;
         const auto* part_base = reinterpret_cast<const std::uint8_t*>(
             static_cast<uintptr_t>(info(GenTL::BUFFER_PART_INFO_BASE)));
         const auto part_size = static_cast<std::size_t>(info(GenTL::BUFFER_PART_INFO_DATA_SIZE));
-        part.width = static_cast<std::uint32_t>(info(GenTL::BUFFER_PART_INFO_WIDTH));
-        part.data_type = info(GenTL::BUFFER_PART_INFO_DATA_TYPE);
-        part.data_format = info(GenTL::BUFFER_PART_INFO_DATA_FORMAT);
-        part.format_namespace = info(GenTL::BUFFER_PART_INFO_DATA_FORMAT_NAMESPACE);
-        part.source_id = info(GenTL::BUFFER_PART_INFO_SOURCE_ID);
-        part.region_id = info(GenTL::BUFFER_PART_INFO_REGION_ID);
-        part.purpose_id = info(GenTL::BUFFER_PART_INFO_DATA_PURPOSE_ID);
+        facts.width = reportedPart(GenTL::BUFFER_PART_INFO_WIDTH);
+        facts.part_type = reportedPart(GenTL::BUFFER_PART_INFO_DATA_TYPE);
+        facts.format = reportedPart(GenTL::BUFFER_PART_INFO_DATA_FORMAT);
+        facts.format_namespace = reportedPart(GenTL::BUFFER_PART_INFO_DATA_FORMAT_NAMESPACE);
+        facts.source_id = reportedPart(GenTL::BUFFER_PART_INFO_SOURCE_ID);
+        facts.region_id = reportedPart(GenTL::BUFFER_PART_INFO_REGION_ID);
+        facts.purpose_id = reportedPart(GenTL::BUFFER_PART_INFO_DATA_PURPOSE_ID);
+        facts.x_offset = reportedPart(GenTL::BUFFER_PART_INFO_XOFFSET);
+        facts.y_offset = reportedPart(GenTL::BUFFER_PART_INFO_YOFFSET);
+        part.width = static_cast<std::uint32_t>(facts.width.value_or(0));
+        part.data_type = facts.part_type.value_or(0);
+        part.data_format = facts.format.value_or(0);
+        part.format_namespace = facts.format_namespace.value_or(0);
+        part.source_id = facts.source_id.value_or(0);
+        part.region_id = facts.region_id.value_or(0);
+        part.purpose_id = facts.purpose_id.value_or(0);
         const auto layout = coordinate_format(part.data_format);
         const auto bits = layout.planar ? layout.sample_bits
             : static_cast<std::size_t>((part.data_format >> 16U) & 0xffU);
-        const auto padding = static_cast<std::size_t>(info(GenTL::BUFFER_PART_INFO_XPADDING));
-        const auto delivered_rows = static_cast<std::uint32_t>(info(GenTL::BUFFER_PART_INFO_DELIVERED_IMAGEHEIGHT));
-        part.height = static_cast<std::uint32_t>(info(GenTL::BUFFER_PART_INFO_HEIGHT));
+        facts.x_padding = reportedPart(GenTL::BUFFER_PART_INFO_XPADDING);
+        facts.delivered_height = reportedPart(GenTL::BUFFER_PART_INFO_DELIVERED_IMAGEHEIGHT);
+        facts.height = reportedPart(GenTL::BUFFER_PART_INFO_HEIGHT);
+        const auto padding = static_cast<std::size_t>(facts.x_padding.value_or(0));
+        const auto delivered_rows = static_cast<std::uint32_t>(facts.delivered_height.value_or(0));
+        part.height = static_cast<std::uint32_t>(facts.height.value_or(0));
         if (delivered_rows
             && (padding
                 || !rounded_delivered_height(part.data_format, part.width, part.height, delivered_rows, part_size)))
