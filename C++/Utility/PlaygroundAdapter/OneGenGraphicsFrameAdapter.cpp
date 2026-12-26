@@ -184,6 +184,7 @@ std::uint8_t monoBits(std::uint64_t pfnc) noexcept
 constexpr std::uint64_t kPart2dImage = 1;
 constexpr std::uint64_t kPart3dImage = 5;
 constexpr std::uint64_t kPartConfidence = 9;
+constexpr std::uint64_t kPartJpeg = 10;
 /** @brief Recognizes GenTL 3D images and individual planes of planar 3D images. */
 bool is3dPart(std::uint64_t type) noexcept { return type >= kPart3dImage && type <= 8; }
 constexpr std::uint64_t kConfidence1 = 0x010800c4;
@@ -331,7 +332,8 @@ void noteImage(const Report& report, const std::optional<std::size_t> part,
 
 /** Preserve the transport facts and actual readable source extent; unknown rows remain unknown. */
 [[nodiscard]] GraphicsSampleComponentLayout canonicalSourceLayout(
-    const PartView& part, const std::optional<std::uint64_t> pixelEndianness)
+    const PartView& part, const std::optional<std::uint64_t> pixelEndianness,
+    const std::optional<std::uint64_t> payloadType = std::nullopt)
 {
   const auto& facts = part.reported_layout;
   GraphicsSampleComponentLayout layout;
@@ -356,6 +358,19 @@ void noteImage(const Report& report, const std::optional<std::size_t> part,
   samplePart.source.reportedYOffset = facts.y_offset;
   samplePart.source.reportedXPadding = facts.x_padding;
   samplePart.source.reportedYPadding = facts.y_padding;
+  if (payloadType == kPayloadJpeg || facts.part_type == kPartJpeg || part.data_type == kPartJpeg) {
+    // GenTL compressed JPEG payload/part codes are standard transport identities,
+    // not PFNC pixel formats. Preserve a separate actually reported logical format.
+    if (facts.format) samplePart.format = layout.format;
+    layout.format = payloadType == kPayloadJpeg
+        ? GraphicsFormatIdentity{GraphicsFormatAuthority::GenTLPayloadType, kPayloadJpeg, std::nullopt, {}}
+        : GraphicsFormatIdentity{GraphicsFormatAuthority::GenTLPartDataType, kPartJpeg, std::nullopt, {}};
+    samplePart.kind = GraphicsSampleStorageKind::Encoded;
+    samplePart.byteOrder = GraphicsSampleByteOrder::NotApplicable;
+    samplePart.bitOrder = GraphicsSampleBitOrder::NotApplicable;
+    layout.parts.push_back(std::move(samplePart));
+    return layout;
+  }
   if (layout.extent && part.width <= kIntMax && part.height <= kIntMax
       && facts.format && facts.format_namespace == 4U && *facts.format == part.data_format
       && facts.width == part.width && facts.height && facts.x_padding && part.stride && part.stride <= kIntMax
@@ -1418,20 +1433,6 @@ void finishImagePayload(GraphicsImage& image, const PlannedImageSpec& spec)
   if (spec.sourceFormatKept) image.declaredMonoSourceBits = monoBits(spec.pfnc);
 }
 
-/**
- * Appends @p bytes at @p alignment to the block that @p cursor measures and returns their offset.
- * Nothing changes when the sum overflows, which only a wrong declared size can cause.
- */
-[[nodiscard]] std::optional<std::size_t> appendAligned(std::size_t& cursor, const std::size_t bytes,
-                                                       const std::size_t alignment) noexcept
-{
-  const std::size_t padding = (alignment - cursor % alignment) % alignment;
-  if (padding > kSizeMax - cursor || bytes > kSizeMax - cursor - padding) return std::nullopt;
-  const std::size_t offset = cursor + padding;
-  cursor = offset + bytes;
-  return offset;
-}
-
 /** Device-clock capture time of one transport buffer, when the producer reported one. */
 [[nodiscard]] GraphicsCaptureTime captureTimeOf(const onegen::Frame& source) noexcept
 {
@@ -1551,56 +1552,6 @@ void writeImageRows(std::uint8_t* target, const PlannedImageSpec& spec) noexcept
   }
 }
 
-/**
- * Adds one image whose samples already lie at @p data with the planned stride. In the memory of the builder
- * they stay there, unless @p conversion changes them; the builder clears what lies behind the @p available bytes.
- */
-GraphicsFrameBuilder::Image addPlacedImage(GraphicsFrameBuilder& builder, const PlannedImageSpec& spec,
-                                           const std::uint8_t* data, const std::size_t available,
-                                           const std::string& id, const std::string& displayName,
-                                           const std::string& group,
-                                           const GraphicsImageConversion conversion = GraphicsImageConversion::Copy)
-{
-  GraphicsImageSource source;
-  source.data = data;
-  source.width = static_cast<int>(spec.width);
-  source.height = static_cast<int>(spec.height);
-  source.format = spec.format;
-  source.stride = static_cast<int>(spec.stride);
-  source.bytes = (std::min)(available, spec.bytes);
-  source.conversion = conversion;
-  source.significantBits = spec.sourceFormatKept ? monoBits(spec.pfnc) : static_cast<std::uint8_t>(0);
-  source.packing = spec.packing;
-  auto image = builder.addImage(id, source, displayName, group);
-  finishImagePayload(*image, spec);
-  return image;
-}
-
-/** The buffer a producer wrote, when it is the memory of the frame itself. */
-struct FixedBuffer
-{
-  const std::uint8_t* data = nullptr;
-  std::size_t bytes = 0;
-};
-
-/**
- * True when the builder can take the planned image from where it lies in @p buffer: its rows already have the
- * planned layout, and at most their byte order changes.
- */
-[[nodiscard]] bool liesInBuffer(const PlannedImageSpec& spec, const FixedBuffer& buffer, const PartViews& parts)
-{
-  if (spec.continuousRows || (!spec.isJpeg && spec.stride != spec.sourceStride)) return false;
-  const auto begin = reinterpret_cast<std::uintptr_t>(spec.data);
-  const auto base = reinterpret_cast<std::uintptr_t>(buffer.data);
-  if (begin < base || begin - base > buffer.bytes || spec.bytes > buffer.bytes - (begin - base)) return false;
-  if (spec.size >= spec.bytes) return true;
-  // The missing end of the image is cleared, which must not reach into another part.
-  return std::none_of(parts.begin(), parts.end(), [&](const PartView& part) {
-    const auto other = reinterpret_cast<std::uintptr_t>(part.payload.data());
-    return !part.payload.empty() && other < begin + spec.bytes && other + part.payload.size() > begin + spec.size;
-  });
-}
-
 /** One image of a frame and where it comes from. */
 struct PlannedImage
 {
@@ -1672,12 +1623,12 @@ namespace {
 
 /**
  * Builds the frame of one buffer. @p payload or @p parts hold its bytes, and @p source describes them. Every way
- * a buffer arrives ends here, so its frame does not depend on that way. With @p fixed the bytes lie in the memory
- * of the frame, and an image that needs no conversion stays there.
+ * a buffer arrives ends here, so its frame does not depend on that way. The builder owns placement;
+ * source bytes that already lie in its fixed buffer or reservation are retained in place where possible.
  */
 [[nodiscard]] OneGenConversion fillFrame(
     GraphicsFrameBuilder& builder, const onegen::Frame& source, const std::span<const std::uint8_t> payload,
-    const PartViews& parts, const GraphicsCamera& camera, const std::optional<FixedBuffer>& fixed)
+    const PartViews& parts, const GraphicsCamera& camera)
 {
   OneGenConversion conversion;
   const Report report{&conversion.anomalies, &conversion.imageRejection, &conversion.planarRejection};
@@ -1784,6 +1735,14 @@ namespace {
     const auto planPartImage = [&](std::size_t index) {
       const auto& part = parts[index];
       ImageInput input;
+      if (part.data_type == kPartJpeg) {
+        const auto layout = canonicalSourceLayout(part, source.reported_layout.pixel_endianness);
+        if (!graphicsSourceCanAliasImage(layout, 0U, part.payload.size())) {
+          represented[index] = true;
+          return; // Encoded bytes with unknown geometry stay raw-only.
+        }
+        input.payloadType = kPayloadJpeg;
+      }
       input.pfnc = part.data_format;
       input.width = part.width;
       input.height = part.height;
@@ -1975,11 +1934,8 @@ namespace {
 
   if (payload.empty()) return reject("empty payload");
   const auto originalPart = singlePartView(source, payload);
-  auto originalLayout = canonicalSourceLayout(originalPart, source.reported_layout.pixel_endianness);
-  if (source.payload_type == kPayloadJpeg) {
-    originalLayout.parts.front().kind = GraphicsSampleStorageKind::Encoded;
-    originalLayout.parts.front().raster.reset();
-  }
+  const auto originalLayout = canonicalSourceLayout(originalPart, source.reported_layout.pixel_endianness,
+                                                   source.payload_type);
   const std::string originalId = "source.0";
   auto original = builder.addSourceComponent(originalId, originalLayout,
       std::vector<GraphicsSamplePartSource>{{payload.data(), payload.size()}}, "Original Source");
@@ -1993,6 +1949,8 @@ namespace {
     describe(image);
     return finishFrame();
   }
+
+  if (source.payload_type == kPayloadJpeg) return finishFrame(); // No known original extent.
 
   if (coordinateLayout.components || source.pixel_format == kConfidence32f) {
     const auto row_bytes = coordinateLayout.components
@@ -2055,22 +2013,12 @@ namespace {
   images.front().displayName = "Image";
   if (!planImage(input, spec, &conversion.rejection, report, std::nullopt) || !spec.sourceFormatKept)
     return finishFrame(); // Unknown or ambiguous bytes are retained, not a fabricated Mono image.
-  if (spec.isJpeg) {
-    // GE currently has no encoded source alias; retain independent compressed presentation
-    // bytes until publish rather than treating the original physical span as two owners.
-    const std::vector<std::uint8_t> compressed(payload.begin(), payload.end());
-    auto image = addPlacedImage(builder, spec, compressed.data(), compressed.size(), "image", "Image", "");
-    image.descriptor().derivedFromSources.push_back({originalId, 0U});
-    describe(image);
-    return finishFrame();
-  } else {
-    auto image = builder.addImage("image", static_cast<int>(spec.width), static_cast<int>(spec.height),
-        spec.format, "Image", "", static_cast<int>(spec.stride), spec.packing);
-    finishImagePayload(*image, spec);
-    image.descriptor().derivedFromSources.push_back({originalId, 0U});
-    describe(image);
-    if (auto* target = image.data()) writeImageRows(target, spec);
-  }
+  auto image = builder.addImage("image", static_cast<int>(spec.width), static_cast<int>(spec.height),
+      spec.format, "Image", "", static_cast<int>(spec.stride), spec.packing);
+  finishImagePayload(*image, spec);
+  image.descriptor().derivedFromSources.push_back({originalId, 0U});
+  describe(image);
+  if (auto* target = image.data()) writeImageRows(target, spec);
   return finishFrame();
 }
 
@@ -2082,19 +2030,19 @@ OneGenConversion oneGenFillFrame(
   PartViews parts;
   parts.reserve(source.parts.size());
   for (const auto& part : source.parts) parts.push_back(viewOf(part, part.payload));
-  return fillFrame(builder, source, source.payload, parts, camera, std::nullopt);
+  return fillFrame(builder, source, source.payload, parts, camera);
 }
 
 bool oneGenCanFillDirectFrame(const onegen::Frame& source, const std::span<const std::uint8_t> payload)
 {
   return graphicsSourceCanAliasImage(canonicalSourceLayout(singlePartView(source, payload),
-      source.reported_layout.pixel_endianness), 0U, payload.size());
+      source.reported_layout.pixel_endianness, source.payload_type), 0U, payload.size());
 }
 
 OneGenConversion oneGenFillBorrowedFrame(GraphicsFrameBuilder& builder, const onegen::Frame& source,
                                         const std::span<const std::uint8_t> payload, const GraphicsCamera& camera)
 {
-  return fillFrame(builder, source, payload, {}, camera, std::nullopt);
+  return fillFrame(builder, source, payload, {}, camera);
 }
 
 OneGenConversion oneGenFillDirectFrame(
@@ -2158,6 +2106,8 @@ OneGenConversion oneGenFillFixedFrame(
   views.reserve(parts.size());
   for (const auto& part : parts)
     views.push_back(viewOf(*part.metadata, {part.data, part.data ? part.size : 0U}));
-  return fillFrame(builder, source, payload, views, camera,
-                   FixedBuffer{static_cast<const std::uint8_t*>(buffer), buffer_bytes});
+  // Actual ownership and placement are already bound to builder's fixed context.
+  (void)buffer;
+  (void)buffer_bytes;
+  return fillFrame(builder, source, payload, views, camera);
 }

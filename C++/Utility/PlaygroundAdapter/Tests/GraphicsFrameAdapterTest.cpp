@@ -1,4 +1,5 @@
 #include "OneGenGraphicsFrameAdapter.h"
+#include "GraphicsJpegSourceFixture.h"
 #include <type_traits>
 #include <array>
 #include <algorithm>
@@ -359,6 +360,61 @@ void canonicalSourceAliases()
   assert(samplesEqual(fixedWordFrame.sourceComponents().front().payload.partBytes.front(), words.payload));
   assert(samplesEqual(fixedWordFrame.images().front().payload.pixels, std::vector<std::uint8_t>{0x34,0x12,0x67,0x45,0xab,0x89,0xef,0xcd}));
   assert(std::equal(words.payload.begin(), words.payload.end(), fixedWords.data()));
+
+  onegen::Frame jpeg;
+  jpeg.payload_type = 5U;
+  jpeg.width = GraphicsJpegSourceFixture::width;
+  jpeg.height = GraphicsJpegSourceFixture::height;
+  jpeg.reported_layout.width = jpeg.width;
+  jpeg.reported_layout.height = jpeg.height;
+  jpeg.payload.assign(GraphicsJpegSourceFixture::bytes.begin(), GraphicsJpegSourceFixture::bytes.end());
+  RecordingContextSource jpegSource;
+  const auto jpegFrame = oneGenGraphicsFrame(jpeg, 7U, jpegSource);
+  assert(jpegFrame && jpegFrame->sourceComponents().size() == 1U && jpegFrame->images().size() == 1U);
+  const auto& compressed = jpegFrame->sourceComponents().front().payload;
+  assert(compressed.layout.format.authority == GraphicsFormatAuthority::GenTLPayloadType);
+  assert(compressed.layout.format.code == 5U && !compressed.layout.format.namespaceCode);
+  assert(compressed.layout.parts.front().kind == GraphicsSampleStorageKind::Encoded);
+  assert(!compressed.layout.parts.front().raster);
+  assert(jpegFrame->images().front().payload.pixelFormat == GraphicsImagePixelFormat::Jpeg);
+  assert(jpegFrame->images().front().payload.width == jpeg.width);
+  assert(jpegFrame->images().front().payload.height == jpeg.height);
+  assert(compressed.partBytes.front().data() == jpegFrame->images().front().payload.pixels.data());
+  assert(samplesEqual(compressed.partBytes.front(), jpeg.payload));
+  assert(jpegSource.allocations == 1U);
+  RecordingContextSource jpegDirectSource;
+  GraphicsFrameBuilder jpegDirectBuilder(jpegDirectSource);
+  auto* jpegReserve = jpegDirectBuilder.reserve(jpeg.payload.size());
+  assert(jpegReserve);
+  std::memcpy(jpegReserve, jpeg.payload.data(), jpeg.payload.size());
+  assert(oneGenCanFillDirectFrame(jpeg, {jpegReserve, jpeg.payload.size()}));
+  const auto jpegDirect = oneGenBuildDirectImageFrame(jpeg, 8U, jpegDirectBuilder, jpegReserve,
+                                                     jpeg.payload.size(), jpeg.payload.size());
+  assert(jpegDirect && jpegDirect->images().front().payload.pixels.data() == jpegReserve);
+  assert(jpegDirect->sourceComponents().front().payload.partBytes.front().data() == jpegReserve);
+  assert(jpegDirectSource.allocations == 1U);
+
+  onegen::Frame multipartJpeg;
+  onegen::Frame::Part jpegPart;
+  jpegPart.data_type = 10U; jpegPart.reported_layout.part_type = 10U;
+  jpegPart.width = jpeg.width; jpegPart.height = jpeg.height;
+  jpegPart.reported_layout.width = jpeg.width; jpegPart.reported_layout.height = jpeg.height;
+  jpegPart.payload = jpeg.payload;
+  multipartJpeg.parts.push_back(jpegPart);
+  const auto jpegMixed = oneGenGraphicsFrame(multipartJpeg, 9U, jpegSource);
+  assert(jpegMixed && jpegMixed->images().size() == 1U && jpegMixed->sourceComponents().size() == 1U);
+  const auto& mixedBytes = jpegMixed->sourceComponents().front().payload;
+  assert(mixedBytes.layout.format.authority == GraphicsFormatAuthority::GenTLPartDataType);
+  assert(mixedBytes.layout.format.code == 10U);
+  assert(mixedBytes.partBytes.front().data() == jpegMixed->images().front().payload.pixels.data());
+  assert(samplesEqual(mixedBytes.partBytes.front(), jpeg.payload));
+
+  jpeg.width = jpeg.height = 0U;
+  jpeg.reported_layout.width.reset(); jpeg.reported_layout.height.reset();
+  const auto jpegWithoutGeometry = oneGenGraphicsFrame(jpeg, 10U, jpegSource);
+  assert(jpegWithoutGeometry && jpegWithoutGeometry->sourceComponents().size() == 1U);
+  assert(jpegWithoutGeometry->images().empty());
+  assert(samplesEqual(jpegWithoutGeometry->sourceComponents().front().payload.partBytes.front(), jpeg.payload));
 
   onegen::Frame proprietary = mono;
   proprietary.pixel_format = 0x10001080099ULL; proprietary.format_namespace = 1000U;
