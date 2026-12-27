@@ -203,15 +203,6 @@ std::string modeUnavailable(const FeatureNode* node, const char* mode)
     return {};
 }
 
-ParameterEditor editorOf(const FeatureNode& node)
-{
-    if ((node.kind == NodeKind::Integer || node.kind == NodeKind::Float)
-        && (node.representation == "HexNumber" || node.representation == "IPV4Address"
-            || node.representation == "MACAddress"))
-        return ParameterEditor::Text;
-    return ParameterEditor::Automatic;
-}
-
 std::string segmentOf(const FeatureNode& node)
 {
     return node.display_name.empty() ? node.name : node.display_name;
@@ -237,6 +228,15 @@ std::string argumentText(ActionCall& call, const std::string& name, const std::s
 }  // namespace
 
 // GenApiDevice -------------------------------------------------------------------------------------
+
+ParameterEditor GenApiDevice::editorOf(const FeatureNode& node)
+{
+    if ((node.kind == NodeKind::Integer || node.kind == NodeKind::Float)
+        && (node.representation == "Hexadecimal" || node.representation == "IPv4"
+            || node.representation == "MAC address"))
+        return ParameterEditor::Text;
+    return ParameterEditor::Automatic;
+}
 
 bool GenApiDevice::paramWritable(int, const FeatureNode& node)
 {
