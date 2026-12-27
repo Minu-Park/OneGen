@@ -7,6 +7,7 @@
 #include "OneGenGraphicsFrameAdapter.h"
 #include "ProducerCoordinator.h"
 
+#include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <cstdint>
@@ -54,16 +55,41 @@ int main(int argc, char** argv) {
     // The recovered frame is the complete 64x4 Mono8 image, without its chunk trailer.
     assert(captured.payload_type == 4 && captured.buffer_info.image_present);
     assert(captured.payload.size() == 256U);
+    assert(captured.reported_layout.format == 0x01080001U); // PFNC Mono8
+    assert(captured.reported_layout.format_namespace == 4U); // GenTL PFNC_32BIT
     assert(conversion.frame);
     assert(conversion.rejection.empty());
     GraphicsFrame frame = std::move(conversion.frame).value();
     assert(frame.hasImage() && frame.images().size() == 1U);
+    assert(frame.sourceComponents().size() == 1U);
+    const auto& original = frame.sourceComponents().front().payload;
+    assert(original.layout.format && original.layout.format->authority == GraphicsFormatAuthority::GenTL);
+    assert(original.layout.format->code == 0x01080001U && original.layout.format->namespaceCode == 4U);
+    assert(original.partBytes.size() == 1U && original.partBytes.front().size() == captured.payload.size());
+    assert(std::equal(captured.payload.begin(), captured.payload.end(), original.partBytes.front().begin()));
     const auto& image = frame.images().front().payload;
+    assert(image.pixels.data() == original.partBytes.front().data());
     assert(image.width == 64 && image.height == 4 && image.stride == 64);
     assert(image.pixels.size() == 256U);
     // The synthetic producer fills the first buffer with (37 + 13 * index) & 0xff.
     for (std::size_t index = 0; index < image.pixels.size(); ++index)
       assert(image.pixels[index] == static_cast<std::uint8_t>((37U + 13U * index) & 0xffU));
+
+    // A producer that reports the same numeric code under UNKNOWN has not
+    // declared PFNC. Replay the same ordinary captured bytes without that
+    // namespace and verify the original remains available, not a guessed image.
+    captured.format_namespace = 0U;
+    captured.reported_layout.format_namespace = 0U;
+    GraphicsFrameBuilder unknownBuilder(context_source);
+    auto unknown = oneGenFillFrame(unknownBuilder, captured);
+    assert(unknown.frame && unknown.rejection.empty());
+    const auto rawOnly = std::move(unknown.frame).value();
+    assert(!rawOnly.hasImage() && rawOnly.sourceComponents().size() == 1U);
+    const auto& raw = rawOnly.sourceComponents().front().payload;
+    assert(raw.layout.format && raw.layout.format->code == 0x01080001U
+           && raw.layout.format->namespaceCode == 0U);
+    assert(raw.partBytes.size() == 1U && raw.partBytes.front().size() == captured.payload.size());
+    assert(std::equal(captured.payload.begin(), captured.payload.end(), raw.partBytes.front().begin()));
   } else {
     assert(scenario == "ChunkNoImage" || scenario == "ChunkImageRangeShort");
     assert(captured.payload_type == 4 && !captured.buffer_info.image_present);
