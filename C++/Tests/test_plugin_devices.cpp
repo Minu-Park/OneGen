@@ -2,6 +2,7 @@
 // stable ids, exclusive keys, partial producer failure and total search failure.
 // Usage: test_plugin_devices <SyntheticGenTL.cti> <FailingInitProducer.cti>
 #include "OneGenDevices.h"
+#include "Internal/NodeMap.h"
 
 #include <cassert>
 #include <cstdlib>
@@ -19,7 +20,51 @@ struct TestPlugin final : onegen::sdkplugin::OneGenPlugin {
 
 struct Scopes : onegen::sdkplugin::GenApiDevice {
     using onegen::sdkplugin::GenApiDevice::scopeOf;
+    using onegen::sdkplugin::GenApiDevice::editorOf;
 };
+
+void featureEditors()
+{
+    const char* xml = R"XML(<?xml version="1.0" encoding="utf-8"?>
+<RegisterDescription ModelName="EditorTest" VendorName="OneGen" StandardNameSpace="None"
+    SchemaMajorVersion="1" SchemaMinorVersion="1" SchemaSubMinorVersion="0"
+    MajorVersion="1" MinorVersion="0" SubMinorVersion="0"
+    ProductGuid="2D932CC6-EB68-4df9-8D9D-7D2DA4A0D108"
+    VersionGuid="02A80B24-C52C-45f6-B295-72B2167D71A9"
+    xmlns="http://www.genicam.org/GenApi/Version_1_1">
+  <Category Name="Root">
+    <pFeature>HexValue</pFeature><pFeature>IpValue</pFeature>
+    <pFeature>MacValue</pFeature><pFeature>DecimalValue</pFeature>
+    <pFeature>LinearValue</pFeature>
+  </Category>
+  <Integer Name="HexValue"><Value>17</Value><Representation>HexNumber</Representation></Integer>
+  <Integer Name="IpValue"><Value>17</Value><Representation>IPV4Address</Representation></Integer>
+  <Integer Name="MacValue"><Value>17</Value><Representation>MACAddress</Representation></Integer>
+  <Integer Name="DecimalValue"><Value>17</Value><Representation>PureNumber</Representation></Integer>
+  <Float Name="LinearValue"><Value>1.5</Value><Representation>Linear</Representation></Float>
+</RegisterDescription>)XML";
+    onegen::NodeMap map;
+    onegen::load_string_nodemap(map, xml);
+    const char* names[] = {"HexValue", "IpValue", "MacValue", "DecimalValue", "LinearValue"};
+    const char* representations[] = {"Hexadecimal", "IPv4", "MAC address", "Decimal", "Linear"};
+    int failures = 0;
+    for (int i = 0; i < 5; ++i)
+    {
+        const auto feature = onegen::snapshot(map.find(names[i]));
+        assert(feature.representation == representations[i]);
+        assert(feature.kind == (i == 4 ? onegen::NodeKind::Float : onegen::NodeKind::Integer));
+        if (i == 4) assert(feature.float_value == 1.5);
+        else assert(feature.int_value == 17);
+        const auto expected = i < 3 ? playground::ParameterEditor::Text
+                                    : playground::ParameterEditor::Automatic;
+        if (Scopes::editorOf(feature) != expected)
+        {
+            std::cerr << "Unexpected editor hint for " << representations[i] << '\n';
+            ++failures;
+        }
+    }
+    assert(failures == 0);
+}
 
 bool hasDetail(const playground::DeviceInfo& info, const std::string& name, const std::string& value)
 {
@@ -32,6 +77,12 @@ bool hasDetail(const playground::DeviceInfo& info, const std::string& name, cons
 
 int main(int argc, char** argv)
 {
+    featureEditors();
+    if (argc == 2 && std::string(argv[1]) == "--feature-editors")
+    {
+        std::cout << "Feature editor hints passed.\n";
+        return 0;
+    }
     assert(argc == 3);
     const auto synthetic = std::filesystem::canonical(argv[1]).string();
     const auto failing = std::filesystem::canonical(argv[2]).string();

@@ -61,6 +61,8 @@ protected:
      * selected stream: only that one has parameters, and SelectedDataStream names it.
      */
     [[nodiscard]] static std::string scopeOf(int module);
+    /** Maps the observed feature representation to the SDK editor hint. */
+    [[nodiscard]] static playground::ParameterEditor editorOf(const FeatureNode& node);
 
     void declareTree(int module, const FeatureNode& root);
     void declareNode(int module, const FeatureNode& node, const std::vector<std::string>& group);
