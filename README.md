@@ -69,10 +69,16 @@ format identity, namespace, part layout and capture facts. A recognized standard
 format is interpreted only when its reported namespace and layout support that
 interpretation. A byte-compatible image or Float32 depth plane shares the
 original storage; converted presentations have a separate derived resource
-linked to their original source. Unknown formats, missing format identity, and
-encoded JPEG without a reported extent remain original source components
-without an invented image layout. A recognized image may still need a separate
-zero-filled or row-normalized presentation if its delivered bytes do not match
+linked to their original source. For complete, byte-aligned PFNC image rows
+with reported geometry and padding, the adapter also asks GraphicsEngine for
+an exact typed view when its legacy conversion table has no entry. This does
+not widen the producer's direct-acquisition capability. Unknown formats,
+missing format identity, and encoded JPEG without a reported extent remain
+original source components without an invented image layout. The first
+original-only frame of each capture logs the reported component identity
+instead of claiming that a fitted image was shown. A recognized image may
+still need a separate zero-filled or row-normalized presentation if its
+delivered bytes do not match
 its declared layout; the original remains unchanged. A payload with no readable
 image or part bytes, a chunk payload that reports no image, and storage or
 transport refusals publish no frame. A producer that cannot answer whether a

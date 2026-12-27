@@ -658,6 +658,9 @@ void planarColorIsNotCoordinates()
       && original.layout.format->namespaceCode == GenTL::PIXELFORMAT_NAMESPACE_PFNC_32BIT);
   assert(original.partBytes.size() == 1U && samplesEqual(original.partBytes.front(), color.payload));
   assert(!colorFrame->hasImage()); // No planar color decoder is implemented in this adapter.
+  const auto notice = oneGenRawOnlyNotice(*colorFrame);
+  assert(notice.find("original source bytes retained") != std::string::npos);
+  assert(notice.find("code=0x2180021 namespace=4") != std::string::npos);
 
   auto coordinates = color;
   coordinates.pixel_format = abc;
@@ -691,8 +694,89 @@ void planarColorIsNotCoordinates()
   }
 }
 
+// These are existing GE interpretations, not a second decoder table. Each
+// case has complete, byte-aligned rows with genuine reported PFNC metadata.
+void engineSourceViews()
+{
+  const std::array<std::string_view, 25> names{
+      "Mono1p", "Mono32", "Mono32f", "YCbCr422_8", "YCbCr422_8_CbYCrY",
+      "RGB10p", "RGB12p", "RGB14", "BGR10p", "BGR12p", "BGR14", "BGR16", "RGB8a32",
+      "RGBa10", "RGBa10p", "RGBa12", "RGBa12p", "RGBa14", "RGBa16",
+      "BGRa10", "BGRa10p", "BGRa12", "BGRa12p", "BGRa14", "BGRa16"};
+  for (const auto name : names) {
+    const auto entry = std::find_if(GraphicsFormatRegistry::begin(), GraphicsFormatRegistry::end(),
+        [name](const auto& f) { return f.authority == GraphicsFormatAuthority::Pfnc && f.name == name; });
+    assert(entry != GraphicsFormatRegistry::end());
+    onegen::Frame source;
+    source.payload_type = GenTL::PAYLOAD_TYPE_IMAGE;
+    source.buffer_info.image_present = true;
+    source.width = 64U; source.height = 2U;
+    source.pixel_format = entry->code;
+    source.format_namespace = GenTL::PIXELFORMAT_NAMESPACE_PFNC_32BIT;
+    source.pixel_endianness = std::endian::native == std::endian::little ? 1U : 2U;
+    const auto rowBytes = (source.width * ((entry->code >> 16U) & 0xffU)) / 8U;
+    source.stride = rowBytes + 8U;
+    source.payload.resize(source.stride * source.height, 0U);
+    for (std::size_t y = 0; y < source.height; ++y)
+      std::fill_n(source.payload.begin() + y * source.stride + rowBytes, 8U, 0xabU);
+    source = reportFixture(std::move(source));
+
+    // The independent test-side descriptor proves the current GE query can
+    // interpret this ordinary layout, even when the old adapter map cannot.
+    GraphicsSampleComponentLayout layout;
+    layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::GenTL, entry->code, 4U, {}};
+    layout.extent = GraphicsSampleExtent{source.width, source.height};
+    GraphicsSamplePartLayout part;
+    part.kind = GraphicsSampleStorageKind::Raster;
+    part.extent = layout.extent;
+    part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, source.stride * 8U};
+    part.byteOrder = source.pixel_endianness == 1U ? GraphicsSampleByteOrder::LittleEndian : GraphicsSampleByteOrder::BigEndian;
+    layout.parts.push_back(part);
+    assert(graphicsSourceCanAliasImage(layout, 0U, source.payload.size()));
+    const auto verify = [&](const GraphicsFrame& frame) {
+      assert(frame.sourceComponents().size() == 1U && frame.images().size() == 1U);
+      const auto& raw = frame.sourceComponents().front();
+      const auto& image = frame.images().front();
+      assert(raw.payload.layout.format == layout.format);
+      assert(!raw.payload.layout.standardLayoutFormat);
+      assert(samplesEqual(raw.payload.partBytes.front(), source.payload));
+      assert(image.payload.pixels.data() == raw.payload.partBytes.front().data());
+      assert(image.descriptor.sampleAliases.size() == 1U);
+      assert(image.payload.stride == static_cast<int>(source.stride));
+      assert(oneGenRawOnlyNotice(frame).empty());
+    };
+    assert(oneGenCanFillDirectFrame(source, source.payload));
+    RecordingContextSource owned;
+    const auto frame = oneGenGraphicsFrame(source, 1U, owned);
+    assert(frame); verify(*frame);
+    FixedTestSource fixed(source.payload.size());
+    std::memcpy(fixed.data(), source.payload.data(), source.payload.size());
+    GraphicsFrameBuilder builder(fixed);
+    const auto direct = oneGenFillFixedFrame(builder, source, fixed.data(), fixed.size(),
+                                            {fixed.data(), fixed.size()});
+    assert(direct.frame && fixed.fallbackCalls == 0U); verify(direct.frame.value());
+    assert(direct.frame.value().firstImage()->payload.pixels.data() == fixed.data());
+
+    onegen::Frame multi = source;
+    multi.payload.clear(); multi.payload_type = GenTL::PAYLOAD_TYPE_MULTI_PART;
+    onegen::Frame::Part item;
+    item.data_type = GenTL::PART_DATATYPE_2D_IMAGE;
+    item.data_format = source.pixel_format; item.format_namespace = source.format_namespace;
+    item.width = source.width; item.height = source.height; item.stride = source.stride;
+    item.payload = source.payload;
+    reportFixturePart(item);
+    multi.parts = {item};
+    const auto multipart = oneGenGraphicsFrame(multi, 2U, owned);
+    assert(multipart); verify(*multipart);
+  }
+}
+
 int main(int argc, char** argv)
 {
+  if (argc == 2 && std::string_view(argv[1]) == "--engine-source-views") {
+    engineSourceViews();
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--canonical-source-views") {
     canonicalSourceAliases();
     return 0;
@@ -703,6 +787,7 @@ int main(int argc, char** argv)
   }
   canonicalSourceAliases();
   planarColorIsNotCoordinates();
+  engineSourceViews();
   RecordingContextSource localSource;
 
   onegen::Frame source;

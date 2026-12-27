@@ -96,6 +96,16 @@ struct OneGenConversion {
     std::optional<OneGenPlanarRejection> planarRejection;
 };
 
+[[nodiscard]] inline bool oneGenHasOnlyOriginals(const GraphicsFrame& frame) noexcept
+{
+    return frame.hasSourceComponents() && !frame.hasImage() && !frame.hasRangeFrame()
+        && !frame.hasPointCloud() && !frame.hasSurfaceMesh();
+}
+
+/** Describes an original-only frame without claiming that a fitted image was produced.
+ * Empty if a typed presentation exists or there are no original components. */
+[[nodiscard]] std::string oneGenRawOnlyNotice(const GraphicsFrame& frame);
+
 /** @brief Fits owned PFNC data into @p builder, which must be a fresh builder.
  *
  * Readable original bytes retain their reported source identity and layout. A supported typed view
