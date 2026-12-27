@@ -33,11 +33,11 @@ inline ImageSpan single_image_span(const Frame& frame, const std::uint8_t* base,
         || frame.height > (std::numeric_limits<std::size_t>::max)() / frame.stride)
       throw Error("grab: invalid single-image dimensions or stride");
     bytes = frame.stride * frame.height;
-    const auto layout = coordinate_format(frame.pixel_format);
-    if (layout.planar) {
-      if (bytes > (std::numeric_limits<std::size_t>::max)() / layout.components)
+    const auto layout = transport_image_layout(frame.pixel_format);
+    if (layout.planes > 1U) {
+      if (bytes > (std::numeric_limits<std::size_t>::max)() / layout.planes)
         throw Error("grab: planar image size exceeds the supported range");
-      bytes *= layout.components;
+      bytes *= layout.planes;
     }
     if (bytes > filled - offset) throw Error("grab: image exceeds delivered data");
   }
@@ -84,10 +84,10 @@ inline ImageSpan fitted_image_span(const Frame& frame, std::size_t filled) noexc
       && frame.height <= (std::numeric_limits<std::size_t>::max)() / frame.stride) {
     bytes = frame.stride * frame.height;
     sized = true;
-    const auto layout = coordinate_format(frame.pixel_format);
-    if (layout.planar) {
-      if (bytes > (std::numeric_limits<std::size_t>::max)() / layout.components) sized = false;
-      else bytes *= layout.components;
+    const auto layout = transport_image_layout(frame.pixel_format);
+    if (layout.planes > 1U) {
+      if (bytes > (std::numeric_limits<std::size_t>::max)() / layout.planes) sized = false;
+      else bytes *= layout.planes;
     }
   }
   for (const auto& chunk : frame.chunks) {
