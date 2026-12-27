@@ -1,6 +1,7 @@
 #include "OneGenGraphicsFrameAdapter.h"
 #include "GraphicsJpegSourceFixture.h"
 #include "Internal/CoordinateFormat.h"
+#include "Internal/FramePayload.h"
 #include <type_traits>
 #include <array>
 #include <algorithm>
@@ -617,13 +618,91 @@ onegen::Frame reportFixture(onegen::Frame frame)
   return frame;
 }
 
+// A 3D sensor can deliver independent color and calibrated coordinate data.
+// RGB8_Planar and Coord3D_ABC8_Planar have the same storage shape but never the same meaning.
+void planarColorIsNotCoordinates()
+{
+  constexpr std::uint64_t rgb = 0x02180021U;
+  constexpr std::uint64_t abc = 0x021800b3U;
+  assert(!onegen::coordinate_format(rgb).components);
+  assert(onegen::coordinate_format(abc).components == 3U);
+  for (const auto format : {rgb, abc}) {
+    const auto physical = onegen::transport_image_layout(format);
+    assert(physical.row_bits_per_pixel == 8U && physical.planes == 3U);
+  }
+  onegen::Frame color;
+  color.payload_type = GenTL::PAYLOAD_TYPE_IMAGE;
+  color.width = 2; color.height = 2; color.stride = 3;
+  color.pixel_format = rgb; color.format_namespace = GenTL::PIXELFORMAT_NAMESPACE_PFNC_32BIT;
+  color.pixel_endianness = 1;
+  color.buffer_info.image_present = true;
+  color.payload = {11,12,90,13,14,91, 21,22,92,23,24,93, 31,32,94,33,34,95};
+  color = reportFixture(std::move(color));
+  color.reported_layout.x_padding = 1U;
+  color.scan3d_geometry.emplace();
+  auto& geometry = *color.scan3d_geometry;
+  geometry.output_mode = "CalibratedABC_Grid";
+  geometry.coordinate_system = "Cartesian";
+  geometry.distance_unit = "Millimeter";
+  geometry.scale = {2.0,3.0,0.5}; geometry.offset = {10.0,20.0,-1.0};
+  const auto strictSpan = onegen::single_image_span(color, color.payload.data(), color.payload.size());
+  const auto fittedSpan = onegen::fitted_image_span(color, color.payload.size());
+  assert(strictSpan.offset == 0U && strictSpan.end == color.payload.size());
+  assert(fittedSpan.offset == 0U && fittedSpan.end == color.payload.size());
+  RecordingContextSource source;
+  const auto colorFrame = oneGenGraphicsFrame(color, 701, source);
+  assert(colorFrame && colorFrame->sourceComponents().size() == 1U);
+  assert(!colorFrame->hasRangeFrame()); // RGB bytes must never be interpreted as coordinates.
+  const auto& original = colorFrame->sourceComponents().front().payload;
+  assert(original.layout.format && original.layout.format->code == rgb
+      && original.layout.format->namespaceCode == GenTL::PIXELFORMAT_NAMESPACE_PFNC_32BIT);
+  assert(original.partBytes.size() == 1U && samplesEqual(original.partBytes.front(), color.payload));
+  assert(!colorFrame->hasImage()); // No planar color decoder is implemented in this adapter.
+
+  auto coordinates = color;
+  coordinates.pixel_format = abc;
+  coordinates.reported_layout.format = abc;
+  const auto coordinateFrame = oneGenGraphicsFrame(coordinates, 702, source);
+  assert(coordinateFrame && coordinateFrame->hasRangeFrame() && !coordinateFrame->hasImage());
+  assert(coordinateFrame->ranges().front().payload.physicalZAt(0) == 14.5);
+  assert(samplesEqual(coordinateFrame->sourceComponents().front().payload.partBytes.front(), color.payload));
+
+  // In a normal multipart capture color remains independent of a calibrated coordinate part.
+  auto multipart = color;
+  multipart.payload.clear(); multipart.payload_type = GenTL::PAYLOAD_TYPE_MULTI_PART;
+  onegen::Frame::Part colorPart;
+  colorPart.width = color.width; colorPart.height = color.height; colorPart.stride = color.stride;
+  colorPart.data_type = GenTL::PART_DATATYPE_2D_IMAGE;
+  colorPart.data_format = rgb; colorPart.format_namespace = color.format_namespace;
+  colorPart.payload = color.payload; colorPart.purpose_id = 1;
+  reportFixturePart(colorPart); colorPart.reported_layout.x_padding = 1U;
+  auto coordPart = colorPart;
+  coordPart.data_type = GenTL::PART_DATATYPE_3D_IMAGE; coordPart.data_format = abc;
+  coordPart.purpose_id = 2; reportFixturePart(coordPart);
+  multipart.parts = {colorPart, coordPart};
+  const auto combined = oneGenGraphicsFrame(multipart, 703, source);
+  assert(combined && combined->sourceComponents().size() == 2U);
+  assert(combined->ranges().size() == 1U && !combined->hasImage());
+  assert(combined->ranges().front().payload.physicalZAt(0) == 14.5);
+  for (std::size_t i = 0; i < 2U; ++i) {
+    const auto& raw = combined->sourceComponents()[i].payload;
+    assert(raw.layout.format && raw.layout.format->code == (i == 0U ? rgb : abc));
+    assert(samplesEqual(raw.partBytes.front(), color.payload));
+  }
+}
+
 int main(int argc, char** argv)
 {
   if (argc == 2 && std::string_view(argv[1]) == "--canonical-source-views") {
     canonicalSourceAliases();
     return 0;
   }
+  if (argc == 2 && std::string_view(argv[1]) == "--planar-color") {
+    planarColorIsNotCoordinates();
+    return 0;
+  }
   canonicalSourceAliases();
+  planarColorIsNotCoordinates();
   RecordingContextSource localSource;
 
   onegen::Frame source;

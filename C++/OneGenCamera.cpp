@@ -1457,9 +1457,8 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
       }
     }
   }
-  const auto layout = coordinate_format(f.pixel_format);
-  const auto bits_per_pixel = layout.planar ? layout.sample_bits
-      : static_cast<std::size_t>((f.pixel_format >> 16U) & 0xffU);
+  const auto layout = transport_image_layout(f.pixel_format);
+  const auto bits_per_pixel = static_cast<std::size_t>(layout.row_bits_per_pixel);
   layoutFacts.x_padding = reported(GenTL::BUFFER_INFO_XPADDING);
   const auto padding = static_cast<std::size_t>(layoutFacts.x_padding.value_or(0));
   // A stride that cannot be represented is an overflowing layout, not an unknown one.
@@ -1669,9 +1668,8 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
         part.source_id = facts.source_id.value_or(0);
         part.region_id = facts.region_id.value_or(0);
         part.purpose_id = facts.purpose_id.value_or(0);
-        const auto layout = coordinate_format(part.data_format);
-        const auto bits = layout.planar ? layout.sample_bits
-            : static_cast<std::size_t>((part.data_format >> 16U) & 0xffU);
+        const auto layout = transport_image_layout(part.data_format);
+        const auto bits = static_cast<std::size_t>(layout.row_bits_per_pixel);
         facts.x_padding = reportedPart(GenTL::BUFFER_PART_INFO_XPADDING);
         facts.delivered_height = reportedPart(GenTL::BUFFER_PART_INFO_DELIVERED_IMAGEHEIGHT);
         facts.height = reportedPart(GenTL::BUFFER_PART_INFO_HEIGHT);
@@ -1734,12 +1732,12 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
       } else {
         declared_bytes = f.stride * f.height;
         declared_known = true;
-        if (layout.planar && layout.components) {
-          if (declared_bytes > (std::numeric_limits<std::size_t>::max)() / layout.components) {
+        if (layout.planes > 1U) {
+          if (declared_bytes > (std::numeric_limits<std::size_t>::max)() / layout.planes) {
             declared_overflow = true;
             declared_known = false;
           } else {
-            declared_bytes *= layout.components;
+            declared_bytes *= layout.planes;
           }
         }
         if (declared_known && !padding) {

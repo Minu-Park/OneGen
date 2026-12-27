@@ -147,6 +147,25 @@ inline PixelLayout pixel_layout(std::uint64_t pfnc) noexcept
   }
 }
 
+/** Physical transport row shape, independent of whether planes are color or coordinates. */
+struct TransportImageLayout {
+  std::uint16_t row_bits_per_pixel = 0;
+  std::uint8_t planes = 1;
+};
+
+inline TransportImageLayout transport_image_layout(std::uint64_t format) noexcept
+{
+  const auto bits = static_cast<std::uint16_t>((format >> 16U) & 0xffU);
+  // Only exact 32-bit identities establish a known planar layout. Keep the
+  // existing reported effective-bit fallback for other storage descriptions.
+  if (format <= (std::numeric_limits<std::uint32_t>::max)()) {
+    const auto layout = pixel_layout(format);
+    if (layout.packing == PixelPacking::Planar && layout.planes > 1U)
+      return {static_cast<std::uint16_t>(bits / layout.planes), layout.planes};
+  }
+  return {bits, 1U};
+}
+
 /**
  * Bytes of @p height rows whose samples follow each other without a gap, for a format whose rows then end inside a
  * byte; zero for any other image. Producers count such rows in whole bytes and report a size or height that is off.
