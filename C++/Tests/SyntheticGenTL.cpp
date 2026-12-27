@@ -1030,6 +1030,8 @@ void fillFrame(BufferData& buffer, std::uint64_t frame, std::uint32_t device = 0
       // Chunk payload whose producer cannot answer BUFFER_INFO_IMAGEPRESENT; its chunk
       // descriptor at the image offset bounds the complete 64x4 Mono8 image, then a chunk.
       base(64, 4, mono8, PAYLOAD_TYPE_CHUNK_DATA, 264, 264);
+      buffer.format_namespace = PIXELFORMAT_NAMESPACE_PFNC_32BIT;
+      buffer.delivered_height = 4; // Complete reported Mono8 raster.
       buffer.image_present_available = false;
       buffer.contains_chunk = true;
       buffer.chunks.push_back({0, 0, 256});
@@ -1040,6 +1042,8 @@ void fillFrame(BufferData& buffer, std::uint64_t frame, std::uint32_t device = 0
       // The same missing answer, but no chunk descriptor: the delivered bytes hold the
       // complete declared image and eight trailing bytes of undetectable chunk data.
       base(64, 4, mono8, PAYLOAD_TYPE_CHUNK_DATA, 264, 264);
+      buffer.format_namespace = PIXELFORMAT_NAMESPACE_PFNC_32BIT;
+      buffer.delivered_height = 4; // Complete reported Mono8 raster.
       buffer.image_present_available = false;
       break;
     }
