@@ -729,10 +729,20 @@ void CameraDevice::handleConversion(const OneGenConversion& conversion, const Fr
         log(playground::LogLevel::Warning, "The frame is incomplete.");
     if (conversion.frame)
     {
-        if (conversion.anomalies.total() != 0U)
-            log(playground::LogLevel::Warning, "The frame did not match its description and was fitted.");
-        if (!conversion.rejection.empty())
-            log(playground::LogLevel::Warning, "The frame is shown without its rejected parts: " + conversion.rejection);
+        const auto& frame = conversion.frame.value();
+        if (oneGenHasOnlyOriginals(frame)) {
+            if (!rawOnlyNoticeEmitted_) {
+                rawOnlyNoticeEmitted_ = true;
+                auto notice = oneGenRawOnlyNotice(frame);
+                if (!conversion.rejection.empty()) notice += " Details: " + conversion.rejection;
+                log(playground::LogLevel::Warning, notice);
+            }
+        } else {
+            if (conversion.anomalies.total() != 0U)
+                log(playground::LogLevel::Warning, "The frame did not match its description and was fitted.");
+            if (!conversion.rejection.empty())
+                log(playground::LogLevel::Warning, "The frame is shown without its rejected parts: " + conversion.rejection);
+        }
         deliver(conversion.frame);
         return;
     }
@@ -793,6 +803,7 @@ void CameraDevice::start(CaptureMode mode)
     configureFixedSink();
     single_.store(single);
     singleDropped_ = false;
+    rawOnlyNoticeEmitted_ = false;
     try {
         lease_->live(single ? 1U : 0U);
     } catch (const std::exception& error) {

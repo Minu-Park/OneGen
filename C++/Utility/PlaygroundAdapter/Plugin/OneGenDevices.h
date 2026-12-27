@@ -159,6 +159,8 @@ private:
     std::atomic<bool> single_{false};
     /** Playground already knows why the Single has no frame. Used on the acquisition thread while it runs. */
     bool singleDropped_ = false;
+    /** The acquisition thread reports an original-only presentation once per capture. */
+    bool rawOnlyNoticeEmitted_ = false;
 };
 
 /** Finds GenTL Interfaces and cameras for the producer files the user chose. */

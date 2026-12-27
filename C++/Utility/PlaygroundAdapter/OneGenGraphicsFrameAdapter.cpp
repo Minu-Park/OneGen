@@ -391,6 +391,7 @@ void noteImage(const Report& report, const std::optional<std::size_t> part,
     samplePart.kind = GraphicsSampleStorageKind::Raster;
   }
   const auto* standard = reportedStandard(facts);
+  bool candidateEngineRaster = false;
   if (layout.extent && part.width <= kIntMax && part.height <= kIntMax
       && standard && facts.format && *facts.format == part.data_format
       && facts.width == part.width && facts.height && facts.x_padding && part.stride && part.stride <= kIntMax
@@ -414,9 +415,27 @@ void noteImage(const Report& report, const std::optional<std::size_t> part,
       else if (boundary == RowStart::Byte && checkedExtent(part.stride, part.height) == part.payload.size())
         samplePart.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded,
                                                  static_cast<std::uint64_t>(part.stride) * 8U};
+    } else if (!coordinate.components && format == GraphicsImagePixelFormat::Unknown
+               && standard->authority == GraphicsFormatAuthority::Pfnc
+               && standard->kind == GraphicsRegisteredFormatKind::Image) {
+      // A newer GE interpretation need not exist in the legacy conversion table.
+      // PFNC's effective size includes storage padding. Only complete rows
+      // ending at a byte, whose reported X padding agrees with the pitch,
+      // can make this candidate; GE still decides exact format/packing/order.
+      const auto rowBits = std::uint64_t{part.width} * ((standard->code >> 16U) & 0xffU);
+      const auto rowBytes = rowBits / 8U;
+      if (rowBits != 0U && rowBits % 8U == 0U && rowBytes <= part.stride
+          && *facts.x_padding == part.stride - rowBytes
+          && checkedExtent(part.stride, part.height) == part.payload.size()) {
+        samplePart.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded,
+                                                 static_cast<std::uint64_t>(part.stride) * 8U};
+        candidateEngineRaster = true;
+      }
     }
   }
   layout.parts.push_back(std::move(samplePart));
+  if (candidateEngineRaster && !graphicsSourceCanAliasImage(layout, 0U, part.payload.size()))
+    layout.parts.front().raster.reset();
   return layout;
 }
 
@@ -1773,6 +1792,17 @@ namespace {
         represented[index] = true;
         return;
       }
+      if (part.data_type == kPart2dImage && pixelFormat(part.data_format) == GraphicsImagePixelFormat::Unknown) {
+        const auto layout = canonicalSourceLayout(part, source.reported_layout.pixel_endianness);
+        if (graphicsSourceCanAliasImage(layout, 0U, part.payload.size())) {
+          // No conversion plan is necessary for a GE-owned exact interpretation.
+          PlannedImageSpec aliasSpec;
+          aliasSpec.pfnc = part.data_format;
+          represented[index] = true;
+          addImage(index, std::move(aliasSpec));
+          return;
+        }
+      }
       if (part.data_type == kPartJpeg) {
         const auto layout = canonicalSourceLayout(part, source.reported_layout.pixel_endianness);
         if (!graphicsSourceCanAliasImage(layout, 0U, part.payload.size())) {
@@ -2076,6 +2106,23 @@ namespace {
 }
 
 } // namespace
+
+std::string oneGenRawOnlyNotice(const GraphicsFrame& frame)
+{
+  if (!oneGenHasOnlyOriginals(frame)) return {};
+  const auto& layout = frame.sourceComponents().front().payload.layout;
+  std::ostringstream message;
+  message << "No supported typed presentation for this frame; original source bytes retained (first component: ";
+  if (layout.format) {
+    message << layout.format->authority << " code=0x" << std::hex << layout.format->code << std::dec;
+    if (layout.format->namespaceCode) message << " namespace=" << *layout.format->namespaceCode;
+    else message << " namespace not reported";
+  } else {
+    message << "format not reported";
+  }
+  message << ").";
+  return message.str();
+}
 
 OneGenConversion oneGenFillFrame(
     GraphicsFrameBuilder& builder, const onegen::Frame& source, const GraphicsCamera& camera)
