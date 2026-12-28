@@ -140,9 +140,10 @@ The actions `onegen.copy-module-settings` and `onegen.restore-module-settings` s
 
 
 GenTL 1.5 multipart buffers are retained without a vendor SDK. The Playground
-adapter assembles standard PFNC `Coord3D_ABC32f` and `Coord3D_C16` range data
-with matching mono intensity and confidence parts. SFNC coordinate scale,
-offset, invalid-value, and distance-unit features are snapshotted before
+adapter assembles standard PFNC range data, including `Coord3D_ABC32f`,
+`Coord3D_C16` and `Coord3D_C32f`, with matching mono intensity and confidence
+parts. SFNC coordinate scale, offset, invalid-value, and distance-unit features
+are snapshotted before
 acquisition; missing calibration is never guessed into physical units, so the data is
 published as an uncalibrated pixel grid or as raw bytes and the anomaly is counted.
 
@@ -238,7 +239,24 @@ still requires captured-buffer validation.
 
 3D conversion supports unpacked PFNC C, AC and ABC at 8/16-bit integer and 32/64-bit
 float depth, plus packed 10/12-bit `p` layouts. AC/ABC support interleaved and planar
-storage in either byte order. CalibratedC needs only C calibration, including a readable
+storage in either byte order.
+
+A complete single-component [PFNC `Coord3D_C32f` (0x012000BF)](https://www.emva.org/wp-content/uploads/GenICamPixelFormatValues.pdf)
+source with reported native byte order and dense Float32 rows can use
+GraphicsEngine's exact read-only original Z view (`addSourceRangeView()`)
+when that layout qualifies and no disparity or polar conversion is needed.
+This retains the original float codes; scalar calibration remains Range
+scale/offset metadata rather than a rewritten Z plane. The validity mask is
+still generated, and any required additional coordinate, intensity or confidence
+channels have their own derived arrays. Supported integer heights, interleaved
+coordinates and formats requiring a conversion use derived Range data instead
+of relabelling the original bytes. Sharing Z is
+not a guarantee that the complete frame uses the announced capture slot:
+all its required channels must also fit. The ordinary source-view fixture
+checks the original Z address and values together with validity; actual
+3D camera Live direct delivery and device-specific performance remain unverified.
+
+CalibratedC needs only C calibration, including a readable
 C-only selector or selector-free scalar calibration identified by an explicit CalibratedC
 mode. RectifiedC requires all three calibrated axes and applies physical XY sampling. Only such a
 range is `UniformPhysical` with X/Y scales and offsets; explicit X/Y values and pixel grids leave
