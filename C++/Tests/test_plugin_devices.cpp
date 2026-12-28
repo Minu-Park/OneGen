@@ -1,7 +1,9 @@
 // Plugin SDK v1 discovery against the synthetic GenTL producer: the Interface/camera tree,
-// stable ids, exclusive keys, partial producer failure and total search failure.
-// Usage: test_plugin_devices <SyntheticGenTL.cti> <FailingInitProducer.cti>
+// path-independent ids, exclusive keys, partial producer failure and total search failure.
+// Usage: test_plugin_devices <SyntheticGenTL.cti> <FailingInitProducer.cti> <GuardProbe>
+//        test_plugin_devices --feature-editors | --device-ids
 #include "OneGenDevices.h"
+#include "OneGenDeviceIds.h"
 #include "Internal/NodeMap.h"
 
 #include <cassert>
@@ -83,14 +85,110 @@ bool hasDetail(const playground::DeviceInfo& info, const std::string& name, cons
     return false;
 }
 
+void deviceIds()
+{
+    using namespace onegen::sdkplugin::device_ids;
+
+    const std::string firstPath = (std::filesystem::path("install") / "vendor-a" / "Producer.cti").string();
+    const std::string movedPath = (std::filesystem::path("relocated") / "vendor-b" / "Producer.cti").string();
+    // Relocation: only the CTI filename enters a public id.
+    assert(producerFileNameOf(firstPath) == "Producer.cti");
+    assert(producerFileNameOf(movedPath) == "Producer.cti");
+    assert(interfaceIdOf(producerFileNameOf(firstPath), "Interface 0")
+           == interfaceIdOf(producerFileNameOf(movedPath), "Interface 0"));
+    assert(cameraIdOf(producerFileNameOf(firstPath), "Interface 0", "Device 7")
+           == cameraIdOf(producerFileNameOf(movedPath), "Interface 0", "Device 7"));
+
+    // Escaping: '%' and both id separators stay literal inside one component.
+    assert(escapeIdPart("a%b/c\\d") == "a%25b%2Fc%5Cd");
+    assert(interfaceIdOf("My%CTI.cti", "if%1") == "iface:My%25CTI.cti/if%251");
+    assert(cameraIdOf("My%CTI.cti", "if/1", "dev\\2") == "cam:My%25CTI.cti/if%2F1/dev%5C2");
+
+    const std::string canonicalFirst = producerKeyOf(firstPath);
+    const std::string canonicalMoved = producerKeyOf(movedPath);
+    onegen::InterfaceInfo interfaceInfo;
+    interfaceInfo.id = "if%1";
+    interfaceInfo.cti_path = canonicalFirst;
+    interfaceInfo.display_name = "Board";
+    interfaceInfo.tl_type = "GEV";
+    onegen::DeviceInfo deviceInfo;
+    deviceInfo.id = "dev 7";
+    deviceInfo.vendor = "Vendor";
+    deviceInfo.model = "Model";
+    deviceInfo.serial = "SN-1";
+    deviceInfo.display_name = "Camera";
+    deviceInfo.cti_path = canonicalFirst;
+    deviceInfo.interface_id = interfaceInfo.id;
+    deviceInfo.tl_type = "GEV";
+
+    const std::string expectedInterfaceId = interfaceIdOf("Producer.cti", interfaceInfo.id);
+    const std::string expectedCameraId = cameraIdOf("Producer.cti", interfaceInfo.id, deviceInfo.id);
+    const auto catalog = buildPublicDeviceCatalog({interfaceInfo}, {deviceInfo});
+    assert(catalog.entries.size() == 2U);
+    assert(catalog.entries[0].id == expectedInterfaceId);
+    assert(catalog.entries[1].id == expectedCameraId);
+    // Parent link and producer details use the same filename while routing keeps the canonical path.
+    assert(catalog.entries[1].parentId == catalog.entries[0].id);
+    assert(catalog.interfacesById.at(expectedInterfaceId).cti_path == canonicalFirst);
+    assert(catalog.devicesById.at(expectedCameraId).cti_path == canonicalFirst);
+    assert(hasDetail(catalog.entries[0], "Producer", canonicalFirst));
+    assert(hasDetail(catalog.entries[1], "Producer", canonicalFirst));
+    assert(catalog.entries[1].exclusiveKey == playground::cameraKey("SN-1"));
+
+    auto movedInterface = interfaceInfo;
+    auto movedDevice = deviceInfo;
+    movedInterface.cti_path = canonicalMoved;
+    movedDevice.cti_path = canonicalMoved;
+    const auto movedCatalog = buildPublicDeviceCatalog({movedInterface}, {movedDevice});
+    assert(movedCatalog.entries.size() == 2U);
+    assert(movedCatalog.entries[0].id == catalog.entries[0].id);
+    assert(movedCatalog.entries[1].id == catalog.entries[1].id);
+    assert(movedCatalog.entries[1].parentId == movedCatalog.entries[0].id);
+
+    // A duplicate public id from different CTI paths is refused before a catalog is published.
+    bool interfaceCollision = false;
+    try {
+        (void)buildPublicDeviceCatalog({interfaceInfo, movedInterface}, {});
+    } catch (const std::exception& error) {
+        const std::string message = error.what();
+        interfaceCollision = message.find("Ambiguous public interface ID") != std::string::npos
+            && message.find(expectedInterfaceId) != std::string::npos
+            && message.find(canonicalFirst) != std::string::npos
+            && message.find(canonicalMoved) != std::string::npos;
+    }
+    assert(interfaceCollision);
+
+    bool cameraCollision = false;
+    try {
+        (void)buildPublicDeviceCatalog({}, {deviceInfo, movedDevice});
+    } catch (const std::exception& error) {
+        const std::string message = error.what();
+        cameraCollision = message.find("Ambiguous public camera ID") != std::string::npos
+            && message.find(expectedCameraId) != std::string::npos
+            && message.find(canonicalFirst) != std::string::npos
+            && message.find(canonicalMoved) != std::string::npos;
+    }
+    assert(cameraCollision);
+
+    const auto samePathDuplicate = buildPublicDeviceCatalog({interfaceInfo, interfaceInfo},
+                                                            {deviceInfo, deviceInfo});
+    assert(samePathDuplicate.entries.size() == 2U);
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
 {
     featureEditors();
+    deviceIds();
     if (argc == 2 && std::string(argv[1]) == "--feature-editors")
     {
         std::cout << "Feature editor hints passed.\n";
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--device-ids")
+    {
+        std::cout << "Device id helpers passed.\n";
         return 0;
     }
     assert(argc == 4);
@@ -120,6 +218,13 @@ int main(int argc, char** argv)
     assert(interfaceInfo && cameraInfo);
     assert(!interfaceInfo->id.empty() && !cameraInfo->id.empty());
     assert(cameraInfo->parentId == interfaceInfo->id);
+    const std::string producerFileName = onegen::sdkplugin::device_ids::producerFileNameOf(synthetic);
+    assert(interfaceInfo->id.rfind("iface:" + onegen::sdkplugin::device_ids::escapeIdPart(producerFileName) + "/",
+                                   0) == 0);
+    assert(cameraInfo->id.rfind("cam:" + onegen::sdkplugin::device_ids::escapeIdPart(producerFileName) + "/",
+                                0) == 0);
+    assert(hasDetail(*interfaceInfo, "Producer", synthetic));
+    assert(hasDetail(*cameraInfo, "Producer", synthetic));
     assert(hasDetail(*cameraInfo, "Serial number", "SYNTH-0001"));
     assert(hasDetail(*cameraInfo, "Model", "Synthetic Camera"));
     if (gev)

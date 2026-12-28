@@ -1,4 +1,5 @@
 #include "OneGenDevices.h"
+#include "OneGenDeviceIds.h"
 
 #include "Internal/FixedBufferSink.h"
 #include "OneGen.h"
@@ -20,11 +21,7 @@
 using namespace playground;
 
 namespace onegen::sdkplugin {
-namespace {
-
-constexpr std::array<const char*, 5> kModuleNames{
-    "RemoteDevice", "DataStream", "Device", "Interface", "System/TL"};
-constexpr std::uint32_t kDirectSlots = 64;
+namespace device_ids {
 
 std::string producerKeyOf(const std::string& cti)
 {
@@ -34,12 +31,11 @@ std::string producerKeyOf(const std::string& cti)
     return (error ? path.lexically_normal() : canonical).string();
 }
 
-std::string joinKey(const std::string& first, const std::string& second)
+std::string producerFileNameOf(const std::string& cti)
 {
-    return first + '\0' + second;
+    return std::filesystem::path(producerKeyOf(cti)).filename().string();
 }
 
-/** Escapes the id separator (and '%') so device ids stay readable unique text. */
 std::string escapeIdPart(const std::string& part)
 {
     std::string result;
@@ -54,14 +50,29 @@ std::string escapeIdPart(const std::string& part)
     return result;
 }
 
-std::string interfaceIdOf(const std::string& ctiKey, const std::string& interfaceId)
+std::string interfaceIdOf(const std::string& producerFileName, const std::string& interfaceId)
 {
-    return "iface:" + escapeIdPart(ctiKey) + "/" + escapeIdPart(interfaceId);
+    return "iface:" + escapeIdPart(producerFileName) + "/" + escapeIdPart(interfaceId);
 }
 
-std::string cameraIdOf(const std::string& ctiKey, const std::string& interfaceId, const std::string& deviceId)
+std::string cameraIdOf(const std::string& producerFileName, const std::string& interfaceId,
+                       const std::string& deviceId)
 {
-    return "cam:" + escapeIdPart(ctiKey) + "/" + escapeIdPart(interfaceId) + "/" + escapeIdPart(deviceId);
+    return "cam:" + escapeIdPart(producerFileName) + "/" + escapeIdPart(interfaceId) + "/"
+         + escapeIdPart(deviceId);
+}
+
+}  // namespace device_ids
+
+namespace {
+
+constexpr std::array<const char*, 5> kModuleNames{
+    "RemoteDevice", "DataStream", "Device", "Interface", "System/TL"};
+constexpr std::uint32_t kDirectSlots = 64;
+
+std::string joinKey(const std::string& first, const std::string& second)
+{
+    return first + '\0' + second;
 }
 
 /** Last `SN_<serial>` token of a producer InterfaceID, as the board claim key source. */
@@ -226,6 +237,79 @@ std::string argumentText(ActionCall& call, const std::string& name, const std::s
 }
 
 }  // namespace
+
+namespace device_ids {
+
+PublicDeviceCatalog buildPublicDeviceCatalog(const std::vector<InterfaceInfo>& interfaces,
+                                             const std::vector<DeviceInfo>& devices)
+{
+    PublicDeviceCatalog catalog;
+    for (const auto& info : interfaces)
+    {
+        const std::string ctiKey = producerKeyOf(info.cti_path);
+        const std::string ctiFileName = producerFileNameOf(info.cti_path);
+        const std::string id = interfaceIdOf(ctiFileName, info.id);
+        const auto inserted = catalog.interfacesById.emplace(id, info);
+        if (!inserted.second)
+        {
+            const std::string existingKey = producerKeyOf(inserted.first->second.cti_path);
+            if (existingKey == ctiKey) continue;
+            throw DeviceError("Ambiguous public interface ID \"" + id + "\": CTI filename \""
+                                  + ctiFileName + "\" matches different producer paths \""
+                                  + existingKey + "\" and \"" + ctiKey + "\".",
+                              DeviceErrorKind::Failed);
+        }
+        playground::DeviceInfo entry;
+        entry.id = id;
+        entry.name = info.display_name.empty() ? info.id : info.display_name;
+        entry.canCapture = false;
+        entry.details.push_back({"Producer", info.cti_path});
+        entry.details.push_back({"Interface ID", info.id});
+        if (!info.tl_type.empty()) entry.details.push_back({"Type", info.tl_type});
+        if (!info.vendor.empty()) entry.details.push_back({"Vendor", info.vendor});
+        const auto scope = interfaceClaimScope(info.tl_type);
+        entry.details.push_back({"Claim", scope == InterfaceClaimScope::Camera ? "Shared per camera"
+                                                                                : "Exclusive board"});
+        if (scope != InterfaceClaimScope::Camera)
+            entry.exclusiveKey = frameGrabberKey(boardSerialToken(info.id));
+        catalog.entries.push_back(std::move(entry));
+    }
+    for (const auto& device : devices)
+    {
+        const std::string ctiKey = producerKeyOf(device.cti_path);
+        const std::string ctiFileName = producerFileNameOf(device.cti_path);
+        const std::string id = cameraIdOf(ctiFileName, device.interface_id, device.id);
+        const auto inserted = catalog.devicesById.emplace(id, device);
+        if (!inserted.second)
+        {
+            const std::string existingKey = producerKeyOf(inserted.first->second.cti_path);
+            if (existingKey == ctiKey) continue;
+            throw DeviceError("Ambiguous public camera ID \"" + id + "\": CTI filename \""
+                                  + ctiFileName + "\" matches different producer paths \""
+                                  + existingKey + "\" and \"" + ctiKey + "\".",
+                              DeviceErrorKind::Failed);
+        }
+        playground::DeviceInfo entry;
+        entry.id = id;
+        entry.name = device.display_name.empty() ? device.id : device.display_name;
+        entry.parentId = interfaceIdOf(ctiFileName, device.interface_id);
+        if (!device.model.empty()) entry.details.push_back({"Model", device.model});
+        if (!device.serial.empty()) entry.details.push_back({"Serial number", device.serial});
+        if (!device.vendor.empty()) entry.details.push_back({"Vendor", device.vendor});
+        if (!device.user_defined_name.empty())
+            entry.details.push_back({"User-defined name", device.user_defined_name});
+        if (!device.ip.empty()) entry.details.push_back({"IP address", device.ip});
+        if (!device.tl_type.empty()) entry.details.push_back({"Type", device.tl_type});
+        entry.details.push_back({"Producer", device.cti_path});
+        entry.details.push_back({"Interface ID", device.interface_id});
+        if (interfaceClaimScope(device.tl_type) == InterfaceClaimScope::Camera)
+            entry.exclusiveKey = cameraKey(device.serial);
+        catalog.entries.push_back(std::move(entry));
+    }
+    return catalog;
+}
+
+}  // namespace device_ids
 
 // GenApiDevice -------------------------------------------------------------------------------------
 
@@ -1041,10 +1125,10 @@ std::vector<playground::DeviceInfo> OneGenPlugin::findDevices()
 
     std::map<std::string, InterfaceInfo> interfaceByKey;
     for (const auto& info : result.interfaces)
-        interfaceByKey[joinKey(producerKeyOf(info.cti_path), info.id)] = info;
+        interfaceByKey[joinKey(device_ids::producerKeyOf(info.cti_path), info.id)] = info;
     for (const auto& device : result.devices)
     {
-        const std::string key = joinKey(producerKeyOf(device.cti_path), device.interface_id);
+        const std::string key = joinKey(device_ids::producerKeyOf(device.cti_path), device.interface_id);
         interfaceByKey.try_emplace(key, InterfaceInfo{device.interface_id, device.cti_path,
                                                        device.interface_id, {}, device.tl_type});
     }
@@ -1061,55 +1145,15 @@ std::vector<playground::DeviceInfo> OneGenPlugin::findDevices()
         return std::tie(left.cti_path, left.id) < std::tie(right.cti_path, right.id);
     });
 
-    std::vector<playground::DeviceInfo> found;
+    // Build and validate the public catalog before changing the published maps or state.
+    device_ids::PublicDeviceCatalog catalog = device_ids::buildPublicDeviceCatalog(interfaces, devices);
     {
         std::lock_guard lock(mutex_);
-        interfacesById_.clear();
-        devicesById_.clear();
-        interfaceByKey_ = interfaceByKey;
-        for (const auto& info : interfaces)
-        {
-            const std::string ctiKey = producerKeyOf(info.cti_path);
-            const std::string id = interfaceIdOf(ctiKey, info.id);
-            interfacesById_[id] = info;
-            playground::DeviceInfo entry;
-            entry.id = id;
-            entry.name = info.display_name.empty() ? info.id : info.display_name;
-            entry.canCapture = false;
-            entry.details.push_back({"Producer", info.cti_path});
-            entry.details.push_back({"Interface ID", info.id});
-            if (!info.tl_type.empty()) entry.details.push_back({"Type", info.tl_type});
-            if (!info.vendor.empty()) entry.details.push_back({"Vendor", info.vendor});
-            const auto scope = interfaceClaimScope(info.tl_type);
-            entry.details.push_back({"Claim", scope == InterfaceClaimScope::Camera ? "Shared per camera" : "Exclusive board"});
-            if (scope != InterfaceClaimScope::Camera)
-                entry.exclusiveKey = frameGrabberKey(boardSerialToken(info.id));
-            found.push_back(std::move(entry));
-        }
-        for (const auto& device : devices)
-        {
-            const std::string ctiKey = producerKeyOf(device.cti_path);
-            const std::string id = cameraIdOf(ctiKey, device.interface_id, device.id);
-            devicesById_[id] = device;
-            playground::DeviceInfo entry;
-            entry.id = id;
-            entry.name = device.display_name.empty() ? device.id : device.display_name;
-            entry.parentId = interfaceIdOf(ctiKey, device.interface_id);
-            if (!device.model.empty()) entry.details.push_back({"Model", device.model});
-            if (!device.serial.empty()) entry.details.push_back({"Serial number", device.serial});
-            if (!device.vendor.empty()) entry.details.push_back({"Vendor", device.vendor});
-            if (!device.user_defined_name.empty())
-                entry.details.push_back({"User-defined name", device.user_defined_name});
-            if (!device.ip.empty()) entry.details.push_back({"IP address", device.ip});
-            if (!device.tl_type.empty()) entry.details.push_back({"Type", device.tl_type});
-            entry.details.push_back({"Producer", device.cti_path});
-            entry.details.push_back({"Interface ID", device.interface_id});
-            if (interfaceClaimScope(device.tl_type) == InterfaceClaimScope::Camera)
-                entry.exclusiveKey = cameraKey(device.serial);
-            found.push_back(std::move(entry));
-        }
+        interfacesById_ = std::move(catalog.interfacesById);
+        devicesById_ = std::move(catalog.devicesById);
+        interfaceByKey_ = std::move(interfaceByKey);
     }
-    return found;
+    return std::move(catalog.entries);
 }
 
 std::unique_ptr<Device> OneGenPlugin::createDevice(const playground::DeviceInfo& info)
@@ -1121,8 +1165,8 @@ std::unique_ptr<Device> OneGenPlugin::createDevice(const playground::DeviceInfo&
     {
         InterfaceInfo interfaceInfo{found->second.interface_id, found->second.cti_path,
                                     found->second.interface_id, {}, found->second.tl_type};
-        if (const auto parent = interfaceByKey_.find(joinKey(producerKeyOf(found->second.cti_path),
-                                                            found->second.interface_id));
+        if (const auto parent = interfaceByKey_.find(joinKey(
+                device_ids::producerKeyOf(found->second.cti_path), found->second.interface_id));
             parent != interfaceByKey_.end())
             interfaceInfo = parent->second;
         return std::make_unique<CameraDevice>(shared_, found->second, interfaceInfo);
