@@ -334,13 +334,81 @@ void noteImage(const Report& report, const std::optional<std::size_t> part,
   return stride * rows;
 }
 
+/**
+ * Full GVSP_PIXEL_TYPE values of the legacy GigE Vision formats shared with PFNC.
+ * The low 16-bit GVSP IDs 1..0x33 alone are not enough to identify a format, so the
+ * full value is matched without truncating a wider reported code. The legacy packed
+ * values that only the GigE Vision registry defines are resolved before this fallback.
+ */
+[[nodiscard]] constexpr bool isSharedLegacyGigEVisionFormat(const std::uint64_t code) noexcept
+{
+  switch (code) {
+    // Mono: GVSP IDs 0x01, 0x02, 0x03, 0x05, 0x07, 0x25.
+    case 0x01080001ULL: // Mono8
+    case 0x01080002ULL: // Mono8s
+    case 0x01100003ULL: // Mono10
+    case 0x01100005ULL: // Mono12
+    case 0x01100007ULL: // Mono16
+    case 0x01100025ULL: // Mono14
+    // Bayer 8-bit: GVSP IDs 0x08..0x0B.
+    case 0x01080008ULL: // BayerGR8
+    case 0x01080009ULL: // BayerRG8
+    case 0x0108000AULL: // BayerGB8
+    case 0x0108000BULL: // BayerBG8
+    // Bayer 10-bit and 12-bit: GVSP IDs 0x0C..0x13.
+    case 0x0110000CULL: // BayerGR10
+    case 0x0110000DULL: // BayerRG10
+    case 0x0110000EULL: // BayerGB10
+    case 0x0110000FULL: // BayerBG10
+    case 0x01100010ULL: // BayerGR12
+    case 0x01100011ULL: // BayerRG12
+    case 0x01100012ULL: // BayerGB12
+    case 0x01100013ULL: // BayerBG12
+    // Bayer 16-bit: GVSP IDs 0x2E..0x31.
+    case 0x0110002EULL: // BayerGR16
+    case 0x0110002FULL: // BayerRG16
+    case 0x01100030ULL: // BayerGB16
+    case 0x01100031ULL: // BayerBG16
+    // RGB and RGBA: GVSP IDs 0x14..0x1B, 0x1D, 0x33.
+    case 0x02180014ULL: // RGB8
+    case 0x02180015ULL: // BGR8
+    case 0x02200016ULL: // RGBa8
+    case 0x02200017ULL: // BGRa8
+    case 0x02300018ULL: // RGB10
+    case 0x02300019ULL: // BGR10
+    case 0x0230001AULL: // RGB12
+    case 0x0230001BULL: // BGR12
+    case 0x0220001DULL: // RGB10p32
+    case 0x02300033ULL: // RGB16
+    // YUV: GVSP IDs 0x1E..0x20, 0x32.
+    case 0x020C001EULL: // YUV411_8_UYYVYY
+    case 0x0210001FULL: // YUV422_8_UYVY
+    case 0x02100032ULL: // YUV422_8
+    case 0x02180020ULL: // YUV8_UYV
+    // Planar RGB: GVSP IDs 0x21..0x24.
+    case 0x02180021ULL: // RGB8_Planar
+    case 0x02300022ULL: // RGB10_Planar
+    case 0x02300023ULL: // RGB12_Planar
+    case 0x02300024ULL: // RGB16_Planar
+      return true;
+    default:
+      return false;
+  }
+}
+
 /** Resolve declared standard domains, never a numeric resemblance or absent report. */
 [[nodiscard]] const GraphicsRegisteredFormat* reportedStandard(const onegen::Frame::ReportedLayout& facts)
 {
   if (!facts.format) return nullptr;
-  const auto authority = facts.format_namespace == 4U ? GraphicsFormatAuthority::Pfnc
-      : facts.format_namespace == 1U ? GraphicsFormatAuthority::GigEVision : nullptr;
-  return authority ? GraphicsFormatRegistry::find(authority, *facts.format) : nullptr;
+  if (facts.format_namespace == 4U)
+    return GraphicsFormatRegistry::find(GraphicsFormatAuthority::Pfnc, *facts.format);
+  if (facts.format_namespace != 1U) return nullptr;
+  // Exact GigE Vision entries keep priority; only documented shared legacy GVSP
+  // full values may fall back to the PFNC registry.
+  if (const auto* exact = GraphicsFormatRegistry::find(GraphicsFormatAuthority::GigEVision, *facts.format))
+    return exact;
+  if (!isSharedLegacyGigEVisionFormat(*facts.format)) return nullptr;
+  return GraphicsFormatRegistry::find(GraphicsFormatAuthority::Pfnc, *facts.format);
 }
 
 /** Preserve the transport facts and actual readable source extent; unknown rows remain unknown. */

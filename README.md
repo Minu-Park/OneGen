@@ -66,26 +66,31 @@ configure a fresh build directory.
 ## Runtime
 
 The adapter retains the original readable transport bytes and reported GenTL
-format identity, namespace, part layout and capture facts. A recognized standard
-format is interpreted only when its reported namespace and layout support that
-interpretation. A byte-compatible image or Float32 depth plane shares the
-original storage; converted presentations have a separate derived resource
-linked to their original source. For complete, byte-aligned PFNC image rows
-with reported geometry and padding, the adapter also asks GraphicsEngine for
-an exact typed view when its legacy conversion table has no entry. This does
-not widen the producer's direct-acquisition capability. Unknown formats,
-missing format identity, and encoded JPEG without a reported extent remain
-original source components without an invented image layout. The first
-original-only frame of each capture logs the reported component identity
-instead of claiming that a fitted image was shown. A recognized image may
-still need a separate zero-filled or row-normalized presentation if its
-delivered bytes do not match
-its declared layout; the original remains unchanged. A payload with no readable
-image or part bytes, a chunk payload that reports no image, and storage or
-transport refusals publish no frame. A producer that cannot answer whether a
-chunk payload contains an image is not treated as reporting that there is none:
-acquisition retains the image only when bounded image evidence lies inside the
-delivered bytes, not from announced buffer capacity alone.
+format identity, namespace, part layout and capture facts; original components
+keep the reported namespace, code and bytes. Namespace 4 is PFNC 32-bit.
+Namespace 1 is GigE Vision: exact GigE Vision registry entries take priority,
+then only documented legacy GVSP_PIXEL_TYPE values (GVSP IDs 1 through 0x33)
+may resolve through the PFNC registry. The full code is matched exactly, never
+truncated. Namespace 0 (unknown), 2 (IIDC), 3 (PFNC 16-bit), absent namespaces,
+vendor/custom namespaces and codes outside that set stay original-only. When an
+exact standard view applies, a presentation can share original storage;
+converted or derived presentations, including namespace 1 formats resolved
+through PFNC, keep original bytes and link a separate resource to their original
+source. For complete, byte-aligned PFNC image rows with reported geometry and
+padding, the adapter also asks GraphicsEngine for an exact typed view when its
+legacy conversion table has no entry. This does not widen the producer's
+direct-acquisition capability. Unknown formats, missing format identity, and
+encoded JPEG without a reported extent remain original source components without
+an invented image layout. The first original-only frame of each capture logs the
+reported component identity instead of claiming that a fitted image was shown.
+A recognized image may still need a separate zero-filled or row-normalized
+presentation if its delivered bytes do not match its declared layout; the
+original remains unchanged. A payload with no readable image or part bytes, a
+chunk payload that reports no image, and storage or transport refusals publish no
+frame. A producer that cannot answer whether a chunk payload contains an image
+is not treated as reporting that there is none: acquisition retains the image
+only when bounded image evidence lies inside the delivered bytes, not from
+announced buffer capacity alone.
 
 Every fit is an anomaly counted in a fixed-capacity per-frame record (`OneGenFrameAnomalies`, eight entries per kind plus per-reason overflow counters, no allocation per frame). Anomalies become sampled log text in the plugin (the first fitted frame and every hundredth, and the first and every hundredth rejected frame); there are no structured rejection records in Plugin SDK v1.
 

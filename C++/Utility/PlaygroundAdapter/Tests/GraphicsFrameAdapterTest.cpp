@@ -771,8 +771,235 @@ void engineSourceViews()
   }
 }
 
+// Reported GenTL format namespaces are interpreted only from explicit per-frame
+// and per-part facts; these fixtures bypass reportFixture()/fixtureNamespace().
+void reportedFormatNamespaces()
+{
+  constexpr std::uint64_t mono8 = 0x01080001ULL;
+  constexpr std::uint64_t mono16 = 0x01100007ULL;
+  constexpr std::uint64_t bayerRg8 = 0x01080009ULL;
+  constexpr std::uint64_t rgb8 = 0x02180014ULL;
+  constexpr std::uint64_t packedMono12 = 0x010C0006ULL;
+
+  const auto explicitFrame = [](std::uint64_t format, std::optional<std::uint64_t> formatNamespace,
+                               std::uint32_t width, std::uint32_t height, std::size_t stride) {
+    onegen::Frame frame;
+    frame.payload_type = GenTL::PAYLOAD_TYPE_IMAGE;
+    frame.buffer_info.image_present = true;
+    frame.width = width;
+    frame.height = height;
+    frame.stride = stride;
+    frame.pixel_format = format;
+    frame.format_namespace = formatNamespace.value_or(0U);
+    frame.pixel_endianness = 1U;
+    auto& facts = frame.reported_layout;
+    facts.format = format;
+    facts.format_namespace = formatNamespace;
+    facts.width = width;
+    facts.height = height;
+    facts.delivered_height = height;
+    facts.x_padding = 0U;
+    facts.x_offset = 0U;
+    facts.y_offset = 0U;
+    facts.pixel_endianness = 1U;
+    frame.payload.resize(stride * height);
+    for (std::size_t index = 0; index < frame.payload.size(); ++index)
+      frame.payload[index] = static_cast<std::uint8_t>(index * 13U + 7U);
+    return frame;
+  };
+
+  const auto explicitPart = [](std::uint64_t format, std::optional<std::uint64_t> formatNamespace,
+                              std::uint32_t width, std::uint32_t height, std::size_t stride,
+                              std::vector<std::uint8_t> bytes) {
+    onegen::Frame::Part part;
+    part.data_type = GenTL::PART_DATATYPE_2D_IMAGE;
+    part.width = width;
+    part.height = height;
+    part.stride = stride;
+    part.data_format = format;
+    part.format_namespace = formatNamespace.value_or(0U);
+    part.payload = std::move(bytes);
+    auto& facts = part.reported_layout;
+    facts.format = format;
+    facts.format_namespace = formatNamespace;
+    facts.width = width;
+    facts.height = height;
+    facts.delivered_height = height;
+    facts.x_padding = 0U;
+    facts.x_offset = 0U;
+    facts.y_offset = 0U;
+    facts.part_type = part.data_type;
+    return part;
+  };
+
+  struct SharedImageCase
+  {
+    std::uint64_t format;
+    GraphicsImagePixelFormat expectedFormat;
+    GraphicsImagePacking expectedPacking;
+    std::uint32_t width;
+    std::uint32_t height;
+    std::size_t stride;
+  };
+  const std::array<SharedImageCase, 4> sharedCases{{
+      {mono8, GraphicsImagePixelFormat::Mono8, GraphicsImagePacking::Packed, 4U, 1U, 4U},
+      {mono16, GraphicsImagePixelFormat::Mono16, GraphicsImagePacking::Packed, 4U, 1U, 8U},
+      {bayerRg8, GraphicsImagePixelFormat::BayerRG8, GraphicsImagePacking::Packed, 4U, 1U, 4U},
+      {rgb8, GraphicsImagePixelFormat::RGB24, GraphicsImagePacking::Packed, 2U, 1U, 6U},
+  }};
+
+  for (const auto& item : sharedCases) {
+    const auto source = explicitFrame(item.format, 1U, item.width, item.height, item.stride);
+    RecordingContextSource context;
+    OneGenFrameAnomalies anomalies;
+    const auto converted = oneGenGraphicsFrame(source, 1U, context, nullptr, nullptr, nullptr, {}, nullptr, &anomalies);
+    assert(converted && converted->sourceComponents().size() == 1U && converted->images().size() == 1U);
+    const auto& original = converted->sourceComponents().front();
+    const auto& image = converted->images().front();
+    assert(original.payload.layout.format && original.payload.layout.format->authority == GraphicsFormatAuthority::GenTL);
+    assert(original.payload.layout.format->code == item.format);
+    assert(original.payload.layout.format->namespaceCode == std::optional<std::uint64_t>(1U));
+    assert(samplesEqual(original.payload.partBytes.front(), source.payload));
+    assert(image.payload.pixelFormat == item.expectedFormat && image.payload.packing == item.expectedPacking);
+    assert(image.payload.width == static_cast<int>(item.width) && image.payload.height == static_cast<int>(item.height));
+    assert(samplesEqual(image.payload.pixels, source.payload));
+    assert(image.descriptor.derivedFromSources.size() == 1U
+        && image.descriptor.derivedFromSources.front().sourceComponentId == original.descriptor.id);
+    assert(anomalies.total() == 0U);
+
+    onegen::Frame multipart;
+    multipart.payload_type = GenTL::PAYLOAD_TYPE_MULTI_PART;
+    multipart.pixel_endianness = 1U;
+    multipart.reported_layout.pixel_endianness = 1U;
+    multipart.parts.push_back(explicitPart(item.format, 1U, item.width, item.height, item.stride, source.payload));
+    RecordingContextSource multipartContext;
+    OneGenFrameAnomalies multipartAnomalies;
+    const auto combined = oneGenGraphicsFrame(multipart, 1U, multipartContext, nullptr, nullptr, nullptr, {}, nullptr, &multipartAnomalies);
+    assert(combined && combined->sourceComponents().size() == 1U && combined->images().size() == 1U);
+    const auto& multipartOriginal = combined->sourceComponents().front();
+    const auto& multipartImage = combined->images().front();
+    assert(multipartOriginal.payload.layout.format && multipartOriginal.payload.layout.format->code == item.format);
+    assert(multipartOriginal.payload.layout.format->namespaceCode == std::optional<std::uint64_t>(1U));
+    assert(samplesEqual(multipartOriginal.payload.partBytes.front(), multipart.parts.front().payload));
+    assert(multipartImage.payload.pixelFormat == item.expectedFormat && multipartImage.payload.packing == item.expectedPacking);
+    assert(samplesEqual(multipartImage.payload.pixels, multipart.parts.front().payload));
+    assert(multipartImage.descriptor.derivedFromSources.size() == 1U
+        && multipartImage.descriptor.derivedFromSources.front().sourceComponentId == multipartOriginal.descriptor.id);
+    assert(multipartAnomalies.total() == 0U);
+  }
+
+  // Legacy GVSP ID 0x25 (Mono14) uses Mono16 storage with four valid 14-bit samples.
+  {
+    auto source = explicitFrame(0x01100025ULL, 1U, 4U, 1U, 8U);
+    source.payload = {0x01U, 0x00U, 0x34U, 0x12U, 0xAAU, 0x2AU, 0xFFU, 0x3FU};
+    RecordingContextSource context;
+    const auto converted = oneGenGraphicsFrame(source, 1U, context);
+    assert(converted && converted->sourceComponents().size() == 1U && converted->images().size() == 1U);
+    const auto& original = converted->sourceComponents().front();
+    const auto& image = converted->images().front();
+    assert(original.payload.layout.format && original.payload.layout.format->code == 0x01100025ULL
+        && original.payload.layout.format->namespaceCode == std::optional<std::uint64_t>(1U));
+    assert(samplesEqual(original.payload.partBytes.front(), source.payload));
+    assert(image.payload.pixelFormat == GraphicsImagePixelFormat::Mono16);
+    assert(image.payload.packing == GraphicsImagePacking::Packed);
+    assert(image.payload.declaredMonoSourceBits == 14U);
+    assert(samplesEqual(image.payload.pixels, source.payload));
+    assert(image.descriptor.derivedFromSources.size() == 1U
+        && image.descriptor.derivedFromSources.front().sourceComponentId == original.descriptor.id);
+
+    onegen::Frame multipart;
+    multipart.payload_type = GenTL::PAYLOAD_TYPE_MULTI_PART;
+    multipart.pixel_endianness = 1U;
+    multipart.reported_layout.pixel_endianness = 1U;
+    multipart.parts.push_back(explicitPart(0x01100025ULL, 1U, 4U, 1U, 8U, source.payload));
+    RecordingContextSource multipartContext;
+    const auto combined = oneGenGraphicsFrame(multipart, 1U, multipartContext);
+    assert(combined && combined->sourceComponents().size() == 1U && combined->images().size() == 1U);
+    const auto& multipartOriginal = combined->sourceComponents().front();
+    const auto& multipartImage = combined->images().front();
+    assert(multipartOriginal.payload.layout.format && multipartOriginal.payload.layout.format->code == 0x01100025ULL
+        && multipartOriginal.payload.layout.format->namespaceCode == std::optional<std::uint64_t>(1U));
+    assert(samplesEqual(multipartOriginal.payload.partBytes.front(), multipart.parts.front().payload));
+    assert(multipartImage.payload.pixelFormat == GraphicsImagePixelFormat::Mono16);
+    assert(multipartImage.payload.packing == GraphicsImagePacking::Packed);
+    assert(multipartImage.payload.declaredMonoSourceBits == 14U);
+    assert(samplesEqual(multipartImage.payload.pixels, multipart.parts.front().payload));
+    assert(multipartImage.descriptor.derivedFromSources.size() == 1U
+        && multipartImage.descriptor.derivedFromSources.front().sourceComponentId == multipartOriginal.descriptor.id);
+  }
+
+  // Namespace 4 stays the PFNC 32-bit namespace.
+  {
+    const auto source = explicitFrame(mono8, 4U, 4U, 1U, 4U);
+    RecordingContextSource context;
+    const auto converted = oneGenGraphicsFrame(source, 1U, context);
+    assert(converted && converted->sourceComponents().size() == 1U && converted->images().size() == 1U);
+    assert(converted->images().front().payload.pixelFormat == GraphicsImagePixelFormat::Mono8);
+    const auto& original = converted->sourceComponents().front().payload;
+    assert(original.layout.format && original.layout.format->code == mono8
+        && original.layout.format->namespaceCode == std::optional<std::uint64_t>(4U));
+    assert(samplesEqual(original.partBytes.front(), source.payload));
+  }
+
+  // Exact GigE Vision registry entries keep priority over the shared-code fallback.
+  {
+    const auto source = explicitFrame(packedMono12, 1U, 4U, 2U, 6U);
+    RecordingContextSource context;
+    const auto converted = oneGenGraphicsFrame(source, 1U, context);
+    assert(converted && converted->sourceComponents().size() == 1U && converted->images().size() == 1U);
+    const auto& original = converted->sourceComponents().front();
+    const auto& image = converted->images().front();
+    assert(original.payload.layout.format && original.payload.layout.format->code == packedMono12
+        && original.payload.layout.format->namespaceCode == std::optional<std::uint64_t>(1U));
+    assert(image.payload.pixelFormat == GraphicsImagePixelFormat::Mono12);
+    assert(image.payload.packing == GraphicsImagePacking::PackedPairs);
+    assert(image.descriptor.sampleAliases.size() == 1U
+        && image.descriptor.sampleAliases.front().sourceComponentId == original.descriptor.id);
+    assert(image.payload.pixels.data() == original.payload.partBytes.front().data());
+    assert(samplesEqual(original.payload.partBytes.front(), source.payload));
+  }
+
+  const auto expectOriginalOnly = [&](const onegen::Frame& source,
+                                      std::optional<std::uint64_t> expectedNamespace,
+                                      bool formatReported = true) {
+    RecordingContextSource context;
+    OneGenFrameAnomalies anomalies;
+    const auto converted = oneGenGraphicsFrame(source, 1U, context, nullptr, nullptr, nullptr, {}, nullptr, &anomalies);
+    assert(converted && converted->sourceComponents().size() == 1U && converted->images().empty());
+    const auto& original = converted->sourceComponents().front().payload;
+    assert(samplesEqual(original.partBytes.front(), source.payload));
+    if (formatReported) {
+      assert(original.layout.format && original.layout.format->authority == GraphicsFormatAuthority::GenTL);
+      assert(original.layout.format->code == *source.reported_layout.format);
+      assert(original.layout.format->namespaceCode == expectedNamespace);
+    } else {
+      assert(!original.layout.format);
+    }
+    assert(anomalies.total() == 1U && anomalies.imageCount == 1U
+        && anomalies.images[0].failure == GraphicsImageFailure::UnsupportedFormat);
+  };
+
+  // PFNC-only formats outside the legacy GVSP set, undocumented full codes, and wider values are not GigE Vision formats.
+  expectOriginalOnly(explicitFrame(0x010C0047ULL, 1U, 4U, 1U, 6U), 1U); // Mono12p, outside the legacy GVSP set
+  expectOriginalOnly(explicitFrame(0x010C0001U, 1U, 4U, 1U, 4U), 1U); // wrong full code for GVSP ID 1
+  expectOriginalOnly(explicitFrame(0x0000000101080001ULL, 1U, 4U, 1U, 4U), 1U); // low 32 bits would truncate to Mono8
+
+  // Other namespaces, vendor collisions, missing namespace and missing format stay original-only.
+  for (const auto formatNamespace : {0U, 2U, 3U})
+    expectOriginalOnly(explicitFrame(mono8, formatNamespace, 4U, 1U, 4U), formatNamespace);
+  expectOriginalOnly(explicitFrame(mono8, 1000U, 4U, 1U, 4U), 1000U);
+  expectOriginalOnly(explicitFrame(mono8, std::nullopt, 4U, 1U, 4U), std::nullopt);
+  auto absentFormat = explicitFrame(mono8, 4U, 4U, 1U, 4U);
+  absentFormat.reported_layout.format.reset();
+  expectOriginalOnly(absentFormat, std::nullopt, false);
+}
+
 int main(int argc, char** argv)
 {
+  if (argc == 2 && std::string_view(argv[1]) == "--reported-namespaces") {
+    reportedFormatNamespaces();
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--engine-source-views") {
     engineSourceViews();
     return 0;
@@ -788,6 +1015,7 @@ int main(int argc, char** argv)
   canonicalSourceAliases();
   planarColorIsNotCoordinates();
   engineSourceViews();
+  reportedFormatNamespaces();
   RecordingContextSource localSource;
 
   onegen::Frame source;
