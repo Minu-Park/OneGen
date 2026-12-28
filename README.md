@@ -66,17 +66,31 @@ configure a fresh build directory.
 ## Runtime
 
 The adapter retains the original readable transport bytes and reported GenTL
-format identity, namespace, part layout and capture facts; original components
-keep the reported namespace, code and bytes. Namespace 4 is PFNC 32-bit.
-Namespace 1 is GigE Vision: exact GigE Vision registry entries take priority,
-then only documented legacy GVSP_PIXEL_TYPE values (GVSP IDs 1 through 0x33)
-may resolve through the PFNC registry. The full code is matched exactly, never
-truncated. Namespace 0 (unknown), 2 (IIDC), 3 (PFNC 16-bit), absent namespaces,
-vendor/custom namespaces and codes outside that set stay original-only. When an
-exact standard view applies, a presentation can share original storage;
-converted or derived presentations, including namespace 1 formats resolved
-through PFNC, keep original bytes and link a separate resource to their original
-source. For complete, byte-aligned PFNC image rows with reported geometry and
+format identity, namespace, part layout and capture facts. It interprets
+[GenTL 1.6 namespaces](https://www.emva.org/wp-content/uploads/GenICam_GenTL_1_6.pdf#page=151)
+as follows.
+
+- Namespace 4 (PFNC 32-bit) uses the full PFNC registry.
+- Namespace 1 (GigE Vision) first uses exact GigE Vision registry entries,
+  including `RGB12V1Packed` (`0x02240034`). Only if that lookup misses can the
+  adapter consult PFNC for one of the 40 shared codes in
+  [`isSharedLegacyGigEVisionFormat()`](C++/Utility/PlaygroundAdapter/OneGenGraphicsFrameAdapter.cpp).
+  If neither lookup matches, the component stays original-only.
+- Namespace 0 (unknown), 2 (IIDC), 3 (PFNC 16-bit), vendor-defined and missing
+  namespaces keep the original component without interpreting the pixel format.
+
+The namespace 1 fallback matches full codes without truncation. Its list pairs
+[legacy GVSP values](https://help.intervalzero.com/product_help/RTX64_4/Content/Topics/Vision/APIs/GVSP_PIXEL_TYPE.htm)
+with the corresponding [PFNC values](https://www.emva.org/wp-content/uploads/GenICamPixelFormatValues.pdf).
+The [iBoost GigE camera manual](https://www.visiondatum.com/upload/down/iBoost/UM/User_Manual_iBoost_SWIR_GigE_Line_Scan_VT_Ver.2.4.11_EN.pdf#page=18)
+documents the shared `Mono14` value (`0x01100025`).
+
+A registry match identifies a format. Display also requires a supported layout.
+When an exact standard view applies, a
+presentation can share original storage; converted or derived presentations,
+including namespace 1 formats resolved through PFNC, keep original bytes and
+link a separate resource to their original source. For complete, byte-aligned
+PFNC image rows with reported geometry and
 padding, the adapter also asks GraphicsEngine for an exact typed view when its
 legacy conversion table has no entry. This does not widen the producer's
 direct-acquisition capability. Unknown formats, missing format identity, and
