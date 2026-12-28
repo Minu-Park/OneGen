@@ -11,12 +11,21 @@
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#include <unistd.h>
+#endif
 
 using namespace std::chrono_literals;
 using onegen::producer::Coordinator;
@@ -44,12 +53,36 @@ void captureLog(onegen::LogLevel level, std::string_view message) noexcept {
   }
 }
 
+void loadProbe(const std::filesystem::path& probe, std::vector<void*>& loaded) {
+#ifdef _WIN32
+  const auto module = LoadLibraryW(probe.wstring().c_str());
+  assert(module);
+  loaded.push_back(module);
+#else
+  auto module = dlopen(probe.c_str(), RTLD_NOW);
+  assert(module);
+  loaded.push_back(module);
+#endif
+}
+
+void unloadProbes(std::vector<void*>& loaded) {
+  for (void* module : loaded) {
+#ifdef _WIN32
+    FreeLibrary(static_cast<HMODULE>(module));
+#else
+    dlclose(module);
+#endif
+  }
+  loaded.clear();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-  assert(argc == 3);
+  assert(argc == 4);
   const auto synthetic = std::filesystem::canonical(argv[1]);
   const auto failing = std::filesystem::canonical(argv[2]);
+  const auto guardProbe = std::filesystem::canonical(argv[3]);
 
   // Producer refusals already end with a sentence; the inactive wrapper owns the separator.
   {
@@ -90,6 +123,7 @@ int main(int argc, char** argv) {
   assert(found.devices.size() == 1);
   assert(found.devices.front().id == "SyntheticCam0");
   assert(found.failures.size() == 1);
+  assert(found.refused_failures == 0);
   assert(found.failures.front().find("Producer inactive") != std::string::npos);
   assert(coordinator.interfaces().size() == 1);
   // A loaded producer refuses a new file list until it is reset.
@@ -298,6 +332,45 @@ int main(int argc, char** argv) {
   assert(coordinator.set_producer_files({synthetic}));
   found = coordinator.discover();
   assert(found.devices.size() == 1 && found.failures.empty());
+
+  // A ModuleGuard refusal is classified structurally, while the healthy sibling and a real
+  // initialization failure keep their separate outcomes.
+  {
+#ifdef _WIN32
+    const auto root = std::filesystem::temp_directory_path()
+        / ("onegen-producer-guard-" + std::to_string(GetCurrentProcessId()));
+#else
+    const auto root = std::filesystem::temp_directory_path()
+        / ("onegen-producer-guard-" + std::to_string(getpid()));
+#endif
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    const auto refusedCti = root / "Refused.cti";
+    {
+      std::ofstream(refusedCti, std::ios::binary) << "not a library";
+      std::ofstream(root / guardProbe.filename(), std::ios::binary) << "different build";
+    }
+    std::vector<void*> probes;
+    loadProbe(guardProbe, probes);
+
+    Coordinator guardOnly({}, 2s);
+    assert(guardOnly.set_producer_files({refusedCti}));
+    const auto refused = guardOnly.discover();
+    assert(refused.completed && refused.finished_producers == 1);
+    assert(refused.devices.empty() && refused.failures.size() == 1);
+    assert(refused.refused_failures == 1);
+    assert(refused.failures.front().find("refused") != std::string::npos);
+
+    Coordinator mixed({}, 2s);
+    assert(mixed.set_producer_files({synthetic, refusedCti, failing}));
+    const auto classified = mixed.discover();
+    assert(classified.devices.size() == 1);
+    assert(classified.failures.size() == 2);
+    assert(classified.refused_failures == 1);
+
+    unloadProbes(probes);
+    std::filesystem::remove_all(root);
+  }
 
   std::cout << "In-process producer coordination passed.\n";
   return 0;

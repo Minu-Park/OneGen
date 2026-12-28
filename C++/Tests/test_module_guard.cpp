@@ -71,7 +71,7 @@ int main(int argc, char** argv) {
   bool refused = false;
   try {
     gentl.load(cti);
-  } catch (const onegen::Error& error) {
+  } catch (const onegen::ProducerRefused& error) {
     refused = std::string(error.what()).find("refused") != std::string::npos;
   }
   assert(refused);
@@ -111,7 +111,7 @@ int main(int argc, char** argv) {
   refused = false;
   try {
     missing.load(delayed);
-  } catch (const onegen::Error& error) {
+  } catch (const onegen::ProducerRefused& error) {
     refused = std::string(error.what()).find("not found") != std::string::npos;
   }
   assert(refused);

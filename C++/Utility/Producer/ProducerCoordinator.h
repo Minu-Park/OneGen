@@ -36,6 +36,8 @@ struct DiscoveryResult {
   std::vector<DeviceInfo> devices;
   std::vector<InterfaceInfo> interfaces;
   std::vector<std::string> failures;
+  /** @brief Entries of `failures` that are ModuleGuard refusals before load, not real search errors. */
+  std::size_t refused_failures = 0;
   /** @brief Completed producer outcomes retained for the terminal scan report. */
   std::vector<std::string> producer_results;
   bool completed = false;

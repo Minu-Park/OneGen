@@ -12,6 +12,7 @@ int main(int argc, char** argv) {
   assert(found.completed && found.finished_producers == 2);
   assert(found.devices.size() == 1);
   assert(found.failures.size() == 1);
+  assert(found.refused_failures == 1);
   assert(found.failures.front().find("refused") != std::string::npos);
   assert(found.failures.front().find("ConflictDependency.dll") != std::string::npos);
   assert(found.failures.front().find("..") == std::string::npos);

@@ -1006,10 +1006,13 @@ std::vector<playground::DeviceInfo> OneGenPlugin::findDevices()
     producer::DiscoveryResult result = shared_->coordinator->discover();
     if (searchCancelled()) return {};
 
+    const bool guardRefusalOnly = !result.failures.empty()
+        && result.refused_failures == result.failures.size();
     {
         std::ostringstream summary;
         summary << "Camera search completed: status="
                 << (result.failures.empty() ? "succeeded"
+                    : guardRefusalOnly ? "partial"
                     : result.devices.empty() && result.failures.size() >= result.total_producers
                           && result.total_producers != 0U ? "failed" : "partial")
                 << ", " << result.devices.size() << " camera(s), " << result.finished_producers << '/'
@@ -1023,7 +1026,7 @@ std::vector<playground::DeviceInfo> OneGenPlugin::findDevices()
     const bool foundAny = !result.devices.empty() || !result.interfaces.empty();
     if (!result.failures.empty())
     {
-        if (!foundAny)
+        if (!foundAny && !guardRefusalOnly)
         {
             std::string text;
             for (const auto& failure : result.failures)

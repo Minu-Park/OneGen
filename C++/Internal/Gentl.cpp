@@ -113,7 +113,7 @@ void Gentl::load(const std::filesystem::path& cti) {
   if (!environment.conflicts.empty() || !environment.missing.empty()) {
     stage_log_warning("producer refused: cti=%s conflicts=%zu missing=%zu", cti.string().c_str(),
                       environment.conflicts.size(), environment.missing.size());
-    throw Error(detail::describe_producer_refusal(cti, environment));
+    throw ProducerRefused(detail::describe_producer_refusal(cti, environment));
   }
   try {
     directories_ = detail::register_producer_directories(environment.directories);

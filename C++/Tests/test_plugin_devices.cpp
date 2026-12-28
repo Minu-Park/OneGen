@@ -7,8 +7,18 @@
 #include <cassert>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
+#include <vector>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -83,9 +93,10 @@ int main(int argc, char** argv)
         std::cout << "Feature editor hints passed.\n";
         return 0;
     }
-    assert(argc == 3);
+    assert(argc == 4);
     const auto synthetic = std::filesystem::canonical(argv[1]).string();
     const auto failing = std::filesystem::canonical(argv[2]).string();
+    const auto guardProbe = std::filesystem::canonical(argv[3]);
     const char* interfaceType = std::getenv("ONEGEN_SYNTHETIC_INTERFACE_TYPE");
     const bool gev = interfaceType && std::string(interfaceType) == "GEV";
 
@@ -142,6 +153,48 @@ int main(int argc, char** argv)
         refused = std::string(error.what()).find("Producer inactive") != std::string::npos;
     }
     assert(refused);
+
+    // A ModuleGuard refusal is reported as a partial search problem with an empty list
+    // instead of failing the plugin search.
+#ifdef _WIN32
+    const auto root = std::filesystem::temp_directory_path()
+        / ("onegen-plugin-guard-" + std::to_string(GetCurrentProcessId()));
+#else
+    const auto root = std::filesystem::temp_directory_path()
+        / ("onegen-plugin-guard-" + std::to_string(getpid()));
+#endif
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    const auto refusedCti = root / "Refused.cti";
+    {
+        std::ofstream(refusedCti, std::ios::binary) << "not a library";
+        std::ofstream(root / guardProbe.filename(), std::ios::binary) << "different build";
+    }
+#ifdef _WIN32
+    const auto probeModule = LoadLibraryW(guardProbe.wstring().c_str());
+    assert(probeModule);
+#else
+    void* const probeModule = dlopen(guardProbe.c_str(), RTLD_NOW);
+    assert(probeModule);
+#endif
+    TestPlugin refusedPlugin;
+    refusedPlugin.setSearchFiles({refusedCti.string()});
+    assert(refusedPlugin.findDevices().empty());
+    // A real initialization failure next to a refused producer still fails hard.
+    refusedPlugin.setSearchFiles({failing, refusedCti.string()});
+    bool hardFailure = false;
+    try {
+        (void)refusedPlugin.findDevices();
+    } catch (const std::exception& error) {
+        hardFailure = std::string(error.what()).find("Producer inactive") != std::string::npos;
+    }
+    assert(hardFailure);
+#ifdef _WIN32
+    FreeLibrary(probeModule);
+#else
+    dlclose(probeModule);
+#endif
+    std::filesystem::remove_all(root);
 
     std::cout << "Plugin SDK v1 discovery passed.\n";
     return 0;

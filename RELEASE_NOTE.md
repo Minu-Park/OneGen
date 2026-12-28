@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Report a producer refused before load by the module guard as a structural discovery problem with no targets instead of a hard search failure, so healthy producers keep their results and a per-producer worker stays partial; load, initialization and enumeration failures remain hard errors. The module guard and its conflict and missing-import checks are unchanged. Discovery tests cover the refusal classification, healthy sibling results, hard failures and the plugin's empty partial report.
 - Keep the image of a chunk payload when the producer cannot answer `BUFFER_INFO_IMAGEPRESENT`, as the pylon GEV producer does not: acquisition distinguishes a missing answer from a reported absence and resolves only the missing one from a bounded chunk descriptor at the image offset or the complete declared image inside the delivered bytes and inside the earliest valid image end, never from buffer capacity alone, never for an incomplete buffer and never from a layout whose stride overflows, on the owned, direct and in-place routes. A payload that reports no image is still rejected. Synthetic-producer tests cover both outcomes; checking a real camera in chunk mode with both the pylon GEV and Gigelink producers remains pending.
 
 - Let the producer receive Live images straight into Playground's frame memory, so an image that needs no conversion is not copied any more. Producers that do not accept foreign buffers work as before, and the log says why frames are copied.

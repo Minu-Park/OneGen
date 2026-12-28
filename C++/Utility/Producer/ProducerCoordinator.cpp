@@ -6,6 +6,7 @@
 #include "Internal/NodeMap.h"
 #include "Internal/PinnedAcquisition.h"
 #include "Internal/StageLog.h"
+#include "OneGenError.h"
 
 #include <algorithm>
 #include <array>
@@ -25,6 +26,8 @@ struct Producer {
   std::unique_ptr<OneGen> system;
   /** Load or initialization failure; the producer stays inactive until rediscovery. */
   std::string inactive_error;
+  /** True when the inactive state is the module guard's pre-load refusal. */
+  bool inactive_refused = false;
   bool probed = false;
   std::vector<Camera*> idle_cameras;
 };
@@ -630,6 +633,10 @@ std::shared_ptr<Producer> Coordinator::producer(const std::string& cti, bool rel
       if (camera_claim_) system->set_device_claim_callback(camera_claim_);
       system->loadCti(key);
       result->system = std::move(system);
+    } catch (const ProducerRefused& error) {
+      result->inactive_refused = true;
+      result->inactive_error = inactiveProducerMessage(error.what());
+      stage_log_warning("producer inactive: cti=%s detail=%s", key.c_str(), error.what());
     } catch (const std::exception& error) {
       result->inactive_error = inactiveProducerMessage(error.what());
       stage_log_warning("producer inactive: cti=%s detail=%s", key.c_str(), error.what());
@@ -888,6 +895,7 @@ DiscoveryResult Coordinator::discover(ProgressFn progress) {
     std::filesystem::path cti;
     std::vector<DeviceInfo> devices;
     std::string error;
+    bool refused = false;
     std::vector<InterfaceInfo> interfaces;
   };
   std::mutex completed_mutex;
@@ -900,7 +908,10 @@ DiscoveryResult Coordinator::discover(ProgressFn progress) {
       Item item{cti};
       try {
         auto found = producer(cti.string(), true);
-        if (!found->system) throw std::runtime_error(found->inactive_error);
+        if (!found->system) {
+          item.refused = found->inactive_refused;
+          throw std::runtime_error(found->inactive_error);
+        }
         {
           std::lock_guard lock(found->mutex);
           item.interfaces = found->system->interfaces();
@@ -978,7 +989,10 @@ DiscoveryResult Coordinator::discover(ProgressFn progress) {
         + std::to_string(item.devices.size()) + " status=" + status + " detail="
         + (item.error.empty() ? std::string("scan completed") : item.error));
     for (auto& device : item.devices) result.devices.push_back(std::move(device));
-    if (!item.error.empty()) result.failures.push_back(item.cti.string() + ": " + item.error);
+    if (!item.error.empty()) {
+      result.failures.push_back(item.cti.string() + ": " + item.error);
+      if (item.refused) ++result.refused_failures;
+    }
     // Merge a copy so later producer aliases do not lose earlier candidates.
     if (progress) {
       auto update = result;

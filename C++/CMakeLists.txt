@@ -157,10 +157,10 @@ if(ONEGEN_BUILD_TESTS)
   target_link_libraries(test_direct_lease_sink PRIVATE OneGen::Producer)
   add_test(NAME test_direct_lease_sink COMMAND test_direct_lease_sink)
   add_executable(test_producer Tests/test_producer.cpp)
-  target_link_libraries(test_producer PRIVATE OneGen::Producer)
-  add_dependencies(test_producer SyntheticGenTL FailingInitProducer)
+  target_link_libraries(test_producer PRIVATE OneGen::Producer ${CMAKE_DL_LIBS})
+  add_dependencies(test_producer SyntheticGenTL FailingInitProducer GuardProbe)
   add_test(NAME test_producer COMMAND test_producer
-    $<TARGET_FILE:SyntheticGenTL> $<TARGET_FILE:FailingInitProducer>)
+    $<TARGET_FILE:SyntheticGenTL> $<TARGET_FILE:FailingInitProducer> $<TARGET_FILE:GuardProbe>)
   add_executable(test_acquisition_stop Tests/test_acquisition_stop.cpp)
   target_link_libraries(test_acquisition_stop PRIVATE OneGen::Producer ${CMAKE_DL_LIBS})
   add_dependencies(test_acquisition_stop SyntheticGenTL)
@@ -328,13 +328,13 @@ if(ONEGEN_BUILD_PLAYGROUND_PLUGIN)
     target_link_libraries(test_plugin_devices PRIVATE
       OneGen::PlaygroundAdapter OneGen::Producer Playground::DevicePluginSDK
       OneGenPluginPlaygroundRuntime Qt6::Core ${CMAKE_DL_LIBS})
-    add_dependencies(test_plugin_devices OneGenPlugin SyntheticGenTL FailingInitProducer)
+    add_dependencies(test_plugin_devices OneGenPlugin SyntheticGenTL FailingInitProducer GuardProbe)
     add_test(NAME test_plugin_devices COMMAND test_plugin_devices
-      $<TARGET_FILE:SyntheticGenTL> $<TARGET_FILE:FailingInitProducer>)
+      $<TARGET_FILE:SyntheticGenTL> $<TARGET_FILE:FailingInitProducer> $<TARGET_FILE:GuardProbe>)
     set_tests_properties(test_plugin_devices PROPERTIES TIMEOUT 120
       ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     add_test(NAME test_plugin_devices_gev COMMAND test_plugin_devices
-      $<TARGET_FILE:SyntheticGenTL> $<TARGET_FILE:FailingInitProducer>)
+      $<TARGET_FILE:SyntheticGenTL> $<TARGET_FILE:FailingInitProducer> $<TARGET_FILE:GuardProbe>)
     set_tests_properties(test_plugin_devices_gev PROPERTIES TIMEOUT 120
       ENVIRONMENT "QT_QPA_PLATFORM=offscreen;ONEGEN_SYNTHETIC_INTERFACE_TYPE=GEV")
     if(ONEGEN_GENICAM_RUNTIME_FILES)
