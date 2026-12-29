@@ -705,8 +705,13 @@ private:
   [[nodiscard]] GraphicsCaptureInfo captureFor(const std::size_t index) const
   {
     GraphicsCaptureInfo capture = m_capture;
-    if (m_components[index].isByteOrderAssumed) capture.attributes.setBoolean("byteOrderAssumed", true);
+    noteAssumptions(capture, index);
     return capture;
+  }
+
+  void noteAssumptions(GraphicsCaptureInfo& capture, const std::size_t part) const
+  {
+    if (m_components[part].isByteOrderAssumed) capture.attributes.setBoolean("byteOrderAssumed", true);
   }
 
   void noteMissingPart(const std::size_t index)
@@ -784,8 +789,9 @@ private:
         range->yOffset = geometry.offset[1] * plan.unitScale;
       }
     }
+    for (const auto& axis : plan.axes) if (axis) noteAssumptions(range.capture(), axis->part);
     m_isShown[index] = true;
-    addAuxiliary(*range, index);
+    addAuxiliary(range, index);
   }
 
   static void addOrigin(GraphicsResourceDescriptor& descriptor, const std::size_t part)
@@ -797,7 +803,7 @@ private:
   }
 
   /** Intensity and confidence of the same grid. The intensity is also an image of its own, the confidence is not. */
-  void addAuxiliary(RangeFrame& range, const std::size_t rangePart)
+  void addAuxiliary(const GraphicsFrameBuilder::Range& range, const std::size_t rangePart)
   {
     if (!m_isMultipart) return;
     for (std::size_t index = 0; index < m_parts.size(); ++index) {
@@ -808,8 +814,9 @@ private:
       const auto& channel = component.channels.channels.front();
       if (channel.role != Role::Mono && channel.role != Role::Confidence) continue;
       const bool isConfidence = part.dataType == kPartConfidence || channel.role == Role::Confidence;
-      (isConfidence ? range.confidence : range.intensity).samples = m_sources[index]->channel(0U);
-      (isConfidence ? range.confidenceField : range.intensityField).bitsPerSample = channel.bits;
+      (isConfidence ? range->confidence : range->intensity).samples = m_sources[index]->channel(0U);
+      (isConfidence ? range->confidenceField : range->intensityField).bitsPerSample = channel.bits;
+      noteAssumptions(range.capture(), index);
       if (isConfidence) m_isShown[index] = true;
     }
   }

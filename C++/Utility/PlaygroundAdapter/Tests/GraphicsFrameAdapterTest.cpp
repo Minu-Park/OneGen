@@ -87,6 +87,13 @@ std::optional<double> stored(const GraphicsFrame& frame, const GraphicsChannelRe
   return frame.read(channel).value(column, row);
 }
 
+/** Nobody defines the byte order that a producer does not report, so the frame says that it is assumed. */
+bool assumesOrder(const GraphicsCaptureInfo& capture)
+{
+  const auto* const mark = capture.attributes.find("byteOrderAssumed");
+  return mark && mark->type == GraphicsAttributeType::Boolean && mark->integer == 1;
+}
+
 /** Reads one stored sample that the test expects to exist. */
 double storedValue(const GraphicsFrame& frame, const GraphicsChannelRef& channel, const int column, const int row)
 {
@@ -1657,11 +1664,6 @@ void multipleImagesAndFormats()
         == GraphicsSampleByteOrder::BigEndian);
     assert(bytesEqual(sourceComponent(*bigEndian.frame, 0).payload.partBytes.front(), words.payload));
   }
-  // Nobody defines the order that a producer does not report, so the frame says that it is assumed.
-  const auto assumesOrder = [](const GraphicsCaptureInfo& capture) {
-    const auto* const mark = capture.attributes.find("byteOrderAssumed");
-    return mark && mark->type == GraphicsAttributeType::Boolean && mark->integer == 1;
-  };
   assert(!assumesOrder(bigEndian.frame->images().front().descriptor.capture));
   assert(!assumesOrder(sourceComponent(*bigEndian.frame, 0).descriptor.capture));
   words.pixel_endianness = 0;
@@ -1918,6 +1920,29 @@ void multipartRangesAndIncompleteCases()
   assert(c16Stored.frame && c16Stored.frame->hasRangeFrame());
   assert(c16Stored.frame->read(c16Stored.frame->ranges().front().payload.z).value(0, 0) == 6.0);
   assert(physicalValue(*c16Stored.frame, c16Stored.frame->ranges().front().payload.z, 0, 0) == 2.0);
+  {
+    // The distances have one byte, the brightness of the same grid has two. The Range uses both, so it says the same.
+    auto mixed = c16Frame;
+    mixed.parts.front().data_format = 0x010800b1;
+    mixed.parts.front().stride = 2;
+    mixed.parts.front().payload = {6, 0};
+    onegen::Frame::Part brightness = c16;
+    brightness.data_type = 1;
+    brightness.data_format = 0x01100007;
+    brightness.payload = {1, 0, 2, 0};
+    mixed.parts.push_back(brightness);
+    for (const int reported : {0, 1}) {
+      mixed.pixel_endianness = reported;
+      const auto built = convertOwned(reportFixture(mixed), localSource);
+      assert(built.frame && built.frame->hasRangeFrame() && built.frame->hasImage());
+      const auto& range = built.frame->ranges().front();
+      assert(range.payload.intensity && built.frame->read(range.payload.intensity).value(1, 0) == 2.0);
+      assert(!assumesOrder(sourceComponent(*built.frame, 0).descriptor.capture));
+      for (const auto* const capture : {&sourceComponent(*built.frame, 1).descriptor.capture,
+               &range.descriptor.capture, &built.frame->images().front().descriptor.capture})
+        assert(assumesOrder(*capture) == (reported == 0));
+    }
+  }
   auto c16BigEndian = c16Frame;
   c16BigEndian.pixel_endianness = 2;
   c16BigEndian.parts[0].payload = {0, 6, 0, 0};

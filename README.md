@@ -262,7 +262,8 @@ stereo parameters are retained in delivered frames.
 PFNC does not define the byte order of samples with several bytes, and a producer may
 leave `BUFFER_INFO_PIXEL_ENDIANNESS` out or report it as unknown. Such samples are read
 in the byte order of the host, and the source component and what refers to it have the
-attribute `byteOrderAssumed` (true). Packed formats have a fixed byte order, whatever
+attribute `byteOrderAssumed` (true). "Incomplete and assumed samples" of the Plugin SDK
+guide defines it, like `incomplete`, for all plugins and consumers. Packed formats have a fixed byte order, whatever
 the producer reports.
 Known encoder-dependent Linescan modes, Scan3d transform matrices, GenDC containers,
 multiple simultaneous range presentations and per-part calibration selector contexts
