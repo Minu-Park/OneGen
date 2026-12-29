@@ -149,6 +149,8 @@ struct Component
   std::vector<GraphicsSamplePartSource> parts;
   GraphicsChannelLayout channels;
   GraphicsRegisteredFormatKind kind = GraphicsRegisteredFormatKind::Data;
+  /** The samples are words, and the producer does not report their byte order. */
+  bool isByteOrderAssumed = false;
 
   [[nodiscard]] bool isReadable() const noexcept { return !channels.channels.empty() && channels.problem == nullptr; }
   [[nodiscard]] bool isEncoded() const noexcept
@@ -273,7 +275,8 @@ void describeRaster(const PartView& part, Component& component, OneGenAnomalies&
   const auto reported = first.byteOrder;
   describeRaster(part, component, anomalies); // Adds the planes to layout.parts, which ends the life of `first`.
 
-  // Only words have a byte order. Without a report it is the one of this computer.
+  // Only words have a byte order. PFNC does not define one, so without a report it is assumed to be the one of this
+  // computer, and the frame says so.
   for (auto& plane : layout.parts) plane.byteOrder = GraphicsSampleByteOrder::LittleEndian;
   component.channels = graphicsChannelLayout(layout);
   const auto& channels = component.channels.channels;
@@ -284,6 +287,7 @@ void describeRaster(const PartView& part, Component& component, OneGenAnomalies&
       : std::endian::native == std::endian::big ? GraphicsSampleByteOrder::BigEndian
                                                 : GraphicsSampleByteOrder::LittleEndian;
   for (auto& plane : layout.parts) plane.byteOrder = order;
+  component.isByteOrderAssumed = hasWords && reported == GraphicsSampleByteOrder::Unspecified;
   if (hasWords && endianness > 2U) anomalies.add(Anomaly::ByteOrder);
 
   if (component.channels.problem != nullptr && anomalies.total() == noted)
@@ -406,7 +410,10 @@ struct RangePlan
   else if (unit == "nanometer" || unit == "nm") plan.unit = GraphicsLengthUnit::Nanometer;
   else if (unit == "meter" || unit == "m") plan.unitScale = 1000.0;
   else if (unit == "inch" || unit == "in") plan.unitScale = 25.4;
-  else if (unit != "millimeter" && unit != "mm") anomalies.add(Anomaly::UnsupportedUnit);
+  else if (unit != "millimeter" && unit != "mm") {
+    plan.unit = GraphicsLengthUnit::Unspecified;
+    anomalies.add(Anomaly::UnsupportedUnit);
+  }
   return plan;
 }
 
@@ -494,29 +501,16 @@ constexpr std::array<std::array<std::uint64_t, 3>, 6> kPlaneFormats{{
   return field;
 }
 
-/** Reads the coordinates of a Range that has to be calculated. */
+/** Reads the coordinates of a Range that has to be calculated, from the received bytes. */
 class AxisReader
 {
 public:
   AxisReader(const RangePlan& plan, const std::vector<Component>& components) : m_plan(plan)
   {
-    GraphicsFrameBuilder builder;
-    std::array<GraphicsChannelRef, 3> channels;
     for (std::size_t axis = 0; axis < 3U; ++axis) {
       if (!plan.axes[axis]) continue;
       const auto& [part, channel] = *plan.axes[axis];
-      channels[axis] = {std::to_string(part), channel};
-      bool isAdded = false;
-      for (std::size_t other = 0; other < axis; ++other)
-        isAdded = isAdded || channels[other].componentId == channels[axis].componentId;
-      if (!isAdded) (void)builder.addSourceComponent(channels[axis].componentId, components[part].layout,
-                                                     components[part].parts);
-    }
-    const auto frame = builder.publish();
-    if (!frame) return;
-    for (std::size_t axis = 0; axis < 3U; ++axis) {
-      if (!channels[axis]) continue;
-      m_readers[axis] = frame.value().read(channels[axis]);
+      m_readers[axis] = readGraphicsSamples(components[part].layout, components[part].parts, channel);
       m_rows[axis].resize(static_cast<std::size_t>(plan.width));
     }
   }
@@ -701,10 +695,18 @@ private:
       m_sources[index] = m_builder.addSourceComponent(
           "source." + std::to_string(index), component.layout, component.parts,
           m_isMultipart ? "Original Part " + std::to_string(index + 1U) : "Original Source", groupOf(index));
-      m_sources[index]->capture() = m_capture;
+      m_sources[index]->capture() = captureFor(index);
     }
     if (!hasBytes) m_result.rejection = m_isMultipart ? "multipart payload has no part with data" : "empty payload";
     return hasBytes;
+  }
+
+  /** What is known about the capture, and what the samples of this part had to be assumed to be. */
+  [[nodiscard]] GraphicsCaptureInfo captureFor(const std::size_t index) const
+  {
+    GraphicsCaptureInfo capture = m_capture;
+    if (m_components[index].isByteOrderAssumed) capture.attributes.setBoolean("byteOrderAssumed", true);
+    return capture;
   }
 
   void noteMissingPart(const std::size_t index)
@@ -744,7 +746,7 @@ private:
   void addRange(const RangePlan& plan, const std::size_t index)
   {
     const auto range = m_builder.addRange(idOf("range", index), plan.width, plan.height, "Range", groupOf(index));
-    range.capture() = m_capture;
+    range.capture() = captureFor(index);
     range->lengthUnit = plan.unit;
     range->sensorType = plan.isNative ? "GenTL 3D (native scalar preview)" : "GenTL 3D";
     if (m_source.frame_id_present) range->frameId = std::to_string(m_source.frame_id);
@@ -847,7 +849,7 @@ private:
     const auto id = idOf("image", index);
     const auto group = groupOf(index);
     const auto image = m_builder.addImage(id, *m_sources[index], name, group);
-    image.capture() = m_capture;
+    image.capture() = captureFor(index);
     return image;
   }
 
@@ -859,7 +861,7 @@ private:
     if (part.height > kIntMax / part.width) return m_result.anomalies.add(Anomaly::TooLarge);
     const auto range = m_builder.addRange(idOf("confidence", index), static_cast<int>(part.width),
                                           static_cast<int>(part.height), "Confidence", groupOf(index));
-    range.capture() = m_capture;
+    range.capture() = captureFor(index);
     range->z.samples = m_sources[index]->channel(0U);
     range->rangeField = {"gentl.confidence", "Confidence", "",
         MeasurementValueDomain::Native, MeasurementSampleKind::GridSample, 32};

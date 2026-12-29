@@ -256,11 +256,14 @@ DisparityC reconstructs Z as baseline*focal/disparity when those nodes exist;
 principal-point projection is applied when U/V are present. RectifiedAC uses the
 same A/C samples and uniform B row reconstruction as CalibratedAC. Spherical and
 Cylindrical ABC/AC/RectifiedC samples are converted to Cartesian using radians after
-scale/offset. Meter and inch distance units convert physical axes to millimetres
+scale/offset. Without a known `Scan3dDistanceUnit` the length unit stays unspecified. Meter and inch distance units convert physical axes to millimetres
 and leave PixelGrid X/Y as pixel indices. Confidence1 and Confidence1p stay 0 or 1. Calibration availability, output mode, coordinate system and
 stereo parameters are retained in delivered frames.
-Endian identifier 0 means the byte order of the host. Packed formats have a fixed
-byte order, whatever the producer reports.
+PFNC does not define the byte order of samples with several bytes, and a producer may
+leave `BUFFER_INFO_PIXEL_ENDIANNESS` out or report it as unknown. Such samples are read
+in the byte order of the host, and the source component and what refers to it have the
+attribute `byteOrderAssumed` (true). Packed formats have a fixed byte order, whatever
+the producer reports.
 Known encoder-dependent Linescan modes, Scan3d transform matrices, GenDC containers,
 multiple simultaneous range presentations and per-part calibration selector contexts
 are not implemented. They require their own metadata and presentation contracts;

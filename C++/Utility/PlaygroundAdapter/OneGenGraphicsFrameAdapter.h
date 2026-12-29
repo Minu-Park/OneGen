@@ -29,7 +29,7 @@ enum class OneGenAnomaly {
     MissingCalibration,  ///< Several coordinates without a calibration.
     InvalidCalibration,  ///< The calibration of an axis is absent or not finite.
     UnsupportedGeometry, ///< An unknown output mode or coordinate system.
-    UnsupportedUnit,     ///< An unknown unit of length; millimeters are assumed.
+    UnsupportedUnit,     ///< An unknown or missing unit of length; the Range claims none.
     Count
 };
 
@@ -80,12 +80,12 @@ struct OneGenPartView
  * Every delivered part becomes a source component with its reported format and exactly its bytes. Images and Ranges
  * refer to these samples: nothing is unpacked, swapped or scaled, and what the buffer lacks is invalid. A part whose
  * format or layout is not known stays available as it is, without an image. Only values that are not a linear
- * function of one stored number are calculated: depth from disparity and points from angles. So are the images of
- * GigE Vision "Packed" formats whose rows begin inside a group of samples.
+ * function of one stored number are calculated: depth from disparity and points from angles.
  *
  * Every resource gets the same capture information: the device time, @p camera, the exposure time when the
  * buffer carries it, and for an incomplete buffer the attributes `incomplete`, `receivedBytes` and
- * `expectedBytes`, the last two as far as the producer reports them.
+ * `expectedBytes`, the last two as far as the producer reports them. Samples of several bytes whose byte order the
+ * producer does not report are read in the order of this computer and have the attribute `byteOrderAssumed`.
  *
  * @p payload or @p parts are the received bytes and replace those of @p source. Bytes inside the fixed buffer or the
  * reserved memory of @p builder stay where they are; others are copied once.

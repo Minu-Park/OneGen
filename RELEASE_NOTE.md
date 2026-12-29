@@ -7,7 +7,9 @@
   - Coordinates keep their type, with scale and offset in double precision. Only depth from disparity and points from spherical or cylindrical coordinates are calculated.
   - Bit depths are those of the samples, for example 12 instead of 16.
   - Samples that did not arrive are invalid instead of zero. A contradictory row stride, or a Range that is too large, leaves only the originals.
-  - A Confidence part that belongs to no Range is shown as an image named `Confidence`. An uncalibrated single coordinate claims no length unit.
+  - A Confidence part that belongs to no Range is shown as an image named `Confidence`; `Confidence32f` stays a pixel grid of its numbers.
+  - A Range claims a length unit only when the camera reports one. It said millimeters before.
+  - Samples of several bytes whose byte order the producer does not report are read as before, and their capture information says `byteOrderAssumed`.
 
 - Report a producer refused before load by the module guard as a structural discovery problem with no targets instead of a hard search failure, so healthy producers keep their results and a per-producer worker stays partial; load, initialization and enumeration failures remain hard errors. The module guard and its conflict and missing-import checks are unchanged. Discovery tests cover the refusal classification, healthy sibling results, hard failures and the plugin's empty partial report.
 - Keep the image of a chunk payload when the producer cannot answer `BUFFER_INFO_IMAGEPRESENT`, as the pylon GEV producer does not: acquisition distinguishes a missing answer from a reported absence and resolves only the missing one from a bounded chunk descriptor at the image offset or the complete declared image inside the delivered bytes and inside the earliest valid image end, never from buffer capacity alone, never for an incomplete buffer and never from a layout whose stride overflows, on the owned, direct and in-place routes. A payload that reports no image is still rejected. Synthetic-producer tests cover both outcomes; checking a real camera in chunk mode with both the pylon GEV and Gigelink producers remains pending.

@@ -26,6 +26,8 @@
 namespace {
 /** Largest block requested from operator new since it was set to zero; shows whether an image was copied. */
 std::size_t g_largestAllocation = 0;
+/** Bytes of all blocks that frame samples were given. */
+std::size_t g_sampleMemory = 0;
 } // namespace
 
 void* operator new(const std::size_t bytes)
@@ -36,6 +38,25 @@ void* operator new(const std::size_t bytes)
 }
 void operator delete(void* const memory) noexcept { std::free(memory); }
 void operator delete(void* const memory, std::size_t) noexcept { std::free(memory); }
+void* operator new(const std::size_t bytes, const std::align_val_t alignment)
+{
+  g_sampleMemory += bytes;
+  // The block that malloc() gave lies directly before the aligned one.
+  const auto align = (std::max)(static_cast<std::size_t>(alignment), sizeof(void*));
+  auto* const block = std::malloc(bytes + align + sizeof(void*));
+  if (block == nullptr) throw std::bad_alloc();
+  const auto address = (reinterpret_cast<std::uintptr_t>(block) + sizeof(void*) + align - 1U) / align * align;
+  reinterpret_cast<void**>(address)[-1] = block;
+  return reinterpret_cast<void*>(address);
+}
+void operator delete(void* const memory, std::align_val_t) noexcept
+{
+  if (memory != nullptr) std::free(static_cast<void**>(memory)[-1]);
+}
+void operator delete(void* const memory, std::size_t, const std::align_val_t alignment) noexcept
+{
+  operator delete(memory, alignment);
+}
 
 namespace {
 
@@ -1636,10 +1657,19 @@ void multipleImagesAndFormats()
         == GraphicsSampleByteOrder::BigEndian);
     assert(bytesEqual(sourceComponent(*bigEndian.frame, 0).payload.partBytes.front(), words.payload));
   }
+  // Nobody defines the order that a producer does not report, so the frame says that it is assumed.
+  const auto assumesOrder = [](const GraphicsCaptureInfo& capture) {
+    const auto* const mark = capture.attributes.find("byteOrderAssumed");
+    return mark && mark->type == GraphicsAttributeType::Boolean && mark->integer == 1;
+  };
+  assert(!assumesOrder(bigEndian.frame->images().front().descriptor.capture));
+  assert(!assumesOrder(sourceComponent(*bigEndian.frame, 0).descriptor.capture));
   words.pixel_endianness = 0;
   RecordingContextSource copyStorage;
   const auto copied = convertOwned(reportFixture(words), copyStorage);
   assert(copied.frame && copied.frame->hasImage());
+  assert(assumesOrder(copied.frame->images().front().descriptor.capture));
+  assert(assumesOrder(sourceComponent(*copied.frame, 0).descriptor.capture));
   assert(copyStorage.calls == 1 && copyStorage.allocations == 1 && copyStorage.buffers.size() == 1);
   assert(sourceComponent(*copied.frame, 0).payload.partBytes.front().data() == copyStorage.buffers.front());
   assert(copyStorage.sizes.front() == words.payload.size()
@@ -2596,6 +2626,24 @@ void rectifiedAndRangeModes()
   assert(physicalValue(*disparityScene.frame, disparityScene.frame->ranges().front().payload.z, 1, 0) == 12.5);
   assert(physicalValue(*disparityScene.frame, disparityScene.frame->ranges().front().payload.z, 0, 1) == 25.0);
   assert(physicalValue(*disparityScene.frame, disparityScene.frame->ranges().front().payload.z, 1, 1) == 12.5);
+  {
+    // Depth is calculated from the received bytes: the frame holds them once, and nothing else needs memory for them.
+    onegen::Frame wide = disparity;
+    wide.parts.front().width = 4096;
+    wide.parts.front().height = 4;
+    wide.parts.front().stride = 0;
+    std::vector<float> values(4096U * 4U, 2.0F);
+    wide.parts.front().payload.resize(values.size() * sizeof(float));
+    std::memcpy(wide.parts.front().payload.data(), values.data(), wide.parts.front().payload.size());
+    const auto fixture = reportFixture(wide);
+    RecordingContextSource storage;
+    g_sampleMemory = 0;
+    const auto depth = convertOwned(fixture, storage);
+    assert(depth.frame && physicalValue(*depth.frame, depth.frame->ranges().front().payload.z, 4095, 3) == 25.0);
+    const auto stored = values.size() * sizeof(float) * 2U; // The disparity and the depth.
+    assert(storage.sizes.size() == 1U && storage.sizes.front() == stored);
+    assert(g_sampleMemory < stored + values.size() * sizeof(float));
+  }
   disparity.scan3d_geometry->principal_u = 0;
   disparity.scan3d_geometry->principal_v = 0;
   const auto projected = convertOwned(reportFixture(disparity), localSource);
@@ -2797,10 +2845,10 @@ void rectifiedAndRangeModes()
 
   multipart.scan3d_geometry->distance_unit.clear();
   {
-    // An unknown distance unit keeps the values, labeled millimeters, and counts the anomaly.
+    // Without a known unit the values and the calibration stay as they are, and no unit is claimed.
     const auto unitScene = convertOwned(reportFixture(multipart), localSource);
     assert(unitScene.frame && unitScene.frame->hasRangeFrame());
-    assert(unitScene.frame->ranges().front().payload.lengthUnit == GraphicsLengthUnit::Millimeter);
+    assert(unitScene.frame->ranges().front().payload.lengthUnit == GraphicsLengthUnit::Unspecified);
     assert(unitScene.anomalies.count(OneGenAnomaly::UnsupportedUnit) == 1U);
     assert(unitScene.anomalies.total() == 1U);
   }
