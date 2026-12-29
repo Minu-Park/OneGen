@@ -2,10 +2,17 @@
 
 ## Unreleased
 
+- Deliver the original samples of each part and let images and Ranges refer to them. Nothing is unpacked, swapped, padded or rounded:
+  - Packed, planar and big-endian data are shown and measured as they arrive, odd-width GigE `Packed` images included. More formats have an image now, for example planar RGB8 and `Mono8s`.
+  - Coordinates keep their type, with scale and offset in double precision. Only depth from disparity and points from spherical or cylindrical coordinates are calculated.
+  - Bit depths are those of the samples, for example 12 instead of 16.
+  - Samples that did not arrive are invalid instead of zero. A contradictory row stride, or a Range that is too large, leaves only the originals.
+  - A Confidence part that belongs to no Range is shown as an image named `Confidence`. An uncalibrated single coordinate claims no length unit.
+
 - Report a producer refused before load by the module guard as a structural discovery problem with no targets instead of a hard search failure, so healthy producers keep their results and a per-producer worker stays partial; load, initialization and enumeration failures remain hard errors. The module guard and its conflict and missing-import checks are unchanged. Discovery tests cover the refusal classification, healthy sibling results, hard failures and the plugin's empty partial report.
 - Keep the image of a chunk payload when the producer cannot answer `BUFFER_INFO_IMAGEPRESENT`, as the pylon GEV producer does not: acquisition distinguishes a missing answer from a reported absence and resolves only the missing one from a bounded chunk descriptor at the image offset or the complete declared image inside the delivered bytes and inside the earliest valid image end, never from buffer capacity alone, never for an incomplete buffer and never from a layout whose stride overflows, on the owned, direct and in-place routes. A payload that reports no image is still rejected. Synthetic-producer tests cover both outcomes; checking a real camera in chunk mode with both the pylon GEV and Gigelink producers remains pending.
 
-- Let the producer receive Live images straight into Playground's frame memory, so an image that needs no conversion is not copied any more. Producers that do not accept foreign buffers work as before, and the log says why frames are copied.
+- Let the producer receive Live images straight into Playground's frame memory, so an image is not copied any more. Producers that do not accept foreign buffers work as before, and the log says why frames are copied.
 
 - Show GigE `Packed` images of an odd width with all their rows and without a shift. Their rows follow each other inside a byte, and producers report fewer rows than they deliver.
 
