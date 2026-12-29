@@ -822,7 +822,7 @@ void CameraDevice::handleConversion(const OneGenConversion& conversion, const Fr
             }
         } else {
             if (conversion.anomalies.total() != 0U)
-                log(playground::LogLevel::Warning, "The frame did not match its description and was fitted.");
+                log(playground::LogLevel::Warning, "The frame did not match its description. Missing or contradictory data is not shown.");
             if (!conversion.rejection.empty())
                 log(playground::LogLevel::Warning, "The frame is shown without its rejected parts: " + conversion.rejection);
         }

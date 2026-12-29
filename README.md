@@ -85,28 +85,24 @@ with the corresponding [PFNC values](https://www.emva.org/wp-content/uploads/Gen
 The [iBoost GigE camera manual](https://www.visiondatum.com/upload/down/iBoost/UM/User_Manual_iBoost_SWIR_GigE_Line_Scan_VT_Ver.2.4.11_EN.pdf#page=18)
 documents the shared `Mono14` value (`0x01100025`).
 
-A registry match identifies a format. Display also requires a supported layout.
-When an exact standard view applies, a
-presentation can share original storage; converted or derived presentations,
-including namespace 1 formats resolved through PFNC, keep original bytes and
-link a separate resource to their original source. For complete, byte-aligned
-PFNC image rows with reported geometry and
-padding, the adapter also asks GraphicsEngine for an exact typed view when its
-legacy conversion table has no entry. This does not widen the producer's
-direct-acquisition capability. Unknown formats, missing format identity, and
-encoded JPEG without a reported extent remain original source components without
-an invented image layout. The first original-only frame of each capture logs the
-reported component identity instead of claiming that a fitted image was shown.
-A recognized image may still need a separate zero-filled or row-normalized
-presentation if its delivered bytes do not match its declared layout; the
-original remains unchanged. A payload with no readable image or part bytes, a
+A registry match identifies a format. Display also requires a layout whose samples
+can be located. Every delivered part becomes one source component with its reported
+identity and exactly its received bytes, and the image or Range refers to these
+samples. Nothing is unpacked, swapped, padded or rounded on the way: packed, planar
+and big-endian data stay as they are, and consumers read the stored values. Samples
+that a buffer lacks are invalid; they are never filled in. The only calculated images
+are those of odd-width GigE Vision `Packed` formats whose rows begin inside a group
+of samples. Unknown formats, a missing format identity, and rows that lie closer
+together than their samples need remain original components without an image. The
+first such frame of each capture logs the reported component identity.
+A payload with no readable image or part bytes, a
 chunk payload that reports no image, and storage or transport refusals publish no
 frame. A producer that cannot answer whether a chunk payload contains an image
 is not treated as reporting that there is none: acquisition retains the image
 only when bounded image evidence lies inside the delivered bytes, not from
 announced buffer capacity alone.
 
-Every fit is an anomaly counted in a fixed-capacity per-frame record (`OneGenFrameAnomalies`, eight entries per kind plus per-reason overflow counters, no allocation per frame). Anomalies become sampled log text in the plugin (the first fitted frame and every hundredth, and the first and every hundredth rejected frame); there are no structured rejection records in Plugin SDK v1.
+Contradictions between a buffer and its description are counted per frame (`OneGenAnomalies`, without allocation) and become sampled log text in the plugin: the first such frame and every hundredth, and the first and every hundredth rejected frame. There are no structured rejection records in Plugin SDK v1.
 
 Pass a vendor CTI file to `OneGen::loadCti()`, then enumerate devices or open a camera by ID, user-defined name, IP address, serial number, display name, or model. Loading a CTI executes vendor code, so only use trusted producers. Standalone discovery resolves `.cti` entries from `GENICAM_GENTL64_PATH` or `GENICAM_GENTL32_PATH`, without vendor-specific paths or filenames. The plugin uses the exact producer files the user chose (`setSearchFiles()`); an empty list never falls back to ambient paths. The package manifest declares `genTLConsumer`, `genTLExternalProducers` and per-CTI instancing. Producers load in the worker process, one OneGen system per canonical CTI, and control and feature calls are serialized by the producer lock; blocking Single and Live acquisition run outside it so stop and the software trigger can interrupt them. Each producer loads from its install directory so relative dependencies resolve. A CTI whose shipped libraries collide with different same-named libraries already loaded in the process is refused before load. On Windows, OneGen also follows the CTI's static and delay-load imports, registers the producer's library directories (including vendor runtimes found through `PATH`) for the producer lifetime, and refuses a CTI with an import it cannot find. Discovery reports such a module-guard refusal as a structural partial search problem with an empty target list, so other producers remain usable; initialization and enumeration failures stay hard failures. Retiring a drained producer closes its transport, releases its native mapping and removes its search registrations. A native fault in a producer terminates the process. Do not copy a CTI without its producer tree. The retired [in-process producer note](docs/IN_PROCESS_PRODUCERS.md) is module-owned history; the current worker-only session contract is the Plugin SDK v1 header in Playground.
 
@@ -121,9 +117,9 @@ When the camera or the producer does not end an acquisition cleanly, `Camera::st
 
 `Camera::lost()` tells whether an open camera has disappeared. It reads one register that every GigE Vision, USB3 Vision, CoaXPress and GenCP camera has, past the GenApi caches, because a producer may go on to list a camera without power and to report it as open. The camera is lost once it has not answered for three seconds, or at once when the producer reports no access. A camera that waits for a trigger answers, so missing frames never count. A camera that does not have the register is only lost when the producer says so. The plugin asks once a second and reports the loss with `deviceLost()`; Playground then stops and closes the camera, and it can be opened again when it is back.
 
-Live and Single announce the frame buffers of Playground to the producer (`DSAnnounceBuffer`), so the producer receives straight into them. A source plane in a layout that GraphicsEngine can interpret directly is retained without a second physical allocation, including multipart images. Other supported presentations are derived separately without changing the original source bytes; unrecognized layouts remain original-only. A fixed frame uses the announced slot when all original and derived spans fit; otherwise the frame uses the existing whole-frame fallback. A buffer returns to the producer when nobody reads its frame any more. Such a frame says the same as a copied one, incomplete frames included.
+Live and Single announce the frame buffers of Playground to the producer (`DSAnnounceBuffer`), so the producer receives straight into them. The image and the Ranges of such a frame refer to the received bytes, multipart buffers included, so showing them copies nothing. Calculated samples need memory of their own; when they do not fit into the announced slot, the whole frame is copied once. A buffer returns to the producer when nobody reads its frame any more. Such a frame says the same as a copied one, incomplete frames included.
 
-When the producer has no `DSAnnounceBuffer`, refuses the buffers or needs an alignment above 4096 bytes, the plugin logs the reason and uses the buffers of the producer and the direct frame path when the stream payload size is known: the GenTL buffer is written once into `GraphicsFrameBuilder` memory reserved in place (several builders can be open at a time), and when no memory or lease slot is free the buffer is requeued without copying and the drop is counted by the SDK. Layouts the direct path cannot represent use the owned path.
+When the producer has no `DSAnnounceBuffer`, refuses the buffers or needs an alignment above 4096 bytes, the plugin logs the reason and uses the buffers of the producer and the direct frame path when the stream payload size is known: the GenTL buffer is written once into `GraphicsFrameBuilder` memory reserved in place (several builders can be open at a time), and when no memory or lease slot is free the buffer is requeued without copying and the drop is counted by the SDK. Frames that need calculated samples use the owned path.
 
 `metadata.frameIndex` and `metadata.frameId` are the frame number that the producer reported, zero included, so gaps show frames that did not arrive. Without a number neither is set here, and Playground numbers the frames.
 
@@ -132,7 +128,7 @@ Every image and range carries the same capture information; no value is invented
 - `time`, on the device clock: nanoseconds when the producer reports them, otherwise the raw ticks with the tick rate of the device (`DEVICE_INFO_TIMESTAMP_FREQUENCY`, read once at open). `ticksPerSecond` is zero when the rate is unknown, and the ticks then only give an order.
 - `camera`: vendor, model and serial number as the device search reported them.
 - `ExposureTime` in microseconds only from the `ChunkExposureTime` value of the same buffer. Exposure can change during capture, so without chunk data it is not stated.
-- An incomplete buffer is still shown and has `incomplete` (true), `receivedBytes` (`BUFFER_INFO_SIZE_FILLED`) and `expectedBytes` (`BUFFER_INFO_DATA_SIZE`), the two counts when the producer reports them and they are not zero. Check `incomplete` before measuring on a frame: the missing part is filled with zeros or was never written.
+- An incomplete buffer is still shown and has `incomplete` (true), `receivedBytes` (`BUFFER_INFO_SIZE_FILLED`) and `expectedBytes` (`BUFFER_INFO_DATA_SIZE`), the two counts when the producer reports them and they are not zero. Check `incomplete` before measuring on a frame: samples beyond the received bytes are invalid, but a camera can also leave out bytes in between.
 
 Parameters come from the five GenApi modules, one scope each: `RemoteDevice`, `DataStream`, `Device` on a camera, and `Interface` plus the producer-global `System/TL` on its Interface. Scope names are the same in every session, so scripts and favorites can rely on them. Writes to System/TL are marked `shared`. Interface parameters are read-only while any camera of that Interface is open. `DataStream` is the selected stream: the selection is the `SelectedDataStream` choice parameter in the Device scope, and its parameters are declared again under the same scope when it changes. A script that means one particular stream of a camera with several selects it first. Category paths become parameter groups, GenApi visibility becomes the Basic/Hidden level, hexadecimal, IPv4 and MAC integers use a text editor, and selecting features are declared so the SDK derives selector values and relations. GenApi invalidation callbacks only announce the changed parameter; every read observes its own node under the producer lock and keeps nothing stale. Commands such as `TriggerSoftware` run through the same checked write path.
 
@@ -156,7 +152,7 @@ device-family profile before removing their SDK paths.
 | Existing module capability | GenICam replacement in OneGen | Status |
 | --- | --- | --- |
 | Camera discovery, connection, feature tree, Single/Live/Stop | GenTL system/interface/device/stream plus remote GenApi | Implemented |
-| Camera 2D image delivery | PFNC image payload, standard GenTL JPEG payload, and owned buffer copy | Implemented; unpacked multi-byte pixels convert both byte orders; packed `p` stays LSB-first and GigE `Packed` 10/12-bit samples keep their own layout, both without unpacking; rows that start inside a byte are rewritten to start on one |
+| Camera 2D image delivery | PFNC image payload, standard GenTL JPEG payload | Implemented; every format that GraphicsEngine can read is shown from its original samples, packed and big-endian ones included |
 | Camera multipart XYZ, intensity, confidence | GenTL parts plus PFNC and SFNC Scan3d metadata | Implemented for unpacked/packed C/AC/ABC, 64f, disparity, RectifiedAC, and spherical/cylindrical reconstruction |
 | Camera stereo DisparityC | SFNC baseline, focal length, and optional principal-point reconstruction | Implemented; hardware pending |
 | Camera GenDC | GenDC descriptor parsing | Pending payload evidence |
@@ -229,7 +225,7 @@ including in delivered frames; a descriptor outside the delivered bytes is skipp
 recorded in `Frame::BufferInfo::repaired` without removing the image. A buffer whose
 announced data exceeds its storage is cut at the storage end, a part that reaches past the
 delivered bytes keeps only the bytes that exist, and an image layout larger than the
-delivered bytes keeps the delivered prefix for the adapter to zero-fill. An incomplete buffer keeps its declared height instead of shrinking to the complete rows, so the lost tail is zero-filled and counted as truncation. The declared height also stays when samples that share bytes follow each other across the rows and all of them arrived: a producer that divides their bytes by whole bytes for each row reports fewer rows than it delivered. A missing storage
+delivered bytes keeps the delivered prefix. An incomplete buffer keeps its declared height instead of shrinking to the complete rows, so the lost tail is invalid and counted as missing bytes. The declared height also stays when samples that share bytes follow each other across the rows and all of them arrived: a producer that divides their bytes by whole bytes for each row reports fewer rows than it delivered. A missing storage
 pointer is an SDK failure and still fails the acquisition. Chunk-only and other non-image payloads retain
 their raw bytes but are not interpreted as images by the graphics adapter.
 Chunk geometry is read while attached to the GenApi node map; the only decoded
@@ -237,34 +233,23 @@ chunk value is `ChunkExposureTime` (`Frame::exposure_time_us`). Compressed image
 attached chunks require a known image boundary. Physical producer compatibility
 still requires captured-buffer validation.
 
-3D conversion supports unpacked PFNC C, AC and ABC at 8/16-bit integer and 32/64-bit
-float depth, plus packed 10/12-bit `p` layouts. AC/ABC support interleaved and planar
-storage in either byte order.
-
-A complete single-component [PFNC `Coord3D_C32f` (0x012000BF)](https://www.emva.org/wp-content/uploads/GenICamPixelFormatValues.pdf)
-source with reported native byte order and dense Float32 rows can use
-GraphicsEngine's exact read-only original Z view (`addSourceRangeView()`)
-when that layout qualifies and no disparity or polar conversion is needed.
-This retains the original float codes; scalar calibration remains Range
-scale/offset metadata rather than a rewritten Z plane. The validity mask is
-still generated, and any required additional coordinate, intensity or confidence
-channels have their own derived arrays. Supported integer heights, interleaved
-coordinates and formats requiring a conversion use derived Range data instead
-of relabelling the original bytes. Sharing Z is
-not a guarantee that the complete frame uses the announced capture slot:
-all its required channels must also fit. The ordinary source-view fixture
-checks the original Z address and values together with validity; actual
-3D camera Live direct delivery and device-specific performance remain unverified.
+Ranges refer to the delivered samples of PFNC C, AC and ABC formats at 8/16-bit
+integer and 32/64-bit float depth, plus packed 10/12-bit `p` layouts, interleaved or
+planar and in either byte order. The calibration of each axis is the scale and offset
+of its field, in double precision, and its invalid value marks missing samples; the
+stored codes stay unchanged. Only values that are not a linear function of one stored
+number are calculated: depth from disparity, and points from spherical or cylindrical
+coordinates. Such a Range names the original components that it comes from. Direct
+delivery and performance with real 3D cameras remain unverified.
 
 CalibratedC needs only C calibration, including a readable
 C-only selector or selector-free scalar calibration identified by an explicit CalibratedC
 mode. RectifiedC requires all three calibrated axes and applies physical XY sampling. Only such a
 range is `UniformPhysical` with X/Y scales and offsets; explicit X/Y values and pixel grids leave
 them at their defaults.
-CalibratedAC reconstructs B from the declared uniform row scale/offset. ABC grid
-payloads retain explicit XYZ; CalibratedABC_PointCloud produces only unorganized
-points from the RangeFrame world domain so meter/inch conversion cannot split Z
-from XY, with invalid points removed and auxiliary fields kept aligned. Separate
+CalibratedAC takes B from the row number and the declared row scale and offset.
+ABC data keeps explicit XYZ for both CalibratedABC_Grid and CalibratedABC_PointCloud;
+Playground derives the points from this Range and omits invalid ones. Separate
 A/B/C planes must have unique matching source/region IDs, dimensions and namespace.
 Auxiliary fields must match the selected range source/region. UncalibratedC is a
 native scalar preview with unspecified physical XY, not calibrated geometry.
@@ -273,12 +258,10 @@ principal-point projection is applied when U/V are present. RectifiedAC uses the
 same A/C samples and uniform B row reconstruction as CalibratedAC. Spherical and
 Cylindrical ABC/AC/RectifiedC samples are converted to Cartesian using radians after
 scale/offset. Meter and inch distance units convert physical axes to millimetres
-and leave PixelGrid X/Y as pixel indices. Confidence1 and Confidence1p are preserved
-as 0/1 auxiliaries. Calibration availability, output mode, coordinate system and
+and leave PixelGrid X/Y as pixel indices. Confidence1 and Confidence1p stay 0 or 1. Calibration availability, output mode, coordinate system and
 stereo parameters are retained in delivered frames.
-Endian identifier 0 retains the legacy native-host interpretation; explicit
-little/big endian identifiers use byte-order conversion for unpacked multi-byte
-coordinates and 2D images. Packed `p` formats stay LSB-first.
+Endian identifier 0 means the byte order of the host. Packed formats have a fixed
+byte order, whatever the producer reports.
 Known encoder-dependent Linescan modes, Scan3d transform matrices, GenDC containers,
 multiple simultaneous range presentations and per-part calibration selector contexts
 are not implemented. They require their own metadata and presentation contracts;
