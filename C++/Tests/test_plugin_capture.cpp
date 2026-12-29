@@ -68,12 +68,13 @@ int main(int argc, char** argv) {
     assert(original.partBytes.size() == 1U && original.partBytes.front().size() == captured.payload.size());
     assert(std::equal(captured.payload.begin(), captured.payload.end(), original.partBytes.front().begin()));
     const auto& image = frame.images().front().payload;
-    assert(image.pixels.data() == original.partBytes.front().data());
-    assert(image.width == 64 && image.height == 4 && image.stride == 64);
-    assert(image.pixels.size() == 256U);
+    assert(image.channels.front().componentId == frame.sourceComponents().front().descriptor.id);
+    const auto pixels = frame.read(image.channels.front());
+    assert(pixels.problem() == nullptr && pixels.width() == 64 && pixels.height() == 4 && pixels.isComplete());
     // The synthetic producer fills the first buffer with (37 + 13 * index) & 0xff.
-    for (std::size_t index = 0; index < image.pixels.size(); ++index)
-      assert(image.pixels[index] == static_cast<std::uint8_t>((37U + 13U * index) & 0xffU));
+    for (int row = 0; row < 4; ++row)
+      for (int column = 0; column < 64; ++column)
+        assert(pixels.value(column, row) == double((37 + 13 * (row * 64 + column)) & 0xff));
 
     // A producer that reports the same numeric code under UNKNOWN has not
     // declared PFNC. Replay the same ordinary captured bytes without that
