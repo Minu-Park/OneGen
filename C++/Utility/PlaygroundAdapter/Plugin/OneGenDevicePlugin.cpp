@@ -739,12 +739,11 @@ struct CameraDevice::FixedSink final : public detail::FixedBufferSink
         if (!buffers_ || buffer_index >= buffers_.size()) return false;
         void* const ptr = buffers_.data(buffer_index);
         if (!ptr) return false;
-        std::vector<OneGenFixedPartView> partViews;
+        std::vector<OneGenPartView> partViews;
         partViews.reserve(parts.size());
         for (const auto& part : parts) partViews.push_back({&part.metadata, part.data, part.size});
         auto builder = device_.frameBuilder(buffers_, buffer_index);
-        const OneGenConversion conversion = oneGenFillFixedFrame(
-            builder, metadata, ptr, buffers_.bytes(), payload, partViews, device_.camera_);
+        const OneGenConversion conversion = oneGenFillFrame(builder, metadata, payload, partViews, device_.camera_);
         // deliver() of a valid frame makes Playground call reuse(buffer_index) once; the stream queues every
         // other buffer again itself.
         device_.handleConversion(conversion, metadata);
@@ -861,20 +860,16 @@ void CameraDevice::onDirectFrame(const producer::SharedFrame& shared)
     auto* slot = static_cast<DirectSlot*>(shared.lease->owner().get());
     if (!slot || !slot->destination) return;
     const Frame& metadata = shared.lease->metadata();
-    if (!oneGenCanFillDirectFrame(metadata, shared.lease->bytes()))
+    const auto bytes = shared.lease->bytes();
+    if (oneGenNeedsOnlyItsBytes(metadata, bytes))
     {
-        // The old elastic reservation was opened once, before metadata arrived. Plan
-        // the original and converted resources together in a new frame while the
-        // producer lease still owns the readable input; no staging vector or mutation.
-        GraphicsFrameBuilder builder = frameBuilder();
-        OneGenConversion conversion = oneGenFillBorrowedFrame(builder, metadata, shared.lease->bytes(), camera_);
-        handleConversion(conversion, metadata);
+        handleConversion(oneGenFillFrame(slot->builder, metadata, bytes, {}, camera_), metadata);
         return;
     }
-    OneGenConversion conversion = oneGenFillDirectFrame(
-        slot->builder, metadata, slot->destination,
-        slot->destinationBytes, shared.lease->bytes().size(), camera_);
-    handleConversion(conversion, metadata);
+    // A reservation cannot grow for samples that are calculated. A new frame takes them together with a copy of the
+    // bytes, which the lease keeps until then.
+    GraphicsFrameBuilder builder = frameBuilder();
+    handleConversion(oneGenFillFrame(builder, metadata, bytes, {}, camera_), metadata);
 }
 
 void CameraDevice::start(CaptureMode mode)

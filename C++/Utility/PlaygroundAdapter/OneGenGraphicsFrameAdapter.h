@@ -1,99 +1,60 @@
 #pragma once
 
-/** @file OneGenGraphicsFrameAdapter.h @brief Converts owned OneGen frames to GraphicsFrame. */
+/** @file OneGenGraphicsFrameAdapter.h @brief Describes received GenTL buffers as GraphicsFrames. */
 
 #include <GraphicsEngine/GraphicsFrame.h>
 #include "OneGenTypes.h"
 
 #include <array>
-#include <cstdint>
 #include <cstddef>
-#include <optional>
+#include <cstdint>
 #include <span>
 #include <string>
+#include <vector>
 
-/** @brief Rule and layout observed for the single 2D image path; the frame is still fitted and published. */
-struct OneGenImageRejection {
-    enum class Conversion { None, Borrow, Copy, SwapByteOrder, JpegCopy };
-    std::optional<GraphicsImageFailure> failure; ///< Empty when a chunk payload lacks an image.
-    Conversion conversion;
-    std::uint64_t effectiveStride;
-    std::uint64_t minimumRowBytes;
-    std::uint64_t requiredBytes;
+/** @brief Something in a buffer that contradicts its description, or that this adapter cannot show. */
+enum class OneGenAnomaly {
+    BufferRepaired,      ///< Acquisition corrected the description of the buffer.
+    NoImage,             ///< A chunk payload without an image.
+    UnknownPayload,      ///< A payload type that is not an image; it is read as one.
+    UnknownFormat,       ///< No standard format, or one whose samples cannot be located.
+    InvalidSize,         ///< No width or height, or one that a frame cannot have.
+    TooLarge,            ///< A size that a Range cannot have.
+    ShortRows,           ///< The rows lie closer together than their samples need.
+    AmbiguousRows,       ///< The size of the image does not tell where its rows begin.
+    MissingBytes,        ///< Fewer bytes than the size needs; the missing samples are invalid.
+    ByteOrder,           ///< A byte order that GenTL does not define.
+    MissingAxis,         ///< A coordinate plane without the planes of the other axes.
+    DuplicateAxis,       ///< Several planes of one axis.
+    MissingCalibration,  ///< Several coordinates without a calibration.
+    InvalidCalibration,  ///< The calibration of an axis is absent or not finite.
+    UnsupportedGeometry, ///< An unknown output mode or coordinate system.
+    UnsupportedUnit,     ///< An unknown unit of length; millimeters are assumed.
+    Count
 };
 
-/** @brief One anomaly observed while fitting a part, a range or an A/B/C group.
- * Axis masks use bits 0, 1 and 2 for A, B and C. Mismatches describe same-source,
- * same-region candidates excluded by metadata checks. The data is fitted and published;
- * only a part without any bytes or an unrepresentable extent is omitted.
- */
-struct OneGenPlanarRejection {
-    enum class Reason {
-        MissingAxis, DuplicateAxis, InvalidLayout, StrideBelowMinimum,
-        TruncatedPlane, JoinedRangeRejected, MissingCalibration, InvalidCalibration,
-        UnsupportedGeometry, UnsupportedUnit, AuxiliaryLayoutRejected,
-        RangeInvalidDimensions, RangeSizeLimitExceeded, RangeStorageRefused,
-        UnsupportedPartFormat, InvalidPartDimensions, BufferRepaired
-    };
-    static constexpr std::size_t reasonCount = static_cast<std::size_t>(Reason::BufferRepaired) + 1U;
-    Reason reason = Reason::MissingAxis;
-    std::size_t anchorPart = 0;
-    std::optional<std::size_t> affectedPart;
-    unsigned matchedAxes = 0;
-    unsigned duplicateAxes = 0;
-    unsigned namespaceMismatchAxes = 0;
-    unsigned shapeMismatchAxes = 0;
-    std::size_t reportedStride = 0;
-    std::size_t effectiveStride = 0;
-    std::size_t minimumRowBytes = 0;
-    std::size_t readableBytes = 0;
-    std::size_t requiredBytes = 0; ///< Zero when the extent does not fit.
-};
+/** @brief How often each anomaly occurred in one frame. */
+struct OneGenAnomalies {
+    std::array<std::size_t, static_cast<std::size_t>(OneGenAnomaly::Count)> counts{};
 
-/** @brief Bounded, allocation-free anomaly record of one frame.
- * Entries beyond the capacity are counted per reason in the overflow arrays, so every anomaly
- * is accounted for without allocating per frame.
- */
-struct OneGenFrameAnomalies {
-    static constexpr std::size_t capacity = 8;
-    static constexpr std::size_t imageReasonCount = static_cast<std::size_t>(GraphicsImageFailure::StorageRefused) + 2U;
-    std::array<OneGenPlanarRejection, capacity> parts{};
-    std::size_t partCount = 0;
-    std::array<std::size_t, OneGenPlanarRejection::reasonCount> partOverflow{};
-    std::array<OneGenImageRejection, capacity> images{};
-    std::size_t imageCount = 0;
-    std::array<std::size_t, imageReasonCount> imageOverflow{};
-
-    /** @brief Index of an image rule in imageOverflow; zero is an image without a failure rule. */
-    [[nodiscard]] static std::size_t imageIndex(const OneGenImageRejection& evidence) noexcept {
-        return evidence.failure ? static_cast<std::size_t>(*evidence.failure) + 1U : 0U;
+    void add(const OneGenAnomaly anomaly) noexcept { ++counts[static_cast<std::size_t>(anomaly)]; }
+    [[nodiscard]] std::size_t count(const OneGenAnomaly anomaly) const noexcept {
+        return counts[static_cast<std::size_t>(anomaly)];
     }
-    void add(const OneGenPlanarRejection& evidence) noexcept {
-        if (partCount < parts.size()) parts[partCount++] = evidence;
-        else ++partOverflow[static_cast<std::size_t>(evidence.reason)];
-    }
-    void add(const OneGenImageRejection& evidence) noexcept {
-        if (imageCount < images.size()) images[imageCount++] = evidence;
-        else ++imageOverflow[imageIndex(evidence)];
-    }
-    /** @brief Number of anomalies recorded, including those counted only in the overflow arrays. */
     [[nodiscard]] std::size_t total() const noexcept {
-        std::size_t sum = partCount + imageCount;
-        for (const auto count : partOverflow) sum += count;
-        for (const auto count : imageOverflow) sum += count;
+        std::size_t sum = 0;
+        for (const auto count : counts) sum += count;
         return sum;
     }
 };
 
-/** @brief Outcome of converting one owned frame into a builder. */
+/** @brief The frame of one buffer. */
 struct OneGenConversion {
     /** Publish result; an error means frame storage or publication failed. */
     GraphicsResult<GraphicsFrame> frame = GraphicsFrameError::InvalidInput;
-    /** Why the data itself produced no frame; empty for a storage failure. */
+    /** Why the buffer gave no frame, or which of its parts are missing in it; empty for a storage failure. */
     std::string rejection;
-    OneGenFrameAnomalies anomalies;
-    std::optional<OneGenImageRejection> imageRejection;
-    std::optional<OneGenPlanarRejection> planarRejection;
+    OneGenAnomalies anomalies;
 };
 
 [[nodiscard]] inline bool oneGenHasOnlyOriginals(const GraphicsFrame& frame) noexcept
@@ -102,52 +63,11 @@ struct OneGenConversion {
         && !frame.hasPointCloud() && !frame.hasSurfaceMesh();
 }
 
-/** Describes an original-only frame without claiming that a fitted image was produced.
- * Empty if a typed presentation exists or there are no original components. */
+/** Describes a frame whose original samples cannot be shown. Empty for any other frame. */
 [[nodiscard]] std::string oneGenRawOnlyNotice(const GraphicsFrame& frame);
 
-/** @brief Fits owned PFNC data into @p builder, which must be a fresh builder.
- *
- * Readable original bytes retain their reported source identity and layout. A supported typed view
- * aliases the original when compatible; conversions produce a distinct derived resource. Unknown
- * source formats remain original-only. Presentation repair does not modify source bytes. The
- * conversion record retains observations about the typed presentation and publication.
- *
- * Every resource gets the same capture information: the device time, @p camera, the exposure time when the
- * buffer carries it, and for an incomplete buffer the attributes `incomplete`, `receivedBytes` and
- * `expectedBytes`, the last two as far as the producer reports them.
- */
-[[nodiscard]] OneGenConversion oneGenFillFrame(
-    GraphicsFrameBuilder& builder, const onegen::Frame& source, const GraphicsCamera& camera = {});
-
-/**
- * @brief False when the rows of the received image may start inside a byte.
- *
- * Such an image cannot stay where the producer wrote it: oneGenFillFrame() rewrites its rows.
- */
-[[nodiscard]] bool oneGenRowsStartAtBytes(const onegen::Frame& source, std::size_t bytes) noexcept;
-
-/** True only for a byte-compatible presentation in an already reserved elastic frame. */
-[[nodiscard]] bool oneGenCanFillDirectFrame(const onegen::Frame& source,
-                                            std::span<const std::uint8_t> payload);
-/** Plans a new frame while the caller still owns the immutable producer payload. */
-[[nodiscard]] OneGenConversion oneGenFillBorrowedFrame(
-    GraphicsFrameBuilder& builder, const onegen::Frame& source,
-    std::span<const std::uint8_t> payload, const GraphicsCamera& camera = {});
-
-/** @brief Completes a zero-copy live direct 2D frame from an already-reserved write region.
- *
- * @p reserved is the writable base returned by builder.reserve() for this frame; the producer has
- * already written @p used_bytes transport bytes there. The builder has not added any resource yet, and
- * oneGenCanFillDirectFrame() holds for the image.
- */
-[[nodiscard]] OneGenConversion oneGenFillDirectFrame(
-    GraphicsFrameBuilder& builder, const onegen::Frame& source,
-    std::uint8_t* reserved, std::size_t reserved_bytes, std::size_t used_bytes,
-    const GraphicsCamera& camera = {});
-
-/** @brief Non-owning view of one multipart buffer part inside an announced fixed buffer. */
-struct OneGenFixedPartView
+/** @brief One part of a multipart buffer whose bytes lie elsewhere. */
+struct OneGenPartView
 {
     const onegen::Frame::Part* metadata = nullptr;
     const std::uint8_t* data = nullptr;
@@ -155,16 +75,31 @@ struct OneGenFixedPartView
 };
 
 /**
- * @brief Builds the frame of a buffer that the producer wrote into the memory of the frame itself.
+ * @brief Builds the frame of one buffer with @p builder, which must be new.
  *
- * The frame says the same as oneGenFillFrame() does for a copy of the buffer. An image that needs no conversion
- * stays where it is, with row padding and missing bytes cleared, as long as everything that has to be converted
- * fits next to it; otherwise the builder moves the whole frame into other memory.
+ * Every delivered part becomes a source component with its reported format and exactly its bytes. Images and Ranges
+ * refer to these samples: nothing is unpacked, swapped or scaled, and what the buffer lacks is invalid. A part whose
+ * format or layout is not known stays available as it is, without an image. Only values that are not a linear
+ * function of one stored number are calculated: depth from disparity and points from angles. So are the images of
+ * GigE Vision "Packed" formats whose rows begin inside a group of samples.
  *
- * @param payload The image bytes inside @p buffer; empty when @p parts are given.
+ * Every resource gets the same capture information: the device time, @p camera, the exposure time when the
+ * buffer carries it, and for an incomplete buffer the attributes `incomplete`, `receivedBytes` and
+ * `expectedBytes`, the last two as far as the producer reports them.
+ *
+ * @p payload or @p parts are the received bytes and replace those of @p source. Bytes inside the fixed buffer or the
+ * reserved memory of @p builder stay where they are; others are copied once.
  */
-[[nodiscard]] OneGenConversion oneGenFillFixedFrame(
-    GraphicsFrameBuilder& builder, const onegen::Frame& source,
-    void* buffer, std::size_t buffer_bytes, std::span<const std::uint8_t> payload,
-    const std::vector<OneGenFixedPartView>& parts = {},
-    const GraphicsCamera& camera = {});
+[[nodiscard]] OneGenConversion oneGenFillFrame(
+    GraphicsFrameBuilder& builder, const onegen::Frame& source, std::span<const std::uint8_t> payload,
+    const std::vector<OneGenPartView>& parts, const GraphicsCamera& camera = {});
+
+/** The same for a frame that owns its bytes. */
+[[nodiscard]] OneGenConversion oneGenFillFrame(
+    GraphicsFrameBuilder& builder, const onegen::Frame& source, const GraphicsCamera& camera = {});
+
+/**
+ * True if the frame of a buffer without parts needs no memory besides its bytes. Then it can be built with the builder
+ * whose reserve() holds them.
+ */
+[[nodiscard]] bool oneGenNeedsOnlyItsBytes(const onegen::Frame& source, std::span<const std::uint8_t> payload);
