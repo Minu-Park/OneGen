@@ -90,9 +90,8 @@ can be located. Every delivered part becomes one source component with its repor
 identity and exactly its received bytes, and the image or Range refers to these
 samples. Nothing is unpacked, swapped, padded or rounded on the way: packed, planar
 and big-endian data stay as they are, and consumers read the stored values. Samples
-that a buffer lacks are invalid; they are never filled in. The only calculated images
-are those of odd-width GigE Vision `Packed` formats whose rows begin inside a group
-of samples. Unknown formats, a missing format identity, and rows that lie closer
+that a buffer lacks are invalid; they are never filled in. This includes odd-width
+formats whose rows begin inside a group of samples. Unknown formats, a missing format identity, and rows that lie closer
 together than their samples need remain original components without an image. The
 first such frame of each capture logs the reported component identity.
 A payload with no readable image or part bytes, a

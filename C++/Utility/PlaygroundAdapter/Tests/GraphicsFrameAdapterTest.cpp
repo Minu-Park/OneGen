@@ -2155,16 +2155,10 @@ void coordinateLayouts()
       for (unsigned byte = 0; byte < layout.bytes; ++byte)
         coordinates.payload[position + byte] = static_cast<std::uint8_t>(code >> (8 * (endian == 2 ? layout.bytes - 1 - byte : byte)));
     }
-    // ADAPTER? Planar word layouts with a big-endian report (0x023000ba, 0x026000c1,
-    // 0x022000bc, 0x024000c3, endianness 2) are read with little-endian words: the adapter
-    // keeps a reference to the first part across vector growth when it splits the planes.
-    // Input: 0x023000ba, 2x2, bytes 00 15 ...; expected stored 21 / physical 9.5,
-    // actual stored 5376 / physical 2687. The value assertions for these inputs are skipped.
-    const bool planarWordBigEndianAdapterFault = layout.planar && layout.bytes > 1U && endian == 2U;
     const auto converted = convertOwned(reportFixture(coordinates), localSource);
     assert(converted.frame && converted.frame->hasRangeFrame());
     assert(converted.anomalies.total() == 0U);
-    if (!planarWordBigEndianAdapterFault) {
+    {
       const auto& range = converted.frame->ranges().front().payload;
       const auto& frame = *converted.frame;
       assert(physicalValue(frame, range.z, 0, 0) == 9.5);
@@ -2185,8 +2179,7 @@ void coordinateLayouts()
     coordinates.parts = {coordinatePart};
     const auto multipartCoordinate = convertOwned(reportFixture(coordinates), localSource);
     assert(multipartCoordinate.frame && multipartCoordinate.frame->hasRangeFrame());
-    if (!planarWordBigEndianAdapterFault)
-      assert(physicalValue(*multipartCoordinate.frame, multipartCoordinate.frame->ranges().front().payload.z, 0, 0) == 9.5);
+    assert(physicalValue(*multipartCoordinate.frame, multipartCoordinate.frame->ranges().front().payload.z, 0, 0) == 9.5);
     if (layout.components == 3 && layout.planar) {
       const std::array<std::uint64_t, 3> planeFormats = layout.bytes == 1
           ? std::array<std::uint64_t, 3>{0x010800af, 0x010800b0, 0x010800b1}
@@ -2202,15 +2195,14 @@ void coordinateLayouts()
       }
       const auto separated = convertOwned(reportFixture(coordinates), localSource);
       assert(separated.frame && separated.frame->hasRangeFrame() && separated.anomalies.total() == 0U);
-      if (!planarWordBigEndianAdapterFault) {
+      {
         assert(physicalValue(*separated.frame, separated.frame->ranges().front().payload.x, 0, 0) == 12.0);
         assert(physicalValue(*separated.frame, separated.frame->ranges().front().payload.z, 0, 0) == 9.5);
       }
       for (auto& plane : coordinates.parts) plane.data_type = 7;
       const auto declaredPlanes = convertOwned(reportFixture(coordinates), localSource);
       assert(declaredPlanes.frame && declaredPlanes.frame->hasRangeFrame());
-      if (!planarWordBigEndianAdapterFault)
-        assert(physicalValue(*declaredPlanes.frame, declaredPlanes.frame->ranges().front().payload.x, 0, 0) == 12.0);
+      assert(physicalValue(*declaredPlanes.frame, declaredPlanes.frame->ranges().front().payload.x, 0, 0) == 12.0);
       const auto firstPlanarGroup = coordinates.parts;
       for (auto plane : firstPlanarGroup) {
         plane.region_id = 1;
@@ -2261,8 +2253,7 @@ void coordinateLayouts()
       {
         const auto result = inspectPlanar();
         assert(result.frame);
-        // ADAPTER? One duplicate planar group is counted twice (once per A base part). Expected 1.
-        // assert(result.anomalies.count(OneGenAnomaly::DuplicateAxis) == 1U);
+        assert(result.anomalies.count(OneGenAnomaly::DuplicateAxis) == 1U);
       }
       coordinates.parts.pop_back();
 
@@ -2286,7 +2277,7 @@ void coordinateLayouts()
         assert(shortPlane.frame && shortPlane.frame->hasRangeFrame());
         assert(shortPlane.anomalies.count(OneGenAnomaly::MissingBytes) == 1U);
         assert(shortPlane.anomalies.total() == 1U);
-        if (!planarWordBigEndianAdapterFault) {
+        {
           assert(physicalValue(*shortPlane.frame, shortPlane.frame->ranges().front().payload.x, 0, 0) == 12.0);
           assert(physicalValue(*shortPlane.frame, shortPlane.frame->ranges().front().payload.z, 0, 0) == 9.5);
         }
@@ -2364,7 +2355,7 @@ void coordinateLayouts()
             && !cloudFrame.frame->hasPointCloud() && !cloudFrame.frame->hasSurfaceMesh());
         const RangeFrame& cloudRange = cloudFrame.frame->ranges().front().payload;
         assert(cloudRange.canDerivePointCloud());
-        if (!planarWordBigEndianAdapterFault) {
+        {
           assert(physicalValue(*cloudFrame.frame, cloudRange.x, 0, 0) == 12.0);
           assert(physicalValue(*cloudFrame.frame, cloudRange.y, 0, 0) == 53.0);
           assert(physicalValue(*cloudFrame.frame, cloudRange.z, 0, 0) == 9.5);
@@ -2378,7 +2369,7 @@ void coordinateLayouts()
             && !filteredFrame.frame->hasPointCloud());
         const RangeFrame& filtered = filteredFrame.frame->ranges().front().payload;
         assert(!physical(*filteredFrame.frame, filtered.z, 1, 0).has_value());
-        if (!planarWordBigEndianAdapterFault) {
+        {
           assert(physicalValue(*filteredFrame.frame, filtered.z, 0, 0) == 9.5);
           assert(physicalValue(*filteredFrame.frame, filtered.z, 0, 1) == 10.5);
           assert(physicalValue(*filteredFrame.frame, filtered.z, 1, 1) == 11.0);
@@ -2399,8 +2390,7 @@ void coordinateLayouts()
       const auto invalidSample = convertOwned(reportFixture(coordinates), localSource);
       assert(invalidSample.frame && invalidSample.frame->hasRangeFrame());
       assert(!physical(*invalidSample.frame, invalidSample.frame->ranges().front().payload.z, 1, 0).has_value());
-      if (!planarWordBigEndianAdapterFault)
-        assert(physicalValue(*invalidSample.frame, invalidSample.frame->ranges().front().payload.z, 0, 0) == 9.5);
+      assert(physicalValue(*invalidSample.frame, invalidSample.frame->ranges().front().payload.z, 0, 0) == 9.5);
     }
     coordinates.payload.pop_back();
     {
@@ -3525,11 +3515,27 @@ void fixedMixedAndLayouts()
         const bool continuousOddBicolor = payload == &continuous && rows.count > 1U
             && rowBits % 8U != 0U && rows.width % 2U != 0U;
         if (continuousOddBicolor) {
-          // ADAPTER? BiColor with odd width and continuous rows is shown as an image
-          // (actual: one image, 0 anomalies); the intended difference is originals only.
-          // assert(fixed.frame->images().empty());
-          // assert(copied.frame->images().empty());
-          // assert(fixed.anomalies.count(OneGenAnomaly::UnknownFormat) == 1U);
+          // The groups of two pixels continue in the next row.
+          assert(fixed.anomalies.total() == 0U && copied.anomalies.total() == 0U && buffer.fallbackCalls == 0U);
+          for (const auto* const frame : {&fixed.frame.value(), &*copied.frame}) {
+            assert(frame->images().size() == 1U);
+            const auto& shown = frame->images().front().payload;
+            assert(activeChannelCount(shown) == 3U);
+            for (std::size_t c = 0; c < 3U; ++c) {
+              const auto role = frame->read(shown.channels[c]).channel().role;
+              for (std::size_t pixel = 0; pixel < rows.width * rows.count; ++pixel) {
+                const std::size_t sample = role == GraphicsChannelRole::Green ? pixel * 2U + 1U
+                    : pixel / 2U * 4U + (role == GraphicsChannelRole::Blue ? 2U : 0U);
+                const auto value = (0x29A3U + 0x111U * sample) & ((1U << rows.bits) - 1U);
+                if (sample < rowSamples * rows.count)
+                  assert(storedValue(*frame, shown.channels[c], int(pixel % rows.width), int(pixel / rows.width))
+                      == double(value));
+                else
+                  assert(!frame->read(shown.channels[c]).value(int(pixel % rows.width), int(pixel / rows.width)));
+              }
+            }
+            assert(bytesEqual(sourceComponent(*frame, 0).payload.partBytes.front(), *payload));
+          }
           continue;
         }
         assert(fixed.anomalies.count(OneGenAnomaly::UnknownFormat) == 1U);
@@ -3550,15 +3556,15 @@ void fixedMixedAndLayouts()
       };
       if (pairStream) {
         assert(fixed.anomalies.total() == 0U && copied.anomalies.total() == 0U);
-        assert(buffer.fallbackCalls == 1U);
+        assert(buffer.fallbackCalls == 0U);
         for (const auto* const frame : {&fixed.frame.value(), &*copied.frame}) {
           assert(frame->images().size() == 1U);
           const auto& image = frame->images().front();
           assert(image.payload.width == static_cast<int>(rows.width));
           assert(image.payload.height == static_cast<int>(rows.count));
-          assert(image.descriptor.derivedFromSources.size() == 1U
-              && image.descriptor.derivedFromSources.front().sourceComponentId == "source.0");
+          assert(image.descriptor.derivedFromSources.empty() && frame->sourceComponents().size() == 1U);
           const auto ref = image.payload.channels[0];
+          assert(ref.componentId == "source.0");
           assert(frame->read(ref).channel().bits == gigeBits());
           for (unsigned row = 0; row < rows.count; ++row)
             for (unsigned column = 0; column < rows.width; ++column) {
@@ -3665,11 +3671,10 @@ void addedCases()
     packedOdd.format_namespace = 1U;
     packedOdd.payload.assign(21, 0);
     packedOdd = reportFixture(packedOdd);
-    assert(!oneGenNeedsOnlyItsBytes(packedOdd, packedOdd.payload));
+    assert(oneGenNeedsOnlyItsBytes(packedOdd, packedOdd.payload));
   }
 
-  // Continuous rows with odd-width GigE Mono12Packed are unpacked to an image of the samples,
-  // while the original bytes stay untouched.
+  // Continuous rows with odd-width GigE Mono12Packed are an image of the original samples.
   {
     constexpr unsigned width = 7, height = 5;
     std::vector<std::uint8_t> payload((width * height * 12U + 7U) / 8U, 0U);
@@ -3690,7 +3695,7 @@ void addedCases()
     const auto reported = reportFixture(meta);
     const auto converted = convertOwned(reported, localSource);
     assert(converted.frame && converted.anomalies.total() == 0U);
-    assert(converted.frame->sourceComponents().size() == 2U);
+    assert(converted.frame->sourceComponents().size() == 1U);
     assert(bytesEqual(sourceComponent(*converted.frame, 0).payload.partBytes.front(), payload));
     assert(sourceComponent(*converted.frame, 0).payload.layout.parts.front().raster
         && sourceComponent(*converted.frame, 0).payload.layout.parts.front().raster->boundary
@@ -3699,17 +3704,16 @@ void addedCases()
     const auto& image = converted.frame->images().front();
     assert(image.payload.width == static_cast<int>(width));
     assert(image.payload.height == static_cast<int>(height));
-    assert(image.descriptor.derivedFromSources.size() == 1U
-        && image.descriptor.derivedFromSources.front().sourceComponentId == "source.0");
-    assert(image.payload.channels[0].componentId != sourceComponent(*converted.frame, 0).descriptor.id);
+    assert(image.descriptor.derivedFromSources.empty());
+    assert(image.payload.channels[0].componentId == sourceComponent(*converted.frame, 0).descriptor.id);
     assert(converted.frame->read(image.payload.channels[0]).channel().bits == 12U);
     for (unsigned row = 0; row < height; ++row)
       for (unsigned column = 0; column < width; ++column)
         assert(storedValue(*converted.frame, image.payload.channels[0], int(column), int(row))
             == 100.0 + double((row * width + column) * 7U));
 
-    // The fixed path keeps both the received bytes and the computed image in the fixed buffer when it fits.
-    FixedTestSource fixed(payload.size() + width * height * 2U + 64U);
+    // A fixed buffer needs no more room than the received bytes.
+    FixedTestSource fixed(payload.size());
     std::copy(payload.begin(), payload.end(), fixed.data());
     GraphicsFrameBuilder fixedBuilder(fixed);
     const auto fixedConv = convertInBuilder(fixedBuilder, reported, {fixed.data(), payload.size()});

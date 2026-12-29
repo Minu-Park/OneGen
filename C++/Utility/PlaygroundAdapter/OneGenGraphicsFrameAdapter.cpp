@@ -149,8 +149,6 @@ struct Component
   std::vector<GraphicsSamplePartSource> parts;
   GraphicsChannelLayout channels;
   GraphicsRegisteredFormatKind kind = GraphicsRegisteredFormatKind::Data;
-  /** GigE Vision "Packed" with an odd width and without line padding: every other row begins inside a pair. */
-  bool isPairStream = false;
 
   [[nodiscard]] bool isReadable() const noexcept { return !channels.channels.empty() && channels.problem == nullptr; }
   [[nodiscard]] bool isEncoded() const noexcept
@@ -165,7 +163,7 @@ struct Component
   [[nodiscard]] bool isImage() const noexcept
   {
     if (!layout.extent || layout.extent->width > kIntMax || *layout.extent->height > kIntMax) return false;
-    if (isEncoded() || isPairStream) return true;
+    if (isEncoded()) return true;
     return isReadable() && channels.channels.size() <= 4U
         && (kind == GraphicsRegisteredFormatKind::Image || kind == GraphicsRegisteredFormatKind::Confidence);
   }
@@ -272,10 +270,10 @@ void describeRaster(const PartView& part, Component& component, OneGenAnomalies&
     return component;
   }
   const auto noted = anomalies.total();
-  describeRaster(part, component, anomalies);
+  const auto reported = first.byteOrder;
+  describeRaster(part, component, anomalies); // Adds the planes to layout.parts, which ends the life of `first`.
 
   // Only words have a byte order. Without a report it is the one of this computer.
-  const auto reported = first.byteOrder;
   for (auto& plane : layout.parts) plane.byteOrder = GraphicsSampleByteOrder::LittleEndian;
   component.channels = graphicsChannelLayout(layout);
   const auto& channels = component.channels.channels;
@@ -288,10 +286,7 @@ void describeRaster(const PartView& part, Component& component, OneGenAnomalies&
   for (auto& plane : layout.parts) plane.byteOrder = order;
   if (hasWords && endianness > 2U) anomalies.add(Anomaly::ByteOrder);
 
-  component.isPairStream = standard->authority == GraphicsFormatAuthority::GigEVision && part.width % 2U != 0U
-      && layout.parts.front().raster
-      && layout.parts.front().raster->boundary == GraphicsSampleRowBoundary::ImageContinuous;
-  if (component.channels.problem != nullptr && !component.isPairStream && anomalies.total() == noted)
+  if (component.channels.problem != nullptr && anomalies.total() == noted)
     anomalies.add(Anomaly::UnknownFormat);
   return component;
 }
@@ -460,11 +455,13 @@ constexpr std::array<std::array<std::uint64_t, 3>, 6> kPlaneFormats{{
       if (baseFormat == formats.end()) continue;
       std::array<std::size_t, 3> planes{};
       std::array<std::size_t, 3> found{};
+      bool isFirstOfGroup = true;
       for (std::size_t index = 0; index < parts.size(); ++index) {
         const auto format = std::find(formats.begin(), formats.end(), parts[index].format);
         if (format == formats.end() || !is3dPart(parts[index].dataType) || !isSameGrid(parts[base], parts[index])
             || parts[index].formatNamespace != parts[base].formatNamespace || components[index].parts.empty()) continue;
         const auto axis = static_cast<std::size_t>(format - formats.begin());
+        if (axis == 0U && index < base) isFirstOfGroup = false;
         planes[axis] = index;
         ++found[axis];
       }
@@ -473,7 +470,9 @@ constexpr std::array<std::array<std::uint64_t, 3>, 6> kPlaneFormats{{
         if (!found[0] && found[1] && found[2]) isMissingFirstAxis = true;
       }
       else if (found == std::array<std::size_t, 3>{1U, 1U, 1U}) groups.push_back(planes);
-      else if ((std::max)({found[0], found[1], found[2]}) > 1U) anomalies.add(Anomaly::DuplicateAxis);
+      else if ((std::max)({found[0], found[1], found[2]}) > 1U) {
+        if (isFirstOfGroup) anomalies.add(Anomaly::DuplicateAxis);
+      }
       else anomalies.add(Anomaly::MissingAxis);
     }
   }
@@ -595,33 +594,6 @@ void compute(const RangePlan& plan, const std::vector<Component>& components, co
       if (x != nullptr) x[column] = stored[0];
       if (y != nullptr) y[column] = stored[1];
       z[column] = stored[2];
-    }
-  }
-}
-
-/** The format of the samples of a GigE Vision "Packed" format in a word each. */
-[[nodiscard]] GraphicsPixelFormat unpackedFormat(const std::uint64_t packed) noexcept
-{
-  if (packed == 0x010c0004U) return GraphicsPixelFormat::Mono10;
-  if (packed == 0x010c0006U) return GraphicsPixelFormat::Mono12;
-  // BayerGR10Packed to BayerBG12Packed and BayerGR10 to BayerBG12 have the same order.
-  return static_cast<GraphicsPixelFormat>(0x0110000cU + (static_cast<std::uint32_t>(packed) - 0x010c0026U));
-}
-
-/** Unpacks an image whose pairs of samples continue from one row to the next. */
-void unpackPairs(const PartView& part, const unsigned bits, const GraphicsFrameBuilder::Image& image)
-{
-  if (image.data() == nullptr) return; // No memory; publish() returns the reason.
-  const unsigned lowBits = bits - 8U;
-  std::size_t sample = 0;
-  for (std::uint32_t row = 0; row < part.height; ++row) {
-    auto* const target = reinterpret_cast<std::uint16_t*>(image.row(static_cast<int>(row)));
-    for (std::uint32_t column = 0; column < part.width; ++column, ++sample) {
-      // The outer bytes hold the high bits of the two samples, the halves of the middle one their low bits.
-      const auto* const pair = part.payload.data() + sample / 2U * 3U;
-      const bool isSecond = sample % 2U != 0U;
-      const unsigned low = (pair[1] >> (isSecond ? 4U : 0U)) & ((1U << lowBits) - 1U);
-      target[column] = static_cast<std::uint16_t>((unsigned{pair[isSecond ? 2 : 0]} << lowBits) | low);
     }
   }
 }
@@ -874,15 +846,8 @@ private:
     }
     const auto id = idOf("image", index);
     const auto group = groupOf(index);
-    const auto image = component.isPairStream
-        ? m_builder.addImage(id, static_cast<int>(part.width), static_cast<int>(part.height),
-                             unpackedFormat(part.format), name, group)
-        : m_builder.addImage(id, *m_sources[index], name, group);
+    const auto image = m_builder.addImage(id, *m_sources[index], name, group);
     image.capture() = m_capture;
-    if (component.isPairStream) {
-      addOrigin(image.descriptor(), index);
-      m_unpacked.push_back({image, index});
-    }
     return image;
   }
 
@@ -909,8 +874,6 @@ private:
       if (numbers.samples.data() != nullptr)
         for (int row = 0; row < numbers.height; ++row)
           std::fill_n(numbers.samples.row(row), numbers.width, static_cast<std::uint32_t>(row));
-    for (const auto& unpacked : m_unpacked)
-      unpackPairs(m_parts[unpacked.part], m_components[unpacked.part].channels.channels.front().bits, unpacked.image);
   }
 
   struct CalculatedRange
@@ -927,11 +890,6 @@ private:
     int width = 0;
     int height = 0;
   };
-  struct UnpackedImage
-  {
-    GraphicsFrameBuilder::Image image;
-    std::size_t part = 0;
-  };
 
   GraphicsFrameBuilder& m_builder;
   const onegen::Frame& m_source;
@@ -946,7 +904,6 @@ private:
   std::vector<bool> m_isShown;
   std::vector<CalculatedRange> m_calculated;
   std::vector<RowNumbers> m_rowNumbers;
-  std::vector<UnpackedImage> m_unpacked;
 };
 
 } // namespace
@@ -999,7 +956,6 @@ bool oneGenNeedsOnlyItsBytes(const onegen::Frame& source, const std::span<const 
   OneGenAnomalies ignored;
   const auto part = viewOf(source, payload);
   const auto component = describe(part, source.pixel_endianness, ignored);
-  if (component.isPairStream) return false;
   const auto range = planRange(source, part, component, 0U, ignored);
   return !range || (!range->isComputed() && !range->hasRowAxis());
 }
