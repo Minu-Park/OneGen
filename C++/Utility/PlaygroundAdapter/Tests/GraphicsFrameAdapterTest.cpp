@@ -140,7 +140,7 @@ struct ConversionResult
   std::optional<GraphicsFrame> frame;
   std::string rejection;
   OneGenAnomalies anomalies;
-  GraphicsFrameError error = GraphicsFrameError::None;
+  GraphicsFrameError error = GraphicsFrameError::NoError;
 };
 
 ConversionResult convertOwned(const onegen::Frame& source, GraphicsFrameContextSource& context,
@@ -151,7 +151,7 @@ ConversionResult convertOwned(const onegen::Frame& source, GraphicsFrameContextS
   OneGenConversion conversion = oneGenFillFrame(builder, source, camera);
   result.rejection = conversion.rejection;
   result.anomalies = conversion.anomalies;
-  result.error = conversion.frame ? GraphicsFrameError::None : conversion.frame.error();
+  result.error = conversion.frame ? GraphicsFrameError::NoError : conversion.frame.error();
   if (conversion.frame) result.frame.emplace(std::move(conversion.frame).value());
   return result;
 }
@@ -165,7 +165,7 @@ ConversionResult convertInBuilder(GraphicsFrameBuilder& builder, const onegen::F
   OneGenConversion conversion = oneGenFillFrame(builder, source, payload, parts, camera);
   result.rejection = conversion.rejection;
   result.anomalies = conversion.anomalies;
-  result.error = conversion.frame ? GraphicsFrameError::None : conversion.frame.error();
+  result.error = conversion.frame ? GraphicsFrameError::NoError : conversion.frame.error();
   if (conversion.frame) result.frame.emplace(std::move(conversion.frame).value());
   return result;
 }
@@ -180,7 +180,7 @@ ConversionResult convertPayload(const onegen::Frame& source, GraphicsFrameContex
   OneGenConversion conversion = oneGenFillFrame(builder, source, payload, parts, camera);
   result.rejection = conversion.rejection;
   result.anomalies = conversion.anomalies;
-  result.error = conversion.frame ? GraphicsFrameError::None : conversion.frame.error();
+  result.error = conversion.frame ? GraphicsFrameError::NoError : conversion.frame.error();
   if (conversion.frame) result.frame.emplace(std::move(conversion.frame).value());
   return result;
 }
@@ -3160,7 +3160,7 @@ void captureFacts()
     assert(result.frame && result.frame->hasImage());
     return result.frame->images().front().descriptor.capture;
   };
-  assert(captureOf(timed).time.clock == GraphicsClock::None);
+  assert(captureOf(timed).time.clock == GraphicsClock::NoClock);
   assert(captureOf(timed).camera.model.empty());
   const auto initialCapture = captureOf(timed);
   assert(!initialCapture.attributes.find(GraphicsAttributeName::ExposureTime)
