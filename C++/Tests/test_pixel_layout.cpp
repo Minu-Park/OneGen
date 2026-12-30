@@ -95,6 +95,11 @@ int main() try {
   same(make(0x021000a5, 3, 2), RepresentVerdict::Ok, RepresentVerdict::LayoutConstraint);
 
   same(make(0x02180021, 4, 2), RepresentVerdict::Planar, RepresentVerdict::Planar);
+  for (const auto words : {0x02300022, 0x02300023, 0x02300024}) {
+    same(make(words, 4, 2), RepresentVerdict::Planar, RepresentVerdict::Planar);
+    const auto transport = onegen::transport_image_layout(words);
+    assert(transport.planes == 3U && transport.row_bits_per_pixel == 16U);
+  }
   same(make(0x026000c1, 2, 2), RepresentVerdict::Planar, RepresentVerdict::Planar);
   same(make(0x010800b1, 4, 2), RepresentVerdict::HostUnsupported, RepresentVerdict::HostUnsupported);
   same(make(0x0220001d, 4, 2), RepresentVerdict::HostUnsupported, RepresentVerdict::HostUnsupported);

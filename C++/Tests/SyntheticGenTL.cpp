@@ -1,4 +1,5 @@
 #include "Internal/Gentl.h"
+#include "Internal/PixelLayout.h"
 
 #include <algorithm>
 #include <array>
@@ -866,10 +867,9 @@ void fillFrame(BufferData& buffer, std::uint64_t frame, std::uint32_t device = 0
   }
 
   if (g_format_override.enabled) {
-    const auto bits = static_cast<std::uint32_t>(
-        std::max<std::uint64_t>(1, (g_format_override.format >> 16U) & 0xffU));
-    const auto planes = g_format_override.format == 0x02180021 ? 3U : 1U;
-    const auto per_plane_bits = std::max(1U, bits / planes);
+    const auto layout = onegen::transport_image_layout(g_format_override.format);
+    const auto planes = static_cast<std::uint64_t>(layout.planes);
+    const auto per_plane_bits = std::max<std::uint64_t>(1U, layout.row_bits_per_pixel);
     const auto row_bytes = (static_cast<std::uint64_t>(g_format_override.width) * per_plane_bits + 7U) / 8U
         + g_format_override.x_padding;
     const auto filled = g_format_override.image_offset + row_bytes * g_format_override.height * planes

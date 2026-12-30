@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Deliver the original samples of each part and let images and Ranges refer to them. Nothing is unpacked, swapped, padded or rounded:
-  - Packed, planar and big-endian data are shown and measured as they arrive, odd-width GigE `Packed` images included. More formats have an image now, for example planar RGB8 and `Mono8s`.
+  - Packed, planar and big-endian data are shown and measured as they arrive, odd-width GigE `Packed` images included. More formats have an image now, for example planar RGB8, RGB10, RGB12 and RGB16, and `Mono8s`.
   - Coordinates keep their type, with scale and offset in double precision. Only depth from disparity and points from spherical or cylindrical coordinates are calculated.
   - Bit depths are those of the samples, for example 12 instead of 16.
   - Samples that did not arrive are invalid instead of zero. A contradictory row stride, or a Range that is too large, leaves only the originals.

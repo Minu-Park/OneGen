@@ -852,6 +852,62 @@ onegen::Frame reportFixture(onegen::Frame frame)
   return frame;
 }
 
+// The planes of RGB10, RGB12 and RGB16 hold 16-bit words, and each plane has its own rows.
+void planarColorWordsAreShown()
+{
+  struct Format { std::uint64_t code; int bits; std::uint16_t scale; };
+  for (const auto& format : {Format{0x02300022U, 10, 1U}, Format{0x02300023U, 12, 5U}, Format{0x02300024U, 16, 83U}}) {
+    for (const std::uint64_t formatNamespace : {4U, 1U}) {
+      for (const bool bigEndian : {false, true}) {
+        onegen::Frame color;
+        color.payload_type = 1U;
+        color.width = 2; color.height = 2; color.stride = 6;
+        color.pixel_format = format.code; color.format_namespace = formatNamespace;
+        color.pixel_endianness = bigEndian ? 2 : 1;
+        color.buffer_info.image_present = true;
+        const auto stored = [&](const int plane, const int x, const int y) {
+          return static_cast<std::uint16_t>((257 * (plane + 1) + 16 * y + x) * format.scale);
+        };
+        for (int plane = 0; plane < 3; ++plane) {
+          for (int y = 0; y < 2; ++y) {
+            for (int x = 0; x < 2; ++x) {
+              const auto value = stored(plane, x, y);
+              const auto high = static_cast<std::uint8_t>(value >> 8U);
+              const auto low = static_cast<std::uint8_t>(value & 0xffU);
+              color.payload.push_back(bigEndian ? high : low);
+              color.payload.push_back(bigEndian ? low : high);
+            }
+            color.payload.insert(color.payload.end(), {0xeeU, 0xeeU});
+          }
+        }
+        color = reportFixture(std::move(color));
+        color.reported_layout.x_padding = 2U;
+        RecordingContextSource source;
+        const auto result = convertOwned(color, source);
+        assert(result.frame && result.frame->images().size() == 1U && !result.frame->hasRangeFrame());
+        assert(result.anomalies.total() == 0U);
+        const auto& original = sourceComponent(*result.frame, 0).payload;
+        assert(original.partBytes.size() == 3U);
+        for (std::size_t plane = 0; plane < 3U; ++plane)
+          assert(original.partBytes[plane].size() == 12U
+              && std::equal(original.partBytes[plane].begin(), original.partBytes[plane].end(),
+                            color.payload.begin() + static_cast<std::ptrdiff_t>(plane * 12U)));
+        const auto& image = result.frame->images().front().payload;
+        assert(image.width == 2 && image.height == 2 && activeChannelCount(image) == 3U);
+        const std::array roles{GraphicsChannelRole::Red, GraphicsChannelRole::Green, GraphicsChannelRole::Blue};
+        for (int plane = 0; plane < 3; ++plane) {
+          const auto& reference = image.channels[static_cast<std::size_t>(plane)];
+          const auto channel = result.frame->read(reference).channel();
+          assert(channel.role == roles[static_cast<std::size_t>(plane)] && channel.bits == format.bits);
+          for (int y = 0; y < 2; ++y)
+            for (int x = 0; x < 2; ++x)
+              assert(storedValue(*result.frame, reference, x, y) == stored(plane, x, y));
+        }
+      }
+    }
+  }
+}
+
 // A 3D sensor can deliver independent color and calibrated coordinate data.
 // RGB8_Planar and Coord3D_ABC8_Planar have the same storage shape but never the same meaning.
 void planarColorIsNotCoordinates()
@@ -3982,10 +4038,12 @@ int main(int argc, char** argv)
   }
   if (argc == 2 && std::string_view(argv[1]) == "--planar-color") {
     planarColorIsNotCoordinates();
+    planarColorWordsAreShown();
     return 0;
   }
   canonicalSourceAliases();
   planarColorIsNotCoordinates();
+  planarColorWordsAreShown();
   engineSourceViews();
   reportedFormatNamespaces();
   directReservedAndFormatPaths();

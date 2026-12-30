@@ -123,10 +123,11 @@ inline PixelLayout pixel_layout(std::uint64_t pfnc) noexcept
     case 0x022000ab:
     case 0x022000ad:
       return entry(PixelPacking::BiColor, true, 2);
-    case 0x02180021: {
-      PixelLayout planar{PixelPacking::Planar, bits, 3, 1, false, false};
-      return planar;
-    }
+    case 0x02180021:  // RGB8_Planar
+    case 0x02300022:  // RGB10_Planar
+    case 0x02300023:  // RGB12_Planar
+    case 0x02300024:  // RGB16_Planar
+      return PixelLayout{PixelPacking::Planar, bits, 3, 1, false, false};
     default:
       break;
   }
