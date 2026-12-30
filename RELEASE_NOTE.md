@@ -32,6 +32,10 @@
 
 - Mark a range without physical X/Y, and the preview of a confidence map, only as a pixel grid. They also carried X/Y scales that are not a number, which a `GraphicsFrame` refuses.
 
+- Read a camera whose enumeration feature has a value that is none of its entries, as an unconfigured camera can report. The feature shows no value and can be set. The device process crashed before.
+
+- Keep Live and Single available after a capture. A camera locks `AcquisitionMode` while it captures, and that was reported as a camera that cannot capture, so Live could neither be stopped from the device panel nor be started again. A camera with a fixed `AcquisitionMode` can capture in that mode.
+
 - Notice a camera that loses its power or cable, while idle, during Live and during a waiting Single. It is shown as disconnected after about four seconds and can be connected again when it is back.
 
 - Ship the license files of the GenICam runtime (`License_ReadMe.txt`, `GenICam_License.pdf` and the licenses of its third-party code) next to its libraries in the plugin package. The GenICam license requires them.

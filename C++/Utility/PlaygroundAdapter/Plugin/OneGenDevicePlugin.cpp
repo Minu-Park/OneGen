@@ -203,17 +203,6 @@ DeviceErrorKind writeErrorKind(producer::NodeWriteStatus status)
     return DeviceErrorKind::Failed;
 }
 
-/** Why one AcquisitionMode value cannot be used, or nothing when it can. */
-std::string modeUnavailable(const FeatureNode* node, const char* mode)
-{
-    if (!node || node->name.empty()) return "The device has no AcquisitionMode feature.";
-    if (!node->writable) return "AcquisitionMode is not writable in the device's current state.";
-    if (node->kind != NodeKind::Enumeration) return "AcquisitionMode is not an enumeration.";
-    if (std::find(node->enum_entries.begin(), node->enum_entries.end(), mode) == node->enum_entries.end())
-        return std::string("AcquisitionMode does not offer ") + mode + ".";
-    return {};
-}
-
 std::string segmentOf(const FeatureNode& node)
 {
     return node.display_name.empty() ? node.name : node.display_name;
@@ -505,14 +494,26 @@ void CameraDevice::loadFeatures(int module, const std::string& settings)
     lease_->load_features(module, settings);
 }
 
+std::string acquisitionModeProblem(const FeatureNode& mode, const std::string& wanted)
+{
+    if (mode.name.empty()) return "The device has no AcquisitionMode feature.";
+    if (mode.kind != NodeKind::Enumeration) return "AcquisitionMode is not an enumeration.";
+    if (std::find(mode.enum_entries.begin(), mode.enum_entries.end(), wanted) == mode.enum_entries.end())
+        return "AcquisitionMode does not offer " + wanted + ".";
+    if (mode.readable && mode.enum_value == wanted) return {};
+    if (!mode.writable) return "AcquisitionMode is not writable in the device's current state.";
+    return {};
+}
+
 void CameraDevice::evaluateCaptureAvailability()
 {
+    if (capturing_.load()) return; // stop() does it.
     std::string singleReason;
     std::string liveReason;
     try {
         const FeatureNode mode = lease_->read_node(0, "AcquisitionMode");
-        singleReason = modeUnavailable(&mode, "SingleFrame");
-        liveReason = modeUnavailable(&mode, "Continuous");
+        singleReason = acquisitionModeProblem(mode, "SingleFrame");
+        liveReason = acquisitionModeProblem(mode, "Continuous");
     } catch (const std::exception& error) {
         singleReason = error.what();
         liveReason = error.what();
@@ -671,16 +672,8 @@ void CameraDevice::applyAcquisitionMode(bool single)
     std::string current;
     try {
         const FeatureNode mode = lease_->read_node(0, "AcquisitionMode");
-        if (!mode.readable)
-            throw DeviceError("AcquisitionMode is not readable on this device.", DeviceErrorKind::Unavailable);
-        if (mode.kind != NodeKind::Enumeration)
-            throw DeviceError("AcquisitionMode is not an enumeration on this device.", DeviceErrorKind::Unavailable);
-        if (!mode.writable)
-            throw DeviceError("AcquisitionMode is not writable in the device's current state.",
-                              DeviceErrorKind::Unavailable);
-        if (std::find(mode.enum_entries.begin(), mode.enum_entries.end(), desired) == mode.enum_entries.end())
-            throw DeviceError(std::string("AcquisitionMode does not offer ") + desired + ".",
-                              DeviceErrorKind::Unavailable);
+        if (const std::string problem = acquisitionModeProblem(mode, desired); !problem.empty())
+            throw DeviceError(problem, DeviceErrorKind::Unavailable);
         previous = mode.enum_value;
         current = previous;
         if (previous != desired)
@@ -914,6 +907,8 @@ void CameraDevice::stop()
     // Also after a stop that failed, or no later capture could attach a sink.
     detachSinks();
     capturing_.store(false);
+    // The start of the capture may have written AcquisitionMode.
+    evaluateCaptureAvailability();
     if (!failure.empty()) throw DeviceError(failure, DeviceErrorKind::Failed);
 }
 

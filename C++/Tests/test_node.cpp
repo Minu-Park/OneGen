@@ -69,6 +69,15 @@ static const char kXml[] = R"XML(<?xml version="1.0" encoding="utf-8"?>
   <Boolean Name="ReverseX">
     <Value>0</Value>
   </Boolean>
+  <Enumeration Name="Unconfigured">
+    <EnumEntry Name="Off">
+      <Value>0</Value>
+    </EnumEntry>
+    <EnumEntry Name="On">
+      <Value>1</Value>
+    </EnumEntry>
+    <Value>7</Value>
+  </Enumeration>
   <Enumeration Name="PixelFormat">
     <EnumEntry Name="Mono8">
       <Value>0</Value>
@@ -304,6 +313,19 @@ int main(int argc, char** argv) try {
   assert(!rev.get_bool());
   rev.set("1");
   assert(rev.get_bool());
+
+  // A value that is none of the entries, as an unconfigured device can report: nothing to read, but it can be set.
+  auto unconfigured = map.find("Unconfigured");
+  assert(unconfigured.valid() && !unconfigured.current_enum());
+  assert(throws([&] { (void)unconfigured.get_enum(); }));
+  assert(throws([&] { (void)unconfigured.get_enum_value(); }));
+  auto unknown = onegen::snapshot(unconfigured);
+  assert(!unknown.readable && unknown.writable && unknown.enum_value.empty() && unknown.observation_error.empty());
+  assert((unknown.enum_entries == std::vector<std::string>{"Off", "On"}));
+  onegen::apply_feature(unconfigured, "enum", "On");
+  assert(unconfigured.get_enum() == "On" && unconfigured.get_enum_value() == 1);
+  unknown = onegen::snapshot(unconfigured);
+  assert(unknown.readable && unknown.enum_value == "On");
 
   pf.set("BayerRG8");
   assert(pf.get_enum() == "BayerRG8");

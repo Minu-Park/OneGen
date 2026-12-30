@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -94,8 +95,11 @@ public:
   std::string get_string() const;
   void set_string(std::string_view v);
 
+  /** The current enumeration entry. Fails if the value in the device is none of the entries. */
   std::string get_enum() const;
-  /** Returns the numeric value of the current enumeration entry. */
+  /** The same, or nothing if the value in the device is none of the entries. */
+  std::optional<std::string> current_enum() const;
+  /** The numeric value of the current enumeration entry. Fails like get_enum(). */
   std::int64_t get_enum_value() const;
   void set_enum(std::string_view entry);
   std::vector<std::string> enum_entries() const;

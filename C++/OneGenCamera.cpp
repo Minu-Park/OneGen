@@ -670,7 +670,9 @@ void Camera::Impl::snapshot_scan3d_geometry() {
   auto selector = features.find("ComponentSelector");
   auto componentId = features.find("ComponentIDValue");
   if (!selector.is_readable() || !selector.is_writable()) return;
-  const auto previous = selector.get_enum();
+  const auto current = selector.current_enum();
+  if (!current) return; // It could not be set back.
+  const std::string& previous = *current;
   try {
     for (const auto& name : selector.enum_entries()) {
       try {

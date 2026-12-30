@@ -722,17 +722,28 @@ void Node::set_string(std::string_view v) {
   });
 }
 
-std::string Node::get_enum() const {
-  return genapi("get_enum", [&] {
+constexpr char kNoCurrentEntry[] = "the current value is none of the entries";
+
+std::optional<std::string> Node::current_enum() const {
+  return genapi("get_enum", [&]() -> std::optional<std::string> {
     std::lock_guard<std::recursive_mutex> lk(map_->impl_->mu);
-    return std::string(
-        GenApi::CEnumerationPtr(inode(inode_))->GetCurrentEntry()->GetSymbolic().c_str());
+    // Null for a value without an entry, which a device may have before it is configured.
+    GenApi::IEnumEntry* const entry = GenApi::CEnumerationPtr(inode(inode_))->GetCurrentEntry();
+    if (!entry) return std::nullopt;
+    return std::string(entry->GetSymbolic().c_str());
   });
+}
+std::string Node::get_enum() const {
+  auto entry = current_enum();
+  if (!entry) throw Error(name() + ": " + kNoCurrentEntry);
+  return *std::move(entry);
 }
 std::int64_t Node::get_enum_value() const {
   return genapi("get_enum_value", [&] {
     std::lock_guard<std::recursive_mutex> lk(map_->impl_->mu);
-    return GenApi::CEnumerationPtr(inode(inode_))->GetCurrentEntry()->GetValue();
+    GenApi::IEnumEntry* const entry = GenApi::CEnumerationPtr(inode(inode_))->GetCurrentEntry();
+    if (!entry) throw Error(kNoCurrentEntry);
+    return entry->GetValue();
   });
 }
 void Node::set_enum(std::string_view entry) {
@@ -898,7 +909,12 @@ static FeatureNode snapshotScalar(const Node& node)
         break;
       case NodeKind::Enumeration:
         out.enum_entries = node.enum_entries();
-        if (out.readable) out.enum_value = node.get_enum();
+        if (out.readable) {
+          // Without a current entry there is nothing to read, but an entry can still be written.
+          auto entry = node.current_enum();
+          out.readable = entry.has_value();
+          out.enum_value = std::move(entry).value_or(std::string());
+        }
         break;
       case NodeKind::String:
         if (out.readable) out.string_value = node.get_string();

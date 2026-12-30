@@ -103,6 +103,12 @@ private:
     bool opened_ = false;
 };
 
+/**
+ * Why a camera cannot capture with the given AcquisitionMode, or nothing when it can. A camera that is in this mode
+ * already does not have to let it be written.
+ */
+[[nodiscard]] std::string acquisitionModeProblem(const FeatureNode& mode, const std::string& wanted);
+
 /** One GenTL camera: RemoteDevice, DataStream and Device parameters over one lease. */
 class CameraDevice final : public GenApiDevice {
 public:
@@ -124,6 +130,7 @@ private:
     void declareCameraParameters();
     /** Declares what the open stream has. Without an open stream it is tried again until there is one. */
     void declareStreamParameters();
+    /** Tells Playground whether Live and Single can start. Not during a capture, which locks AcquisitionMode. */
     void evaluateCaptureAvailability();
     /**
      * Asks once a second whether the camera still answers, and declares the parameters of a stream that

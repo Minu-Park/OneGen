@@ -78,6 +78,32 @@ void featureEditors()
     assert(failures == 0);
 }
 
+void captureAvailability()
+{
+    using onegen::sdkplugin::acquisitionModeProblem;
+    onegen::FeatureNode mode;
+    assert(!acquisitionModeProblem(mode, "Continuous").empty());
+    mode.name = "AcquisitionMode";
+    assert(!acquisitionModeProblem(mode, "Continuous").empty());
+    mode.kind = onegen::NodeKind::Enumeration;
+    mode.enum_entries = {"Continuous", "MultiFrame"};
+    mode.enum_value = "Continuous";
+    mode.readable = mode.writable = true;
+    assert(acquisitionModeProblem(mode, "Continuous").empty());
+    assert(acquisitionModeProblem(mode, "MultiFrame").empty());
+    assert(acquisitionModeProblem(mode, "SingleFrame") == "AcquisitionMode does not offer SingleFrame.");
+    // A fixed or locked mode only excludes the others.
+    mode.writable = false;
+    assert(acquisitionModeProblem(mode, "Continuous").empty());
+    assert(!acquisitionModeProblem(mode, "MultiFrame").empty());
+    // The device does not say in which mode it is.
+    mode.readable = false;
+    mode.enum_value.clear();
+    assert(!acquisitionModeProblem(mode, "Continuous").empty());
+    mode.writable = true;
+    assert(acquisitionModeProblem(mode, "Continuous").empty());
+}
+
 bool hasDetail(const playground::DeviceInfo& info, const std::string& name, const std::string& value)
 {
     for (const auto& detail : info.details)
@@ -181,6 +207,7 @@ int main(int argc, char** argv)
 {
     featureEditors();
     deviceIds();
+    captureAvailability();
     if (argc == 2 && std::string(argv[1]) == "--feature-editors")
     {
         std::cout << "Feature editor hints passed.\n";
