@@ -32,6 +32,11 @@ inline void copy_scan3d_geometry(std::optional<Frame::Scan3dGeometry>& dst,
   dst->calibrated_axes = src->calibrated_axes;
   dst->focal_length = src->focal_length;
   dst->baseline = src->baseline;
+  if (dst->baseline_unit != src->baseline_unit) dst->baseline_unit = src->baseline_unit;
+  dst->reported_c_scale = src->reported_c_scale;
+  dst->reported_c_offset = src->reported_c_offset;
+  dst->reported_c_invalid_enabled = src->reported_c_invalid_enabled;
+  dst->reported_c_invalid_value = src->reported_c_invalid_value;
   dst->principal_u = src->principal_u;
   dst->principal_v = src->principal_v;
 }

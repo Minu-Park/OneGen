@@ -360,6 +360,50 @@ struct RangePlan
   return value;
 }
 
+/** SFNC Scan3dBaseline uses metres unless the producer explicitly declares another length unit. */
+[[nodiscard]] std::optional<double> baselineMillimeters(const Geometry& geometry)
+{
+  const auto unit = lower(geometry.baseline_unit);
+  if (unit.empty() || unit == "meter" || unit == "metre" || unit == "m") return 1000.0;
+  if (unit == "millimeter" || unit == "millimetre" || unit == "mm") return 1.0;
+  if (unit == "micrometer" || unit == "micrometre" || unit == "um" || unit == "µm") return 0.001;
+  if (unit == "nanometer" || unit == "nanometre" || unit == "nm") return 0.000001;
+  if (unit == "inch" || unit == "in") return 25.4;
+  return std::nullopt;
+}
+
+/** Preserve the reported interpretation separately from any derived physical Range. */
+void stampScan3dFacts(GraphicsCaptureInfo& capture, const Geometry& geometry)
+{
+  auto& attrs = capture.attributes;
+  if (!geometry.output_mode.empty()) attrs.setText("GenICam.Scan3dOutputMode", geometry.output_mode);
+  if (!geometry.coordinate_system.empty()) attrs.setText("GenICam.Scan3dCoordinateSystem", geometry.coordinate_system);
+  if (!geometry.distance_unit.empty()) attrs.setText("GenICam.Scan3dDistanceUnit", geometry.distance_unit);
+  // Actual independent C reports win even when the complete transform is unusable.
+  // Caller-supplied usable calibration still describes its known C values.
+  if (geometry.reported_c_scale && std::isfinite(*geometry.reported_c_scale))
+    attrs.setReal("GenICam.Scan3dCoordinateC.Scale", *geometry.reported_c_scale);
+  else if (geometry.calibrated_axes[2] && std::isfinite(geometry.scale[2]))
+    attrs.setReal("GenICam.Scan3dCoordinateC.Scale", geometry.scale[2]);
+  if (geometry.reported_c_offset && std::isfinite(*geometry.reported_c_offset))
+    attrs.setReal("GenICam.Scan3dCoordinateC.Offset", *geometry.reported_c_offset);
+  else if (geometry.calibrated_axes[2] && std::isfinite(geometry.offset[2]))
+    attrs.setReal("GenICam.Scan3dCoordinateC.Offset", geometry.offset[2]);
+  if (geometry.reported_c_invalid_enabled)
+    attrs.setBoolean("GenICam.Scan3dCoordinateC.InvalidFlag", *geometry.reported_c_invalid_enabled);
+  if (geometry.reported_c_invalid_value && std::isfinite(*geometry.reported_c_invalid_value))
+    attrs.setReal("GenICam.Scan3dCoordinateC.InvalidValue", *geometry.reported_c_invalid_value);
+  else if (geometry.invalid_enabled[2] && std::isfinite(geometry.invalid_value[2]))
+    attrs.setReal("GenICam.Scan3dCoordinateC.InvalidValue", geometry.invalid_value[2]);
+  if (std::isfinite(geometry.focal_length)) attrs.setReal("GenICam.Scan3dFocalLength", geometry.focal_length, "Pixel");
+  if (std::isfinite(geometry.baseline)) {
+    attrs.setReal("GenICam.Scan3dBaseline", geometry.baseline, geometry.baseline_unit);
+    if (!geometry.baseline_unit.empty()) attrs.setText("GenICam.Scan3dBaselineUnit", geometry.baseline_unit);
+  }
+  if (std::isfinite(geometry.principal_u)) attrs.setReal("GenICam.Scan3dPrincipalPointU", geometry.principal_u, "Pixel");
+  if (std::isfinite(geometry.principal_v)) attrs.setReal("GenICam.Scan3dPrincipalPointV", geometry.principal_v, "Pixel");
+}
+
 /**
  * Interprets the scan geometry for the given axes. Scalar values without a usable calibration remain a height map on
  * the pixel grid. Several coordinates without one cannot be placed in space, so they give no Range.
@@ -394,7 +438,13 @@ struct RangePlan
       ? mode.empty() || mode == "CalibratedC" || mode == "RectifiedC" || mode == "DisparityC" || plan.isNative
       : axes[1] ? mode.empty() || mode == "CalibratedABC_Grid" || mode == "CalibratedABC_PointCloud"
                 : mode == "CalibratedAC" || mode == "RectifiedAC";
-  if (!isKnownMode) anomalies.add(Anomaly::UnsupportedGeometry);
+  if (!isKnownMode) {
+    anomalies.add(Anomaly::UnsupportedGeometry);
+    // In particular, Linescan modes need capture-specific encoder positions.
+    // Preserve an original scalar view, or only the original multiaxis part.
+    if (!isScalar) return std::nullopt;
+    plan.isNative = true;
+  }
   plan.isRectified = isScalar && mode == "RectifiedC";
 
   const auto& system = geometry.coordinate_system;
@@ -404,12 +454,29 @@ struct RangePlan
       plan.isSpherical = system == "Spherical";
       plan.isCylindrical = !plan.isSpherical;
     }
-    else anomalies.add(Anomaly::UnsupportedGeometry);
+    else {
+      anomalies.add(Anomaly::UnsupportedGeometry);
+      if (!isScalar) return std::nullopt;
+      plan.isNative = true;
+      plan.isRectified = false;
+    }
   }
-  if (isScalar && mode == "DisparityC") {
-    plan.isDisparity = std::isfinite(geometry.focal_length) && std::isfinite(geometry.baseline)
-        && geometry.focal_length != 0.0 && geometry.baseline != 0.0;
-    if (!plan.isDisparity) anomalies.add(Anomaly::InvalidCalibration);
+  if (isScalar && mode == "DisparityC" && !plan.isNative) {
+    if (!std::isfinite(geometry.focal_length) || geometry.focal_length <= 0.0
+        || !std::isfinite(geometry.baseline) || geometry.baseline <= 0.0) {
+      anomalies.add(Anomaly::InvalidCalibration);
+      plan.isNative = true;
+    } else {
+      const auto unit = baselineMillimeters(geometry);
+      if (lower(geometry.distance_unit) != "pixel" || !unit) {
+        anomalies.add(Anomaly::UnsupportedUnit);
+        plan.isNative = true;
+      } else {
+        plan.isDisparity = true;
+        plan.unit = GraphicsLengthUnit::Millimeter;
+        plan.unitScale = *unit;
+      }
+    }
   }
 
   bool isCalibrated = true;
@@ -428,8 +495,10 @@ struct RangePlan
 
   if (plan.isNative) {
     plan.unit = GraphicsLengthUnit::Unspecified;
+    plan.unitScale = 1.0; // Do not retain a candidate depth conversion after fallback.
     return plan;
   }
+  if (plan.isDisparity) return plan; // Depth has baseline length units, not the disparity pixel unit.
   const auto unit = lower(geometry.distance_unit);
   if (unit == "micrometer" || unit == "um") plan.unit = GraphicsLengthUnit::Micrometer;
   else if (unit == "nanometer" || unit == "nm") plan.unit = GraphicsLengthUnit::Nanometer;
@@ -672,6 +741,7 @@ public:
       : m_builder(builder), m_source(source), m_parts(std::move(parts)), m_isMultipart(isMultipart),
         m_capture(captureOf(source, camera)), m_isShown(m_parts.size(), false)
   {
+    if (source.scan3d_geometry) stampScan3dFacts(m_capture, *source.scan3d_geometry);
   }
 
   [[nodiscard]] OneGenConversion write()
@@ -833,7 +903,11 @@ private:
     range->sensorType = plan.isNative ? "GenTL 3D (native scalar preview)" : "GenTL 3D";
     if (m_source.frame_id_present) range->frameId = std::to_string(m_source.frame_id);
     const auto& distance = m_components[plan.axes[2]->part].channels.channels[plan.axes[2]->channel];
-    range->rangeField = {"gentl.coord3d-c", plan.isNative ? "Coordinate C (uncalibrated)" : "Coordinate C", "",
+    const bool disparityInput = plan.geometry->output_mode == "DisparityC"
+        || plan.geometry->output_mode == "DisparityC_Linescan";
+    range->rangeField = {plan.isDisparity ? "gentl.depth" : disparityInput ? "gentl.disparity" : "gentl.coord3d-c",
+        plan.isDisparity ? "Depth" : disparityInput ? "Disparity (native)" :
+        plan.isNative ? "Coordinate C (uncalibrated)" : "Coordinate C", "",
         plan.isNative ? MeasurementValueDomain::Native : MeasurementValueDomain::Calibrated,
         MeasurementSampleKind::GridSample, distance.bits};
 

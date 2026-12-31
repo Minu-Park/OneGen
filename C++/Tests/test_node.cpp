@@ -547,7 +547,10 @@ int main(int argc, char** argv) try {
   assert(cGeometry && cGeometry->scale[2] == 0.5 && cGeometry->offset[2] == -1);
   assert(cGeometry->calibrated_axes == (std::array<bool, 3>{false, false, true}));
   auto ambiguous = geometryMap("RectifiedC", "");
-  assert(!onegen::read_scan3d_geometry(*ambiguous, ""));
+  const auto ambiguousGeometry = onegen::read_scan3d_geometry(*ambiguous, "");
+  assert(ambiguousGeometry && ambiguousGeometry->output_mode == "RectifiedC"
+      && ambiguousGeometry->distance_unit == "Millimeter"
+      && ambiguousGeometry->calibrated_axes == (std::array<bool, 3>{false, false, false}));
   const std::string cSelector = R"(<Enumeration Name="Scan3dCoordinateSelector"><EnumEntry Name="CoordinateC"><Value>2</Value></EnumEntry><Value>2</Value></Enumeration>)";
   auto onlyC = geometryMap("CalibratedC", cSelector);
   assert(onegen::read_scan3d_geometry(*onlyC, "")->calibrated_axes[2]);
@@ -559,13 +562,16 @@ int main(int argc, char** argv) try {
   assert(rectifiedGeometry && rectifiedGeometry->calibrated_axes == (std::array<bool, 3>{true, true, true}));
   assert(rectified->find("Scan3dCoordinateSelector").get_enum() == "CoordinateB");
   auto missingInvalid = geometryMap("CalibratedC", "", R"(<Boolean Name="Scan3dInvalidDataFlag"><Value>1</Value></Boolean>)");
-  assert(!onegen::read_scan3d_geometry(*missingInvalid, ""));
+  const auto missingInvalidGeometry = onegen::read_scan3d_geometry(*missingInvalid, "");
+  assert(missingInvalidGeometry && !missingInvalidGeometry->calibrated_axes[2]
+      && !missingInvalidGeometry->invalid_enabled[2]);
   auto nativeGeometryMap = geometryMap("UncalibratedC", "");
   assert(onegen::read_scan3d_geometry(*nativeGeometryMap, "")->output_mode == "UncalibratedC");
   auto disparityMap = geometryMap("DisparityC", "",
-      R"(<Float Name="Scan3dFocalLength"><Value>12</Value></Float><Float Name="Scan3dBaseline"><Value>80</Value></Float>)");
+      R"(<Float Name="Scan3dFocalLength"><Value>12</Value></Float><Float Name="Scan3dBaseline"><Value>80</Value><Unit>mm</Unit></Float>)");
   const auto disparityGeometry = onegen::read_scan3d_geometry(*disparityMap, "");
-  assert(disparityGeometry && disparityGeometry->focal_length == 12 && disparityGeometry->baseline == 80);
+  assert(disparityGeometry && disparityGeometry->focal_length == 12 && disparityGeometry->baseline == 80
+      && disparityGeometry->baseline_unit == "mm");
   assert(disparityGeometry->calibrated_axes[2]);
   auto rectifiedAcMap = geometryMap("RectifiedAC", xyzSelector);
   const auto rectifiedAcGeometry = onegen::read_scan3d_geometry(*rectifiedAcMap, "");
@@ -593,7 +599,8 @@ int main(int argc, char** argv) try {
   assert(chunkGeometry->distance_unit == "Millimeter" && chunkGeometry->output_mode == "CalibratedC");
   auto stereoBaseline = *disparityGeometry;
   const auto stereoChunk = onegen::read_scan3d_geometry(chunkNodes, "Chunk", &stereoBaseline);
-  assert(stereoChunk && stereoChunk->focal_length == 12 && stereoChunk->baseline == 80);
+  assert(stereoChunk && stereoChunk->focal_length == 12 && stereoChunk->baseline == 80
+      && stereoChunk->baseline_unit == "mm");
   assert(stereoChunk->scale[2] == 2);
   baseline.output_mode = "RectifiedC";
   assert(!onegen::read_scan3d_geometry(chunkNodes, "Chunk", &baseline));

@@ -1,6 +1,8 @@
 #include "OneGenGraphicsFrameAdapter.h"
 #include "GraphicsJpegSourceFixture.h"
 #include "Internal/CoordinateFormat.h"
+#include "Internal/NodeMap.h"
+#include "Internal/Scan3dGeometry.h"
 #include "Internal/PixelLayout.h"
 
 #include <algorithm>
@@ -2804,6 +2806,7 @@ void rectifiedAndRangeModes()
     const auto unsupported = convertOwned(reportFixture(rectifiedFrame), localSource);
     assert(unsupported.frame && unsupported.frame->hasRangeFrame());
     assert(unsupported.anomalies.count(OneGenAnomaly::UnsupportedGeometry) == 1U);
+    assert(unsupported.frame->ranges().front().payload.rangeField.domain == MeasurementValueDomain::Native);
   }
   rectifiedFrame.scan3d_geometry->coordinate_system = "Cartesian";
   rectifiedFrame.scan3d_geometry->output_mode = "DisparityC";
@@ -2908,10 +2911,10 @@ void rectifiedAndRangeModes()
   disparity.parts = {scalarPart(0x012000bf, 5, {2, 4, 2, 4})};
   disparity.scan3d_geometry.emplace();
   disparity.scan3d_geometry->output_mode = "DisparityC";
-  disparity.scan3d_geometry->distance_unit = "Millimeter";
+  disparity.scan3d_geometry->distance_unit = "Pixel";
   disparity.scan3d_geometry->scale = {1, 1, 1};
   disparity.scan3d_geometry->focal_length = 10;
-  disparity.scan3d_geometry->baseline = 5;
+  disparity.scan3d_geometry->baseline = 0.005;
   const auto disparityScene = convertOwned(reportFixture(disparity), localSource);
   assert(disparityScene.frame && disparityScene.frame->hasRangeFrame());
   assert(physicalValue(*disparityScene.frame, disparityScene.frame->ranges().front().payload.z, 0, 0) == 25.0);
@@ -2955,6 +2958,171 @@ void rectifiedAndRangeModes()
     assert(!physical(*zeroDisparity.frame, range.x, 1, 0).has_value());
     assert(!physical(*zeroDisparity.frame, range.y, 1, 0).has_value());
     assert(physicalValue(*zeroDisparity.frame, range.z, 0, 1) == 12.5);
+  }
+
+  // SFNC: stored 20 at scale 0.5 is 10 pixels; f=100 pixels and b=0.1 m -> 1000 mm.
+  {
+    auto standard = disparity;
+    standard.parts = {scalarPart(0x012000bf, 5, {20, 40, 20, 40})};
+    standard.scan3d_geometry->scale[2] = 0.5;
+    standard.scan3d_geometry->focal_length = 100;
+    standard.scan3d_geometry->baseline = 0.1;
+    const auto converted = convertOwned(reportFixture(standard), localSource);
+    assert(converted.frame && converted.anomalies.total() == 0U);
+    const auto& range = converted.frame->ranges().front().payload;
+    const auto& original = sourceComponent(*converted.frame, 0);
+    assert(range.lengthUnit == GraphicsLengthUnit::Millimeter);
+    assert(range.rangeField.displayName == "Depth");
+    assert(range.rangeField.domain == MeasurementValueDomain::Calibrated);
+    assert(physicalValue(*converted.frame, range.z, 0, 0) == 1000.0);
+    assert(physicalValue(*converted.frame, range.z, 1, 0) == 500.0);
+    assert(physicalValue(*converted.frame, range.x, 1, 0) == 5.0);
+    assert(bytesEqual(original.payload.partBytes.front(), standard.parts.front().payload));
+    const auto* unit = original.descriptor.capture.attributes.find("GenICam.Scan3dDistanceUnit");
+    const auto* baseline = original.descriptor.capture.attributes.find("GenICam.Scan3dBaseline");
+    assert(unit && unit->text == "Pixel" && baseline && baseline->real == 0.1);
+    for (const auto* mode : {"DisparityC", "RectifiedC_Linescan", "DisparityC_Linescan"}) {
+      auto unsupported = standard;
+      unsupported.scan3d_geometry->output_mode = mode;
+      if (std::string_view(mode) == "DisparityC")
+        unsupported.scan3d_geometry->focal_length = std::numeric_limits<double>::quiet_NaN();
+      const auto fallback = convertOwned(reportFixture(unsupported), localSource);
+      assert(fallback.frame && fallback.anomalies.total() > 0U);
+      const auto& native = fallback.frame->ranges().front().payload;
+      assert(native.rangeField.domain == MeasurementValueDomain::Native);
+      assert(native.lengthUnit == GraphicsLengthUnit::Unspecified && native.usesPixelGridXY());
+      assert(physicalValue(*fallback.frame, native.z, 0, 0) == 20.0);
+      assert(bytesEqual(sourceComponent(*fallback.frame, 0).payload.partBytes.front(), unsupported.parts.front().payload));
+    }
+    // A producer's explicit baseline node unit, not a disparity length alias.
+    standard.scan3d_geometry->baseline = 100;
+    standard.scan3d_geometry->baseline_unit = "mm";
+    const auto explicitUnit = convertOwned(reportFixture(standard), localSource);
+    assert(explicitUnit.frame && explicitUnit.anomalies.total() == 0U);
+    assert(physicalValue(*explicitUnit.frame, explicitUnit.frame->ranges().front().payload.z, 0, 0) == 1000.0);
+    const auto* declared = sourceComponent(*explicitUnit.frame, 0).descriptor.capture.attributes.find("GenICam.Scan3dBaseline");
+    assert(declared && declared->real == 100 && declared->unit == "mm");
+    standard.scan3d_geometry->baseline_unit = "cycles";
+    const auto unknownBaseline = convertOwned(reportFixture(standard), localSource);
+    assert(unknownBaseline.frame && unknownBaseline.anomalies.count(OneGenAnomaly::UnsupportedUnit) == 1U);
+    assert(unknownBaseline.frame->ranges().front().payload.rangeField.domain == MeasurementValueDomain::Native);
+    standard.scan3d_geometry->baseline_unit = "mm";
+    // A unit that is not a disparity pixel cannot truthfully reconstruct depth.
+    standard.scan3d_geometry->distance_unit = "Millimeter";
+    const auto unsupported = convertOwned(reportFixture(standard), localSource);
+    assert(unsupported.frame && unsupported.anomalies.count(OneGenAnomaly::UnsupportedUnit) == 1U);
+    assert(unsupported.frame->ranges().front().payload.rangeField.domain == MeasurementValueDomain::Native);
+  }
+
+  // Real GenApi node reads must not discard reported stereo facts when C calibration is unavailable.
+  {
+    const std::string xml = R"(<RegisterDescription ModelName="PartialStereo" VendorName="OneGen" StandardNameSpace="None" SchemaMajorVersion="1" SchemaMinorVersion="1" SchemaSubMinorVersion="0" MajorVersion="1" MinorVersion="0" SubMinorVersion="0" ProductGuid="B6B08EB8-B16D-4C62-BDA7-3A9698C9B27C" VersionGuid="B6B08EB8-B16D-4C62-BDA7-3A9698C9B27C" xmlns="http://www.genicam.org/GenApi/Version_1_1">
+      <Category Name="Root"/>
+      <String Name="Scan3dOutputMode"><Value>DisparityC</Value></String>
+      <String Name="Scan3dDistanceUnit"><Value>Pixel</Value></String>
+      <Float Name="Scan3dFocalLength"><Value>100</Value></Float>
+      <Float Name="Scan3dBaseline"><Value>0.1</Value><Unit>m</Unit></Float>)";
+    const std::string calibration = R"(<Float Name="Scan3dCoordinateScale"><Value>0.5</Value></Float><Float Name="Scan3dCoordinateOffset"><Value>0</Value></Float>)";
+    const std::string noCSelector = R"(<Enumeration Name="Scan3dCoordinateSelector"><ImposedAccessMode>RO</ImposedAccessMode><EnumEntry Name="CoordinateA"><Value>0</Value></EnumEntry><Value>0</Value></Enumeration>)";
+    const std::string missingInvalid = R"(<Boolean Name="Scan3dInvalidDataFlag"><Value>1</Value></Boolean>)";
+    const std::string reportedInvalid = missingInvalid
+        + R"(<Float Name="Scan3dInvalidDataValue"><Value>0</Value></Float>)";
+    const std::string disabledInvalid = R"(<Boolean Name="Scan3dInvalidDataFlag"><Value>0</Value></Boolean><Float Name="Scan3dInvalidDataValue"><Value>0</Value></Float>)";
+    const std::string onlyScale = R"(<Float Name="Scan3dCoordinateScale"><Value>0.5</Value></Float>)";
+    const std::string onlyOffset = R"(<Float Name="Scan3dCoordinateOffset"><Value>0</Value></Float>)";
+    for (const auto& extra : {std::string{}, onlyScale, onlyOffset, calibration + noCSelector,
+                             calibration + missingInvalid, reportedInvalid, onlyScale + reportedInvalid, disabledInvalid}) {
+      onegen::NodeMap nodes;
+      onegen::load_string_nodemap(nodes, (xml + extra + "</RegisterDescription>").c_str());
+      auto input = disparity;
+      input.parts = {scalarPart(0x012000bf, 5, {0, 20, 20, 40})};
+      input.scan3d_geometry = onegen::read_scan3d_geometry(nodes, "");
+      assert(input.scan3d_geometry && !input.scan3d_geometry->calibrated_axes[2]);
+      const auto converted = convertOwned(reportFixture(input), localSource);
+      assert(converted.frame && converted.anomalies.count(OneGenAnomaly::InvalidCalibration) == 1U);
+      const auto& range = converted.frame->ranges().front().payload;
+      assert(range.rangeField.domain == MeasurementValueDomain::Native && range.rangeField.displayName == "Disparity (native)");
+      assert(range.lengthUnit == GraphicsLengthUnit::Unspecified && range.usesPixelGridXY());
+      const bool markerKnown = extra == reportedInvalid || extra == onlyScale + reportedInvalid;
+      if (markerKnown) assert(!physical(*converted.frame, range.z, 0, 0));
+      else assert(physicalValue(*converted.frame, range.z, 0, 0) == 0.0);
+      assert(physicalValue(*converted.frame, range.z, 1, 0) == 20.0);
+      const auto& original = sourceComponent(*converted.frame, 0);
+      assert(bytesEqual(original.payload.partBytes.front(), input.parts.front().payload));
+      const auto& attrs = original.descriptor.capture.attributes;
+      assert(attrs.find("GenICam.Scan3dOutputMode")->text == "DisparityC");
+      assert(attrs.find("GenICam.Scan3dDistanceUnit")->text == "Pixel");
+      assert(attrs.find("GenICam.Scan3dBaseline")->real == 0.1);
+      assert(attrs.find("GenICam.Scan3dBaseline")->unit == "m");
+      assert(attrs.find("GenICam.Scan3dFocalLength")->real == 100.0);
+      const auto* scale = attrs.find("GenICam.Scan3dCoordinateC.Scale");
+      const auto* offset = attrs.find("GenICam.Scan3dCoordinateC.Offset");
+      if (extra == onlyScale || extra == calibration + missingInvalid || extra == onlyScale + reportedInvalid)
+        assert(scale && scale->real == 0.5);
+      else assert(!scale);
+      if (extra == onlyOffset || extra == calibration + missingInvalid)
+        assert(offset && offset->real == 0.0);
+      else assert(!offset);
+      const auto* flag = attrs.find("GenICam.Scan3dCoordinateC.InvalidFlag");
+      const auto* marker = attrs.find("GenICam.Scan3dCoordinateC.InvalidValue");
+      if (markerKnown || extra == calibration + missingInvalid)
+        assert(flag && flag->type == GraphicsAttributeType::Boolean && flag->integer == 1);
+      else if (extra == disabledInvalid)
+        assert(flag && flag->type == GraphicsAttributeType::Boolean && flag->integer == 0);
+      else assert(!flag);
+      if (markerKnown || extra == disabledInvalid) assert(marker && marker->real == 0.0);
+      else assert(!marker);
+    }
+  }
+
+  // A partial chunk may fill a missing C parameter from a matching snapshot,
+  // but a contradictory observed scale or offset must not inherit stale calibration.
+  {
+    auto input = disparity;
+    input.parts = {scalarPart(0x012000bf, 5, {20, 40, 20, 40})};
+    auto baseline = *input.scan3d_geometry;
+    baseline.coordinate_system = "Cartesian";
+    baseline.focal_length = 100.0;
+    baseline.baseline = 0.1;
+    baseline.scale[2] = 1.0;
+    baseline.offset[2] = 0.0;
+    const std::string xml = R"(<RegisterDescription ModelName="PartialStereoChunk" VendorName="OneGen" StandardNameSpace="None" SchemaMajorVersion="1" SchemaMinorVersion="1" SchemaSubMinorVersion="0" MajorVersion="1" MinorVersion="0" SubMinorVersion="0" ProductGuid="B6B08EB8-B16D-4C62-BDA7-3A9698C9B27C" VersionGuid="B6B08EB8-B16D-4C62-BDA7-3A9698C9B27C" xmlns="http://www.genicam.org/GenApi/Version_1_1">
+      <Category Name="Root"/>)";
+    const std::string match = R"(<Float Name="ChunkScan3dCoordinateScale"><Value>1</Value></Float>)";
+    const std::string scaleConflict = R"(<Float Name="ChunkScan3dCoordinateScale"><Value>0.5</Value></Float>)";
+    const std::string offsetConflict = R"(<Float Name="ChunkScan3dCoordinateOffset"><Value>3</Value></Float>)";
+    const std::string markerConflict = R"(<Boolean Name="ChunkScan3dInvalidDataFlag"><Value>1</Value></Boolean><Float Name="ChunkScan3dInvalidDataValue"><Value>20</Value></Float>)";
+    const std::string unknownMarker = R"(<Boolean Name="ChunkScan3dInvalidDataFlag"><Value>1</Value></Boolean>)";
+    for (const auto& extra : {match, scaleConflict, offsetConflict, markerConflict, unknownMarker}) {
+      onegen::NodeMap nodes;
+      onegen::load_string_nodemap(nodes, (xml + extra + "</RegisterDescription>").c_str());
+      input.scan3d_geometry = onegen::read_scan3d_geometry(nodes, "Chunk", &baseline);
+      assert(input.scan3d_geometry && !input.scan3d_geometry->calibrated_axes[2]);
+      onegen::merge_scan3d_baseline_axes(*input.scan3d_geometry, baseline);
+      const auto converted = convertOwned(reportFixture(input), localSource);
+      assert(converted.frame);
+      const auto& range = converted.frame->ranges().front().payload;
+      const auto& source = sourceComponent(*converted.frame, 0);
+      assert(bytesEqual(source.payload.partBytes.front(), input.parts.front().payload));
+      const auto& attrs = source.descriptor.capture.attributes;
+      if (extra == match) {
+        assert(range.rangeField.domain == MeasurementValueDomain::Calibrated);
+        assert(range.lengthUnit == GraphicsLengthUnit::Millimeter);
+        assert(physicalValue(*converted.frame, range.z, 0, 0) == 500.0);
+      } else {
+        assert(range.rangeField.domain == MeasurementValueDomain::Native);
+        assert(range.lengthUnit == GraphicsLengthUnit::Unspecified);
+        if (extra == markerConflict) {
+          assert(!physical(*converted.frame, range.z, 0, 0));
+          assert(attrs.find("GenICam.Scan3dCoordinateC.InvalidValue")->real == 20.0);
+        } else {
+          assert(physicalValue(*converted.frame, range.z, 0, 0) == 20.0);
+        }
+        if (extra == scaleConflict) assert(attrs.find("GenICam.Scan3dCoordinateC.Scale")->real == 0.5);
+        if (extra == offsetConflict) assert(attrs.find("GenICam.Scan3dCoordinateC.Offset")->real == 3.0);
+        if (extra == unknownMarker) assert(!attrs.find("GenICam.Scan3dCoordinateC.InvalidValue"));
+      }
+    }
   }
 
   onegen::Frame spherical;
@@ -3131,6 +3299,15 @@ void rectifiedAndRangeModes()
       assert(refused.frame && !refused.frame->hasRangeFrame());
       assert(refused.anomalies.count(OneGenAnomaly::InvalidCalibration) == 1U);
     }
+  }
+  // Encoder-dependent line scan has no reported per-row encoder positions.
+  {
+    auto lineScan = packedAc;
+    lineScan.scan3d_geometry->output_mode = "CalibratedAC_Linescan";
+    const auto unsupported = convertOwned(reportFixture(lineScan), localSource);
+    assert(unsupported.frame && unsupported.anomalies.count(OneGenAnomaly::UnsupportedGeometry) == 1U);
+    assert(!unsupported.frame->hasRangeFrame());
+    assert(bytesEqual(sourceComponent(*unsupported.frame, 0).payload.partBytes.front(), lineScan.parts.front().payload));
   }
   packedAc.scan3d_geometry->scale = {0, 1, 1};
   {
@@ -4052,9 +4229,9 @@ void addedCases()
     disparitySource.payload.assign(8, 0);
     disparitySource.scan3d_geometry.emplace();
     disparitySource.scan3d_geometry->output_mode = "DisparityC";
-    disparitySource.scan3d_geometry->distance_unit = "Millimeter";
+    disparitySource.scan3d_geometry->distance_unit = "Pixel";
     disparitySource.scan3d_geometry->focal_length = 10;
-    disparitySource.scan3d_geometry->baseline = 5;
+    disparitySource.scan3d_geometry->baseline = 0.005;
     disparitySource = reportFixture(disparitySource);
     assert(!oneGenNeedsOnlyItsBytes(disparitySource, disparitySource.payload));
 
