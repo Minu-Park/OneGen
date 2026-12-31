@@ -60,9 +60,26 @@ struct PartView
           0U, 0U, 0U, source.reported_layout, source.payload_type == kPayloadJpeg};
 }
 
+/** GenTL 1.6 pp.157-158: a reported source ID identifies pixel-mappable data;
+ * a reported region ID additionally identifies one offset/size. Without a region,
+ * require the actual AOI offset reports as well. Unknown does not stand for zero.
+ * Matching known region IDs can qualify absent offsets on both sides, but never
+ * mask contradictory or asymmetric offset reports. */
+[[nodiscard]] bool hasGridIdentity(const PartView& part) noexcept
+{
+  const auto& facts = part.reported;
+  return facts.source_id.has_value() && (facts.region_id.has_value()
+      || (facts.x_offset.has_value() && facts.y_offset.has_value()));
+}
+
 [[nodiscard]] bool isSameGrid(const PartView& a, const PartView& b) noexcept
 {
-  return a.sourceId == b.sourceId && a.regionId == b.regionId && a.width == b.width && a.height == b.height;
+  const auto& af = a.reported;
+  const auto& bf = b.reported;
+  return hasGridIdentity(a) && hasGridIdentity(b)
+      && af.source_id == bf.source_id && af.region_id == bf.region_id
+      && af.x_offset == bf.x_offset && af.y_offset == bf.y_offset
+      && a.width == b.width && a.height == b.height;
 }
 
 /**
@@ -769,14 +786,31 @@ private:
     m_result.rejection += detail.str();
   }
 
+  // Resource identity does not depend on a frame's changing AOI geometry. The
+  // viewer group, in contrast, means the same grid and therefore includes it.
+  [[nodiscard]] std::string identityOf(const std::size_t index) const
+  {
+    const auto& facts = m_parts[index].reported;
+    if (!facts.source_id) return "part." + std::to_string(index);
+    return std::to_string(*facts.source_id) + ":"
+        + (facts.region_id ? std::to_string(*facts.region_id) : "unreported");
+  }
   [[nodiscard]] std::string groupOf(const std::size_t index) const
   {
+    if (!m_isMultipart) return {};
     const auto& part = m_parts[index];
-    return m_isMultipart ? std::to_string(part.sourceId) + ":" + std::to_string(part.regionId) : std::string();
+    // An isolated part still has a stable local resource identity, not a claimed shared grid.
+    if (!hasGridIdentity(part)) return "part." + std::to_string(index);
+    const auto& facts = part.reported;
+    std::string group = identityOf(index);
+    if (facts.x_offset || facts.y_offset)
+      group += ":x" + (facts.x_offset ? std::to_string(*facts.x_offset) : "unreported")
+          + ":y" + (facts.y_offset ? std::to_string(*facts.y_offset) : "unreported");
+    return group + ":w" + std::to_string(part.width) + ":h" + std::to_string(part.height);
   }
   [[nodiscard]] std::string idOf(const char* const kind, const std::size_t index) const
   {
-    return m_isMultipart ? std::string(kind) + "." + groupOf(index) + "." + std::to_string(index) : std::string(kind);
+    return m_isMultipart ? std::string(kind) + "." + identityOf(index) + "." + std::to_string(index) : std::string(kind);
   }
   [[nodiscard]] GraphicsChannelRef channelOf(const Axis& axis) const { return m_sources[axis.part]->channel(axis.channel); }
 
@@ -893,8 +927,8 @@ private:
     if (!component.isImage()) return std::nullopt;
 
     std::string name = component.kind == GraphicsRegisteredFormatKind::Confidence ? "Confidence" : "Image";
-    if (m_isMultipart) {
-      const auto isNamed = [&part](const auto& known) { return known.id == part.purposeId && !known.name.empty(); };
+    if (m_isMultipart && part.reported.purpose_id) {
+      const auto isNamed = [&part](const auto& known) { return known.id == *part.reported.purpose_id && !known.name.empty(); };
       const auto& names = m_source.components;
       if (std::count_if(names.begin(), names.end(), isNamed) == 1)
         name = std::find_if(names.begin(), names.end(), isNamed)->name;

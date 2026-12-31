@@ -1600,7 +1600,7 @@ void multipleImagesAndFormats()
   for (std::size_t i = 0; i < 3; ++i) {
     assert(labeled.frame->images()[i].descriptor.displayName == "Image " + std::to_string(i + 1));
     assert(labeled.frame->images()[i].descriptor.id == "image.0:0." + std::to_string(i));
-    assert(labeled.frame->images()[i].descriptor.groupId == "0:0");
+    assert(labeled.frame->images()[i].descriptor.groupId == "0:0:w2:h2");
     assert(labeled.frame->images()[i].payload.channels[0].componentId == "source." + std::to_string(i));
     assert(storedValue(*labeled.frame, labeled.frame->images()[i].payload.channels[0], 1, 1) == 4);
   }
@@ -1906,6 +1906,144 @@ void strideByteOrderAndPayloadCases()
   assert(plainPayload.frame && plainPayload.frame->hasImage() && plainPayload.anomalies.total() == 0U);
 }
 
+void multipartGridIdentityUsesReportedFacts()
+{
+  onegen::Frame f;
+  f.scan3d_geometry.emplace();
+  f.scan3d_geometry->output_mode = "CalibratedC";
+  f.scan3d_geometry->distance_unit = "Millimeter";
+  onegen::Frame::Part c;
+  c.width = 2; c.height = 2; c.stride = 4;
+  c.data_type = 5; c.data_format = 0x011000b8;
+  c.payload = {1,0,2,0,3,0,4,0};
+  auto confidence = c;
+  confidence.data_type = 9; confidence.data_format = 0x010800c6; confidence.stride = 2;
+  confidence.payload = {10,20,30,40};
+  f.parts = {c, confidence};
+  f = reportFixture(std::move(f));
+  f.parts[0].reported_layout.x_offset = 0U; f.parts[0].reported_layout.y_offset = 0U;
+  f.parts[1].reported_layout.x_offset = 0U; f.parts[1].reported_layout.y_offset = 0U;
+  const auto check = [](const onegen::Frame& frame, bool associated) {
+    RecordingContextSource source;
+    const auto result = convertOwned(frame, source);
+    assert(result.frame && result.frame->sourceComponents().size() == 2 && result.frame->hasRangeFrame());
+    const auto& range = result.frame->ranges().front().payload;
+    assert(static_cast<bool>(range.confidence) == associated);
+    assert(result.frame->sourceComponents()[0].descriptor.groupId ==
+        result.frame->sourceComponents()[1].descriptor.groupId || !associated);
+    if (associated) {
+      assert(physicalValue(*result.frame, range.confidence, 1, 1) == 40.0);
+    } else {
+      assert(result.frame->images().size() == 1);
+      assert(result.frame->sourceComponents()[0].descriptor.groupId != result.frame->sourceComponents()[1].descriptor.groupId);
+    }
+    for (std::size_t index=0; index < frame.parts.size(); ++index) {
+      const auto& part = result.frame->sourceComponents()[index].payload;
+      assert(bytesEqual(part.partBytes.front(), frame.parts[index].payload));
+      assert(part.layout.source.sourceId == frame.parts[index].reported_layout.source_id);
+      assert(part.layout.source.regionId == frame.parts[index].reported_layout.region_id);
+      assert(part.layout.parts[0].source.reportedXOffset == frame.parts[index].reported_layout.x_offset);
+    }
+  };
+  check(f, true); // genuine source zero, region zero, reported AOI origin
+  auto missingSource = f;
+  missingSource.parts[1].reported_layout.source_id.reset();
+  check(missingSource, false);
+  auto missingRegion = f;
+  missingRegion.parts[1].reported_layout.region_id.reset();
+  check(missingRegion, false);
+  auto shifted = f;
+  shifted.parts[1].reported_layout.x_offset = 2U;
+  check(shifted, false);
+  auto unknownOffset = f;
+  unknownOffset.parts[1].reported_layout.x_offset.reset();
+  check(unknownOffset, false);
+  auto noRegions = f;
+  for (auto& part : noRegions.parts) part.reported_layout.region_id.reset();
+  check(noRegions, true); // matching reported source + complete AOI offsets
+  noRegions.parts[1].reported_layout.x_offset = 2U;
+  check(noRegions, false);
+  auto unknownIds = f;
+  for (auto& part : unknownIds.parts) {
+    part.reported_layout.source_id.reset(); part.reported_layout.region_id.reset();
+    part.reported_layout.x_offset.reset(); part.reported_layout.y_offset.reset();
+  }
+  check(unknownIds, false); // no producer guarantee of single-source input
+  auto knownRegion = f;
+  for (auto& part : knownRegion.parts) {
+    part.reported_layout.x_offset.reset(); part.reported_layout.y_offset.reset();
+  }
+  check(knownRegion, true); // same region definition guarantees matching offset/size
+
+  // A same-source, same-origin AOI of another size is not a viewer cohort member,
+  // even if its pixels remain independently readable. Group IDs are not resource IDs.
+  auto multi = f;
+  auto mono = confidence; mono.data_type=1; mono.data_format=0x01080001;
+  multi.parts.push_back(mono);
+  multi = reportFixture(std::move(multi));
+  for (auto& part : multi.parts) {
+    part.reported_layout.region_id.reset();
+    part.reported_layout.x_offset=0U;part.reported_layout.y_offset=0U;
+  }
+  RecordingContextSource multiSource;
+  const auto positive=convertOwned(multi,multiSource);
+  assert(positive.frame && positive.frame->sourceComponents().size()==3 && positive.frame->images().size()==1);
+  assert(positive.frame->ranges()[0].payload.intensity && positive.frame->ranges()[0].payload.confidence);
+  const auto rangeGroup=positive.frame->ranges()[0].descriptor.groupId;
+  const auto rangeId=positive.frame->ranges()[0].descriptor.id;
+  assert(positive.frame->images()[0].descriptor.groupId==rangeGroup);
+  const auto monoId=positive.frame->images()[0].descriptor.id;
+  for (const auto i : {1U,2U}) {
+    auto& part=multi.parts[i];
+    part.width=4;part.stride=4;part.payload={5,6,7,8,9,10,11,12};
+    part.reported_layout.width=4U;
+  }
+  const auto mismatched=convertOwned(multi,multiSource);
+  assert(mismatched.frame && mismatched.frame->sourceComponents().size()==3 && mismatched.frame->images().size()==2);
+  assert(!mismatched.frame->ranges()[0].payload.intensity && !mismatched.frame->ranges()[0].payload.confidence);
+  assert(mismatched.frame->ranges()[0].descriptor.groupId==rangeGroup
+      && mismatched.frame->ranges()[0].descriptor.id==rangeId);
+  assert(mismatched.frame->images()[0].descriptor.id==monoId);
+  for (const auto& image : mismatched.frame->images())
+    assert(image.descriptor.groupId!=rangeGroup);
+  assert(mismatched.frame->images()[0].descriptor.groupId==mismatched.frame->images()[1].descriptor.groupId);
+  for (std::size_t i=0;i<3;++i)
+    assert(bytesEqual(mismatched.frame->sourceComponents()[i].payload.partBytes.front(),multi.parts[i].payload));
+
+
+  // Separate A/B/C parts use the same evidence gate, not the numeric zero fallback.
+  auto a = c, b = c;
+  a.data_format = 0x011000b6; b.data_format = 0x011000b7;
+  f.parts = {a,b,c}; f.scan3d_geometry->output_mode = "CalibratedABC_Grid";
+  f = reportFixture(std::move(f));
+  for (auto& part : f.parts) { part.reported_layout.x_offset = 0U; part.reported_layout.y_offset = 0U; }
+  RecordingContextSource source;
+  const auto assemble = [&](const onegen::Frame& frame, bool expected) {
+    const auto result = convertOwned(frame, source);
+    assert(result.frame && result.frame->sourceComponents().size() == 3 && result.frame->ranges().size() == 1);
+    const auto& range = result.frame->ranges().front().payload;
+    assert((range.xyCoordinateMode == RangeFrameXYCoordinateMode::ExplicitXY) == expected);
+    assert(physicalValue(*result.frame,range.z,1,1)==4.0);
+    for (std::size_t i=0;i<3;++i)
+      assert(bytesEqual(result.frame->sourceComponents()[i].payload.partBytes.front(),frame.parts[i].payload));
+  };
+  assemble(f,true);
+  auto missingB = f; missingB.parts[1].reported_layout.source_id.reset();
+  assemble(missingB,false);
+  auto differentC = f; differentC.parts[2].reported_layout.x_offset=2;
+  assemble(differentC,false);
+
+  // A purpose ID may be absent even though its fitted fallback is zero.
+  auto unreportedPurpose = confidence;
+  unreportedPurpose.data_type=1;unreportedPurpose.data_format=0x01080001;
+  onegen::Frame named;
+  named.parts={unreportedPurpose};named.components={{0,"Incorrect inferred label"}};
+  named=reportFixture(std::move(named));
+  named.parts[0].reported_layout.purpose_id.reset();
+  const auto result=convertOwned(named,source);
+  assert(result.frame && result.frame->images().front().descriptor.displayName=="Image");
+}
+
 void multipartRangesAndIncompleteCases()
 {
   onegen::Frame multipart;
@@ -2205,8 +2343,8 @@ void multipartRangesAndIncompleteCases()
     mono.parts.insert(mono.parts.begin(), floating.parts[0]);
     const auto paired = convertOwned(reportFixture(mono), localSource);
     assert(paired.frame && paired.frame->hasImage() && paired.frame->hasRangeFrame());
-    assert(paired.frame->images().front().descriptor.groupId == "0:0");
-    assert(paired.frame->ranges().front().descriptor.groupId == "0:0");
+    assert(paired.frame->images().front().descriptor.groupId == "0:0:w2:h2");
+    assert(paired.frame->ranges().front().descriptor.groupId == "0:0:w2:h2");
     const auto& pairedRange = paired.frame->ranges().front().payload;
     assert(pairedRange.intensity && pairedRange.intensity.samples.componentId == "source.1");
     for (int row = 0; row < 2; ++row)
@@ -2224,8 +2362,8 @@ void multipartRangesAndIncompleteCases()
     assert(multiple.frame && multiple.frame->ranges().size() == 2 && multiple.frame->images().size() == 2);
     assert(multiple.frame->ranges()[0].descriptor.id != multiple.frame->ranges()[1].descriptor.id);
     assert(multiple.frame->images()[0].descriptor.id != multiple.frame->images()[1].descriptor.id);
-    assert(multiple.frame->ranges()[1].descriptor.groupId == "0:1");
-    assert(multiple.frame->images()[1].descriptor.groupId == "0:1");
+    assert(multiple.frame->ranges()[1].descriptor.groupId == "0:1:w2:h2");
+    assert(multiple.frame->images()[1].descriptor.groupId == "0:1:w2:h2");
   }
 
   floating.scan3d_geometry->invalid_enabled[2] = true;
@@ -2384,8 +2522,8 @@ void coordinateLayouts()
       }
       const auto multiplePlanar = convertOwned(reportFixture(coordinates), localSource);
       assert(multiplePlanar.frame && multiplePlanar.frame->ranges().size() == 2);
-      assert(multiplePlanar.frame->ranges()[0].descriptor.groupId == "0:0");
-      assert(multiplePlanar.frame->ranges()[1].descriptor.groupId == "0:1");
+      assert(multiplePlanar.frame->ranges()[0].descriptor.groupId == "0:0:w2:h2");
+      assert(multiplePlanar.frame->ranges()[1].descriptor.groupId == "0:1:w2:h2");
       assert(multiplePlanar.anomalies.total() == 0U);
       coordinates.parts.resize(firstPlanarGroup.size());
 
@@ -4187,6 +4325,7 @@ int main(int argc, char** argv)
   directReservedAndFormatPaths();
   multipleImagesAndFormats();
   strideByteOrderAndPayloadCases();
+  multipartGridIdentityUsesReportedFacts();
   multipartRangesAndIncompleteCases();
   coordinateLayouts();
   rectifiedAndRangeModes();

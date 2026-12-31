@@ -85,9 +85,9 @@ struct FakeBuffer {
     std::uint64_t data_type = 0;
     std::uint64_t data_format = 0;
     std::uint64_t format_namespace = 0;
-    std::uint64_t source_id = 0;
-    std::uint64_t region_id = 0;
-    std::uint64_t purpose_id = 0;
+    std::optional<std::uint64_t> source_id = 0;
+    std::optional<std::uint64_t> region_id = 0;
+    std::optional<std::uint64_t> purpose_id = 0;
     std::size_t xpadding = 0;
     std::optional<std::size_t> x_offset, y_offset;
   };
@@ -315,9 +315,9 @@ GenTL::GC_ERROR GC_CALLTYPE fake_get_part_info(GenTL::DS_HANDLE, GenTL::BUFFER_H
     case GenTL::BUFFER_PART_INFO_DATA_TYPE: return put_size(static_cast<std::size_t>(part.data_type));
     case GenTL::BUFFER_PART_INFO_DATA_FORMAT: return put_u64(part.data_format);
     case GenTL::BUFFER_PART_INFO_DATA_FORMAT_NAMESPACE: return put_u64(part.format_namespace);
-    case GenTL::BUFFER_PART_INFO_SOURCE_ID: return put_u64(part.source_id);
-    case GenTL::BUFFER_PART_INFO_REGION_ID: return put_u64(part.region_id);
-    case GenTL::BUFFER_PART_INFO_DATA_PURPOSE_ID: return put_u64(part.purpose_id);
+    case GenTL::BUFFER_PART_INFO_SOURCE_ID: return part.source_id ? put_u64(*part.source_id) : GenTL::GC_ERR_NOT_AVAILABLE;
+    case GenTL::BUFFER_PART_INFO_REGION_ID: return part.region_id ? put_u64(*part.region_id) : GenTL::GC_ERR_NOT_AVAILABLE;
+    case GenTL::BUFFER_PART_INFO_DATA_PURPOSE_ID: return part.purpose_id ? put_u64(*part.purpose_id) : GenTL::GC_ERR_NOT_AVAILABLE;
     case GenTL::BUFFER_PART_INFO_XPADDING: return put_size(part.xpadding);
     case GenTL::BUFFER_PART_INFO_XOFFSET:
       return part.x_offset ? put_size(*part.x_offset) : GenTL::GC_ERR_NOT_IMPLEMENTED;
@@ -651,6 +651,21 @@ void source_layout_facts_retained() {
   assert(reused.reported_layout == root);
   onegen::detail::reset_reusable_frame(reused);
   assert(reused.reported_layout == onegen::Frame::ReportedLayout{});
+}
+
+void multipart_optional_identity_reports() {
+  Fixture fixture;
+  auto input = make_buffer(2, 2, 0, mono8);
+  input.parts = {{0,2,2,1,1,GenTL::PART_DATATYPE_2D_IMAGE,mono8,4,0,0,0,0,0,0},
+                 {2,2,2,1,1,GenTL::PART_DATATYPE_2D_IMAGE,mono8,4,std::nullopt,std::nullopt,std::nullopt,0,2,0}};
+  reset_fake(fixture, input);
+  const auto owned = onegen::detail::grab_owned(fixture.context, 100);
+  assert(owned.parts.size()==2 && fixture.state.queue_count==1);
+  assert(owned.parts[0].reported_layout.source_id==0 && owned.parts[0].reported_layout.region_id==0);
+  assert(!owned.parts[1].reported_layout.source_id && !owned.parts[1].reported_layout.region_id);
+  assert(owned.parts[0].reported_layout.purpose_id==0 && !owned.parts[1].reported_layout.purpose_id);
+  assert(owned.parts[0].reported_layout.x_offset==0 && owned.parts[1].reported_layout.x_offset==2);
+  assert(owned.parts[0].payload.size()==2 && owned.parts[1].payload.size()==2);
 }
 
 // T2
@@ -2280,6 +2295,7 @@ int main(int argc, char** argv) {
   capture_identity_presence_and_zero();
   capture_metadata_requires_exact_numeric_facts();
   owned_parity_parts_and_chunks();
+  multipart_optional_identity_reports();
   rows_that_share_bytes_keep_their_height();
   borrowed_matches_owned();
   view_not_retained();

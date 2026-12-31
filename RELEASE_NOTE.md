@@ -120,6 +120,8 @@
 
 - Deliver GenTL 3D range parts through the GraphicsEngine range writer into Playground shared frame storage. Range and scalar channels are written once into provided storage, including big-endian sources; an empty result drops the range. A `CalibratedABC_PointCloud` frame now keeps the range and no longer builds a second explicit point cloud of the same points; GraphicsEngine derives that view when a 3D point view or a Script asks for it.
 
+- Associate multipart 3D, intensity and confidence only on a known shared source and compatible reported region/AOI grid. Preserve unknown IDs and offsets as unreported rather than treating them as numeric zero.
+
 ## v0.5.0 (2026-11-14)
 
 - Require Playground 0.7.0 or later; this package uses the frame storage interface introduced in that release.
