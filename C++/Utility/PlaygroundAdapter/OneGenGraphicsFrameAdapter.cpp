@@ -204,11 +204,15 @@ void describeRaster(const PartView& part, Component& component, OneGenAnomalies&
   else if (available < planeBytes * transport.planes) anomalies.add(Anomaly::MissingBytes);
 
   // Each plane is a part of its own. What follows the last one stays with it.
-  for (std::uint64_t plane = 1U; plane < transport.planes && plane * planeBytes < available; ++plane) {
+  for (std::uint64_t plane = 1U; plane < transport.planes; ++plane) {
     layout.parts.push_back(layout.parts.front());
-    component.parts.back().bytes = static_cast<std::size_t>(planeBytes);
-    component.parts.push_back({part.payload.data() + plane * planeBytes,
-                               static_cast<std::size_t>(available - plane * planeBytes)});
+    component.parts.back().bytes = (std::min)(component.parts.back().bytes,
+                                               static_cast<std::size_t>(planeBytes));
+    const auto start = plane * planeBytes;
+    // Keep each declared position, even when no byte reached the plane.
+    component.parts.push_back(start < available
+        ? GraphicsSamplePartSource{part.payload.data() + start, static_cast<std::size_t>(available - start)}
+        : GraphicsSamplePartSource{nullptr, 0U});
   }
 }
 
@@ -634,9 +638,9 @@ void numberFrame(GraphicsFrameMetadata& metadata, const onegen::Frame& source)
   const auto& buffer = source.buffer_info;
   if (!buffer.incomplete) return capture;
   capture.attributes.setBoolean("incomplete", true);
-  if (buffer.size_filled)
+  if (buffer.size_filled_present || buffer.size_filled)
     capture.attributes.setInteger("receivedBytes", static_cast<std::int64_t>(buffer.size_filled), "B");
-  if (buffer.data_size)
+  if (buffer.data_size_present || buffer.data_size)
     capture.attributes.setInteger("expectedBytes", static_cast<std::int64_t>(buffer.data_size), "B");
   return capture;
 }
@@ -691,6 +695,7 @@ private:
       const auto& part = m_parts[index];
       if (part.payload.empty()) {
         noteMissingPart(index);
+        if (m_isMultipart) retainMissingPartFacts(index);
         continue;
       }
       hasBytes = true;
@@ -716,6 +721,40 @@ private:
   void noteAssumptions(GraphicsCaptureInfo& capture, const std::size_t part) const
   {
     if (m_components[part].isByteOrderAssumed) capture.attributes.setBoolean("byteOrderAssumed", true);
+  }
+
+  /** The SDK cannot publish a separate entirely empty source component. Keep its actual
+   * reported GenTL descriptor on the frame instead; the ordinal is the producer's
+   * part index, not the index of a surviving image or resource. No sample is invented. */
+  void retainMissingPartFacts(const std::size_t index)
+  {
+    auto& attributes = m_builder.metadata().attributes;
+    constexpr auto countName = "GenTL.missingPartDescriptorsOmitted";
+    if (attributes.size() >= GraphicsAttributeList::kMaximumCount - 1U) {
+      const auto* previous = attributes.find(countName);
+      attributes.setInteger(countName, previous ? previous->integer + 1 : 1);
+      return;
+    }
+    const auto& facts = m_parts[index].reported;
+    std::ostringstream descriptor;
+    descriptor << "retainedBytes=0";
+    const auto append = [&](const char* name, const std::optional<std::uint64_t>& value) {
+      if (value) descriptor << ';' << name << '=' << *value;
+    };
+    append("DATA_SIZE", facts.part_data_size);
+    append("DATA_TYPE", facts.part_type);
+    append("DATA_FORMAT", facts.format);
+    append("DATA_FORMAT_NAMESPACE", facts.format_namespace);
+    append("WIDTH", facts.width);
+    append("HEIGHT", facts.height);
+    append("DELIVERED_IMAGEHEIGHT", facts.delivered_height);
+    append("XOFFSET", facts.x_offset);
+    append("YOFFSET", facts.y_offset);
+    append("XPADDING", facts.x_padding);
+    append("SOURCE_ID", facts.source_id);
+    append("REGION_ID", facts.region_id);
+    append("DATA_PURPOSE_ID", facts.purpose_id);
+    attributes.setText("GenTL.BUFFER_PART_INFO.missing." + std::to_string(index), descriptor.str());
   }
 
   void noteMissingPart(const std::size_t index)

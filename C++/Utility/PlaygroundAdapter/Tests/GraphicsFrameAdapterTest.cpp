@@ -908,6 +908,59 @@ void planarColorWordsAreShown()
   }
 }
 
+// RGB10/12/16 planar keeps missing plane ordinals and never interprets a missing sample as zero.
+void incompletePlanarColorWords()
+{
+  for (const auto format : {0x02300022U, 0x02300023U, 0x02300024U}) {
+    for (const std::size_t delivered : {8U, 10U, 16U, 18U, 24U}) {
+      onegen::Frame color;
+      color.payload_type = 1U;
+      color.width = 2; color.height = 2; color.stride = 4;
+      color.pixel_format = format; color.format_namespace = 4;
+      color.pixel_endianness = 1;
+      color.buffer_info.image_present = true;
+      color.buffer_info.incomplete = delivered < 24;
+      color.buffer_info.size_filled = delivered;
+      color.buffer_info.size_filled_present = true;
+      color.buffer_info.data_size = 24;
+      color.buffer_info.data_size_present = true;
+      for (int sample = 0; sample < 12; ++sample)
+        color.payload.insert(color.payload.end(), {static_cast<std::uint8_t>(sample + 1), 0});
+      color.payload.resize(delivered);
+      color = reportFixture(std::move(color));
+      const auto verify = [&](const GraphicsFrame& frame) {
+        const auto& parts = sourceComponent(frame, 0).payload.partBytes;
+        assert(parts.size() == 3 && frame.images().size() == 1);
+        for (std::size_t plane = 0; plane < 3; ++plane) {
+          const auto offset = plane * 8;
+          const auto count = offset < delivered ? std::min(delivered - offset, std::size_t{8}) : 0;
+          assert(parts[plane].size() == count);
+          if (count != 0)
+            assert(std::equal(parts[plane].begin(), parts[plane].end(), color.payload.begin() + offset));
+          const auto channel = frame.images()[0].payload.channels[plane];
+          for (int n = 0; n < 4; ++n) {
+            const auto value = stored(frame, channel, n % 2, n / 2);
+            if (static_cast<std::size_t>(n + 1) * 2 <= count)
+              assert(value && *value == plane * 4 + n + 1);
+            else
+              assert(!value);
+          }
+        }
+      };
+      RecordingContextSource source;
+      const auto result = convertOwned(color, source);
+      assert(result.frame);
+      verify(*result.frame);
+      FixedTestSource fixed(64U);
+      std::memcpy(fixed.data(), color.payload.data(), delivered);
+      GraphicsFrameBuilder builder(fixed);
+      const auto direct = convertInBuilder(builder, color, {fixed.data(), delivered});
+      assert(direct.frame);
+      verify(*direct.frame);
+    }
+  }
+}
+
 // A 3D sensor can deliver independent color and calibrated coordinate data.
 // RGB8_Planar and Coord3D_ABC8_Planar have the same storage shape but never the same meaning.
 void planarColorIsNotCoordinates()
@@ -3138,13 +3191,32 @@ void anomaliesAndShortBuffers()
     good.payload = {1, 2, 3, 4};
     auto truncated = good; truncated.payload = {9, 9, 9};
     auto unknown = good; unknown.data_format = 0x01100999; unknown.stride = 4; unknown.payload.assign(8, 7);
-    auto absent = good; absent.payload.clear();
+    auto absent = good; absent.payload.clear(); absent.source_id = 7; absent.purpose_id = 9;
+    absent.reported_layout.part_data_size = 4U;
     parts.parts = {good, truncated, unknown, absent};
     const auto fitted = convertOwned(reportFixture(parts), localSource);
     assert(fitted.frame && fitted.frame->images().size() == 2
         && fitted.frame->sourceComponents().size() == 3U);
     assert(bytesEqual(sourceComponent(*fitted.frame, 2).payload.partBytes.front(), unknown.payload));
     assert(fitted.rejection.find("part=3 ") != std::string::npos);
+    const auto* missing = fitted.frame->metadata().attributes.find("GenTL.BUFFER_PART_INFO.missing.3");
+    assert(missing && missing->type == GraphicsAttributeType::Text
+        && missing->text.find("retainedBytes=0") != std::string::npos
+        && missing->text.find("DATA_SIZE=4") != std::string::npos
+        && missing->text.find("SOURCE_ID=7") != std::string::npos
+        && missing->text.find("DATA_PURPOSE_ID=9") != std::string::npos
+        && missing->text.find("WIDTH=2") != std::string::npos
+        && missing->text.find("HEIGHT=2") != std::string::npos);
+    // A declared zero size and unavailable size are retained separately from the safe span.
+    for (const auto size : {std::optional<std::uint64_t>{0U}, std::optional<std::uint64_t>{}}) {
+      auto different = reportFixture(parts);
+      different.parts[3].reported_layout.part_data_size = size;
+      const auto converted = convertOwned(different, localSource);
+      assert(converted.frame);
+      const auto* descriptor = converted.frame->metadata().attributes.find("GenTL.BUFFER_PART_INFO.missing.3");
+      assert(descriptor && descriptor->text.find("retainedBytes=0") != std::string::npos);
+      assert((descriptor->text.find("DATA_SIZE=0") != std::string::npos) == size.has_value());
+    }
     assert(fitted.rejection.find("part=1 ") == std::string::npos);
     assert(fitted.anomalies.count(OneGenAnomaly::MissingBytes) == 1U);
     assert(fitted.anomalies.count(OneGenAnomaly::UnknownFormat) == 1U);
@@ -4103,11 +4175,13 @@ int main(int argc, char** argv)
   if (argc == 2 && std::string_view(argv[1]) == "--planar-color") {
     planarColorIsNotCoordinates();
     planarColorWordsAreShown();
+    incompletePlanarColorWords();
     return 0;
   }
   canonicalSourceAliases();
   planarColorIsNotCoordinates();
   planarColorWordsAreShown();
+  incompletePlanarColorWords();
   engineSourceViews();
   reportedFormatNamespaces();
   directReservedAndFormatPaths();
