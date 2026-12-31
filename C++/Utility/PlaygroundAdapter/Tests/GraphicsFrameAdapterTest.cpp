@@ -2015,6 +2015,16 @@ void multipartRangesAndIncompleteCases()
   assert(uncalibratedC.frame->ranges().front().payload.lengthUnit == GraphicsLengthUnit::Unspecified);
   assert(physicalValue(*uncalibratedC.frame, uncalibratedC.frame->ranges().front().payload.z, 0, 0) == 6.0);
 
+  // A scale of 0 is no calibration either: the heights stay codes instead of becoming one value.
+  auto zeroScale = c16Frame;
+  zeroScale.scan3d_geometry->scale[2] = 0.0;
+  const auto unscaledC = convertOwned(reportFixture(zeroScale), localSource);
+  assert(unscaledC.frame && unscaledC.frame->hasRangeFrame() && unscaledC.rejection.empty());
+  assert(unscaledC.anomalies.count(OneGenAnomaly::InvalidCalibration) == 1U);
+  assert(unscaledC.frame->ranges().front().payload.rangeField.domain == MeasurementValueDomain::Native);
+  assert(unscaledC.frame->ranges().front().payload.lengthUnit == GraphicsLengthUnit::Unspecified);
+  assert(physicalValue(*unscaledC.frame, unscaledC.frame->ranges().front().payload.z, 0, 0) == 6.0);
+
   onegen::Frame::Part survivingImage;
   survivingImage.data_type = 1;
   survivingImage.data_format = 0x01080001;
@@ -2583,6 +2593,16 @@ void rectifiedAndRangeModes()
     assert(fitted.frame->ranges().front().payload.lengthUnit == GraphicsLengthUnit::Unspecified);
     assert(fitted.frame->ranges().front().payload.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid);
   }
+  // The same holds for a pitch of 0.
+  rectifiedFrame.scan3d_geometry->calibrated_axes[0] = true;
+  rectifiedFrame.scan3d_geometry->scale[0] = 0.0;
+  {
+    const auto unscaled = convertOwned(reportFixture(rectifiedFrame), localSource);
+    assert(unscaled.frame && unscaled.frame->hasRangeFrame());
+    assert(unscaled.anomalies.count(OneGenAnomaly::InvalidCalibration) == 1U);
+    assert(unscaled.frame->ranges().front().payload.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid);
+  }
+  rectifiedFrame.scan3d_geometry->calibrated_axes[0] = false;
   rectifiedFrame.scan3d_geometry->output_mode = "CalibratedC";
   {
     const auto calibrated = convertOwned(reportFixture(rectifiedFrame), localSource);
@@ -2883,6 +2903,50 @@ void rectifiedAndRangeModes()
   assert(calibratedAc.frame && calibratedAc.frame->hasRangeFrame());
   assert(physicalValue(*calibratedAc.frame, calibratedAc.frame->ranges().front().payload.z, 0, 0) == 2.0);
   assert(physicalValue(*calibratedAc.frame, calibratedAc.frame->ranges().front().payload.y, 0, 0) == 5.0);
+
+  // Rows without samples can have a scale of 0, because the device did not move between them. A and C cannot.
+  packedAc.parts[0].height = 2;
+  packedAc.parts[0].payload = {0x01, 0x08, 0x00, 0x03, 0x10, 0x00};
+  packedAc.scan3d_geometry->scale = {1, 0, 1};
+  {
+    const auto still = convertOwned(reportFixture(packedAc), localSource);
+    assert(still.frame && still.frame->hasRangeFrame() && still.anomalies.total() == 0U);
+    const auto& range = still.frame->ranges().front().payload;
+    assert(range.y.scale == 1.0);
+    for (const int row : {0, 1}) assert(physicalValue(*still.frame, range.y, 0, row) == 5.0);
+    assert(physicalValue(*still.frame, range.x, 0, 1) == 3.0);
+  }
+  {
+    auto polar = packedAc;
+    polar.scan3d_geometry->coordinate_system = "Cylindrical";
+    const auto still = convertOwned(reportFixture(polar), localSource);
+    assert(still.frame && still.frame->hasRangeFrame() && still.anomalies.total() == 0U);
+    const auto& range = still.frame->ranges().front().payload;
+    for (const int row : {0, 1}) assert(physicalValue(*still.frame, range.y, 0, row) == 5.0);
+    assert(physicalValue(*still.frame, range.x, 0, 0) == static_cast<float>(2.0 * std::cos(1.0)));
+    assert(physicalValue(*still.frame, range.z, 0, 0) == static_cast<float>(2.0 * std::sin(1.0)));
+
+    polar.scan3d_geometry->coordinate_system = "Spherical";
+    const auto sphere = convertOwned(reportFixture(polar), localSource);
+    assert(sphere.frame && sphere.frame->hasRangeFrame() && sphere.anomalies.total() == 0U);
+    assert(physicalValue(*sphere.frame, sphere.frame->ranges().front().payload.z, 0, 0)
+        == static_cast<float>(2.0 * std::cos(5.0)));
+
+    // The samples of A and C still need a scale.
+    for (const std::size_t axis : {0U, 2U}) {
+      auto unscaled = polar;
+      unscaled.scan3d_geometry->scale[axis] = 0.0;
+      const auto refused = convertOwned(reportFixture(unscaled), localSource);
+      assert(refused.frame && !refused.frame->hasRangeFrame());
+      assert(refused.anomalies.count(OneGenAnomaly::InvalidCalibration) == 1U);
+    }
+  }
+  packedAc.scan3d_geometry->scale = {0, 1, 1};
+  {
+    const auto unscaled = convertOwned(reportFixture(packedAc), localSource);
+    assert(unscaled.frame && !unscaled.frame->hasRangeFrame());
+    assert(unscaled.anomalies.count(OneGenAnomaly::InvalidCalibration) == 1U);
+  }
 
   onegen::Frame planar64;
   planar64.scan3d_geometry.emplace();

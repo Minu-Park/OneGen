@@ -327,8 +327,10 @@ struct RangePlan
     return axes[0] || isSpherical || isCylindrical
         || (isDisparity && std::isfinite(geometry->principal_u) && std::isfinite(geometry->principal_v));
   }
-  /** Rows of A and C without B: B is a linear function of the row. */
-  [[nodiscard]] bool hasRowAxis() const noexcept { return axes[0] && !axes[1] && !isComputed(); }
+  /** A and C without samples of B: B is a linear function of the row. */
+  [[nodiscard]] bool isProfile() const noexcept { return axes[0] && !axes[1]; }
+  /** The Range needs a field with the numbers of the rows. Calculated coordinates already contain them. */
+  [[nodiscard]] bool hasRowAxis() const noexcept { return isProfile() && !isComputed(); }
 };
 
 [[nodiscard]] std::string lower(std::string value)
@@ -391,9 +393,11 @@ struct RangePlan
 
   bool isCalibrated = true;
   // SFNC CalibratedC guarantees calibrated C only, even if A/B nodes exist.
+  // A scale of 0 would give every sample the same value, so it is no calibration. Only the rows of a profile can have it,
+  // because the device can stand still between them.
   for (std::size_t axis = isScalar && !plan.isRectified ? 2U : 0U; axis < 3U; ++axis)
     isCalibrated = isCalibrated && geometry.calibrated_axes[axis] && std::isfinite(geometry.scale[axis])
-        && std::isfinite(geometry.offset[axis]);
+        && (geometry.scale[axis] != 0.0 || (axis == 1U && plan.isProfile())) && std::isfinite(geometry.offset[axis]);
   if (!plan.isNative && !isCalibrated) {
     anomalies.add(Anomaly::InvalidCalibration);
     if (!isScalar) return std::nullopt;
@@ -771,12 +775,15 @@ private:
     } else {
       if (plan.hasExplicitXY()) range->xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
       const std::array<GraphicsField*, 3> fields{&range->x, &range->y, &range->z};
-      if (plan.hasRowAxis()) m_rowNumbers.push_back({range.addY<std::uint32_t>(), plan.width, plan.height});
+      // Rows at the same place have the number 0, because a field cannot have a scale of 0.
+      const bool isMoving = geometry.scale[1] != 0.0;
+      if (plan.hasRowAxis()) m_rowNumbers.push_back({range.addY<std::uint32_t>(), plan.width, plan.height, isMoving});
       for (std::size_t axis = 0; axis < 3U; ++axis) {
         const bool isRowAxis = axis == 1U && plan.hasRowAxis();
         if (!plan.axes[axis] && !isRowAxis) continue;
         auto& field = *fields[axis];
         field = fieldOf(plan, axis, isRowAxis ? field.samples : channelOf(*plan.axes[axis]));
+        if (isRowAxis && !isMoving) field.scale = 1.0;
         field.scale *= plan.unitScale;
         field.offset *= plan.unitScale;
         if (isRowAxis) field.invalidValue.reset();
@@ -882,7 +889,7 @@ private:
     for (const auto& numbers : m_rowNumbers)
       if (numbers.samples.data() != nullptr)
         for (int row = 0; row < numbers.height; ++row)
-          std::fill_n(numbers.samples.row(row), numbers.width, static_cast<std::uint32_t>(row));
+          std::fill_n(numbers.samples.row(row), numbers.width, numbers.isMoving ? static_cast<std::uint32_t>(row) : 0U);
   }
 
   struct CalculatedRange
@@ -892,12 +899,13 @@ private:
     std::optional<FloatSamples> y;
     FloatSamples z;
   };
-  /** The number of its row for each sample. */
+  /** The number of its row for each sample, or 0 if the device did not move. */
   struct RowNumbers
   {
     GraphicsFrameBuilder::Samples<std::uint32_t> samples;
     int width = 0;
     int height = 0;
+    bool isMoving = true;
   };
 
   GraphicsFrameBuilder& m_builder;

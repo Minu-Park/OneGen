@@ -27,7 +27,7 @@ enum class OneGenAnomaly {
     MissingAxis,         ///< A coordinate plane without the planes of the other axes.
     DuplicateAxis,       ///< Several planes of one axis.
     MissingCalibration,  ///< Several coordinates without a calibration.
-    InvalidCalibration,  ///< The calibration of an axis is absent or not finite.
+    InvalidCalibration,  ///< The calibration of an axis is absent, not finite or has a scale of 0.
     UnsupportedGeometry, ///< An unknown output mode or coordinate system.
     UnsupportedUnit,     ///< An unknown or missing unit of length; the Range claims none.
     Count
