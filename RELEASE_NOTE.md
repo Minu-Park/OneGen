@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Treat a scale of 0 of a Scan3d axis as no calibration, like a scale that is not a number. A Range of C alone keeps its codes without a unit. Before, all heights became one value. The rows of a `CalibratedAC` or `RectifiedAC` profile can still have a B scale of 0, because the device can stand still between them.
+
 - Deliver the original samples of each part and let images and Ranges refer to them. Nothing is unpacked, swapped, padded or rounded:
   - Packed, planar and big-endian data are shown and measured as they arrive, odd-width GigE `Packed` images included. More formats have an image now, for example planar RGB8, RGB10, RGB12 and RGB16, and `Mono8s`.
   - Coordinates keep their type, with scale and offset in double precision. Only depth from disparity and points from spherical or cylindrical coordinates are calculated.
