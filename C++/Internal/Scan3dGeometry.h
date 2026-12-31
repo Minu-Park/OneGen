@@ -21,20 +21,21 @@ inline std::optional<Frame::Scan3dGeometry> read_scan3d_geometry(
   const auto text = [&](const char* suffix) {
     auto node = features.find(named(suffix));
     if (!node.is_readable()) return std::string{};
-    return node.kind() == NodeKind::Enumeration ? node.get_enum() : node.get_string();
+    try { return node.kind() == NodeKind::Enumeration ? node.get_enum() : node.get_string(); }
+    catch (...) { return std::string{}; }
   };
   Frame::Scan3dGeometry geometry;
   geometry.calibrated_axes.fill(false);
-  try {
-    geometry.output_mode = text("Scan3dOutputMode");
-    geometry.coordinate_system = text("Scan3dCoordinateSystem");
-    geometry.distance_unit = text("Scan3dDistanceUnit");
-    if (baseline) {
-      if (geometry.output_mode.empty()) geometry.output_mode = baseline->output_mode;
-      if (geometry.coordinate_system.empty()) geometry.coordinate_system = baseline->coordinate_system;
-      if (geometry.distance_unit.empty()) geometry.distance_unit = baseline->distance_unit;
-    }
-  } catch (...) { return std::nullopt; }
+  geometry.output_mode = text("Scan3dOutputMode");
+  geometry.coordinate_system = text("Scan3dCoordinateSystem");
+  geometry.distance_unit = text("Scan3dDistanceUnit");
+  const bool reportedText = !geometry.output_mode.empty() || !geometry.coordinate_system.empty()
+      || !geometry.distance_unit.empty();
+  if (baseline) {
+    if (geometry.output_mode.empty()) geometry.output_mode = baseline->output_mode;
+    if (geometry.coordinate_system.empty()) geometry.coordinate_system = baseline->coordinate_system;
+    if (geometry.distance_unit.empty()) geometry.distance_unit = baseline->distance_unit;
+  }
   const auto optional_float = [&](const char* suffix, double& destination) {
     auto node = features.find(named(suffix));
     if (!node.is_readable()) return;
@@ -47,6 +48,9 @@ inline std::optional<Frame::Scan3dGeometry> read_scan3d_geometry(
   }
   optional_float("Scan3dPrincipalPointU", geometry.principal_u);
   optional_float("Scan3dPrincipalPointV", geometry.principal_v);
+  const bool reportedFacts = reportedText || std::isfinite(geometry.focal_length)
+      || std::isfinite(geometry.baseline) || std::isfinite(geometry.principal_u)
+      || std::isfinite(geometry.principal_v);
   if (baseline) {
     if (!std::isfinite(geometry.focal_length)) geometry.focal_length = baseline->focal_length;
     if (!std::isfinite(geometry.baseline)) {
@@ -56,18 +60,27 @@ inline std::optional<Frame::Scan3dGeometry> read_scan3d_geometry(
     if (!std::isfinite(geometry.principal_u)) geometry.principal_u = baseline->principal_u;
     if (!std::isfinite(geometry.principal_v)) geometry.principal_v = baseline->principal_v;
   }
+  // A capture can report useful interpretation/stereo facts without the complete
+  // calibration required to build a metric Range. Keep those facts independently;
+  // no calibrated_axes bit is set for a failed read. A chunk with no new facts
+  // still returns absent, leaving the caller's baseline snapshot unchanged.
+  const auto partial = [&]() -> std::optional<Frame::Scan3dGeometry> {
+    if (!reportedFacts && !geometry.reported_c_scale && !geometry.reported_c_offset
+        && !geometry.calibrated_axes[0] && !geometry.calibrated_axes[1]
+        && !geometry.calibrated_axes[2]) return std::nullopt;
+    return std::move(geometry);
+  };
   const bool uncalibrated = geometry.output_mode == "UncalibratedC";
-  if (!uncalibrated && (geometry.distance_unit.empty()
-      || !scale.is_readable() || !offset.is_readable())) return std::nullopt;
+  if (!uncalibrated && !scale.is_readable() && !offset.is_readable()) return partial();
   const bool c_only = geometry.output_mode == "CalibratedC" || uncalibrated
       || geometry.output_mode == "DisparityC";
   std::string previous;
   if (selector.valid()) {
-    if (!selector.is_readable()) return std::nullopt;
-    try { previous = selector.get_enum(); } catch (...) { return std::nullopt; }
+    if (!selector.is_readable()) return partial();
+    try { previous = selector.get_enum(); } catch (...) { return partial(); }
   } else if (!c_only) {
     // CalibratedC and DisparityC identify unselected scalar calibration as coordinate C.
-    return std::nullopt;
+    return partial();
   }
   bool changed = false;
   bool c_read = false;
@@ -82,23 +95,43 @@ inline std::optional<Frame::Scan3dGeometry> read_scan3d_geometry(
         selector.set_enum(axes[axis]);
       }
       if (!uncalibrated) {
-        geometry.scale[axis] = scale.get_float();
-        geometry.offset[axis] = offset.get_float();
+        const auto readValue = [](const Node& node) -> std::optional<double> {
+          if (!node.is_readable()) return std::nullopt;
+          try {
+            const double value = node.get_float();
+            if (std::isfinite(value)) return value;
+          } catch (...) {}
+          return std::nullopt;
+        };
+        const auto reportedScale = readValue(scale);
+        const auto reportedOffset = readValue(offset);
+        if (axis == 2) {
+          geometry.reported_c_scale = reportedScale;
+          geometry.reported_c_offset = reportedOffset;
+        }
+        if (!reportedScale || !reportedOffset || geometry.distance_unit.empty()) continue;
+        geometry.scale[axis] = *reportedScale;
+        geometry.offset[axis] = *reportedOffset;
       }
-      if (!std::isfinite(geometry.scale[axis]) || !std::isfinite(geometry.offset[axis])) continue;
+      // Keep an invalid marker only after its value is known. A reported flag
+      // with an unavailable value must not turn the default zero into a marker.
+      bool invalidEnabled = false;
+      double invalidValue = 0.0;
       if (flag.valid()) {
         if (!flag.is_readable()) continue;
-        geometry.invalid_enabled[axis] = flag.kind() == NodeKind::Boolean
+        invalidEnabled = flag.kind() == NodeKind::Boolean
             ? flag.get_bool() : flag.get_int() != 0;
       } else if (baseline) {
-        geometry.invalid_enabled[axis] = baseline->invalid_enabled[axis];
-        geometry.invalid_value[axis] = baseline->invalid_value[axis];
+        invalidEnabled = baseline->invalid_enabled[axis];
+        invalidValue = baseline->invalid_value[axis];
       }
-      if (geometry.invalid_enabled[axis] && (flag.valid() || !baseline)) {
+      if (invalidEnabled && (flag.valid() || !baseline)) {
         if (!invalid.is_readable()) continue;
-        geometry.invalid_value[axis] = invalid.kind() == NodeKind::Float
+        invalidValue = invalid.kind() == NodeKind::Float
             ? invalid.get_float() : static_cast<double>(invalid.get_int());
       }
+      geometry.invalid_enabled[axis] = invalidEnabled;
+      geometry.invalid_value[axis] = invalidValue;
       geometry.calibrated_axes[axis] = !uncalibrated;
       if (axis == 2) c_read = true;
     } catch (...) { /* Other axes can remain independently usable. */ }
@@ -108,7 +141,7 @@ inline std::optional<Frame::Scan3dGeometry> read_scan3d_geometry(
     catch (...) { throw Error(named("Scan3dCoordinateSelector") + " could not be restored"); }
   }
   return c_read ? std::optional<Frame::Scan3dGeometry>(std::move(geometry))
-                                     : std::nullopt;
+                : partial();
 }
 
 } // namespace onegen

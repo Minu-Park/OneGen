@@ -358,10 +358,16 @@ void stampScan3dFacts(GraphicsCaptureInfo& capture, const Geometry& geometry)
   if (!geometry.output_mode.empty()) attrs.setText("GenICam.Scan3dOutputMode", geometry.output_mode);
   if (!geometry.coordinate_system.empty()) attrs.setText("GenICam.Scan3dCoordinateSystem", geometry.coordinate_system);
   if (!geometry.distance_unit.empty()) attrs.setText("GenICam.Scan3dDistanceUnit", geometry.distance_unit);
-  if (geometry.calibrated_axes[2] && std::isfinite(geometry.scale[2]) && std::isfinite(geometry.offset[2])) {
+  // Actual independent C reports win even when the complete transform is unusable.
+  // Caller-supplied usable calibration still describes its known C values.
+  if (geometry.reported_c_scale && std::isfinite(*geometry.reported_c_scale))
+    attrs.setReal("GenICam.Scan3dCoordinateC.Scale", *geometry.reported_c_scale);
+  else if (geometry.calibrated_axes[2] && std::isfinite(geometry.scale[2]))
     attrs.setReal("GenICam.Scan3dCoordinateC.Scale", geometry.scale[2]);
+  if (geometry.reported_c_offset && std::isfinite(*geometry.reported_c_offset))
+    attrs.setReal("GenICam.Scan3dCoordinateC.Offset", *geometry.reported_c_offset);
+  else if (geometry.calibrated_axes[2] && std::isfinite(geometry.offset[2]))
     attrs.setReal("GenICam.Scan3dCoordinateC.Offset", geometry.offset[2]);
-  }
   if (geometry.invalid_enabled[2] && std::isfinite(geometry.invalid_value[2]))
     attrs.setReal("GenICam.Scan3dCoordinateC.InvalidValue", geometry.invalid_value[2]);
   if (std::isfinite(geometry.focal_length)) attrs.setReal("GenICam.Scan3dFocalLength", geometry.focal_length, "Pixel");
@@ -464,6 +470,7 @@ void stampScan3dFacts(GraphicsCaptureInfo& capture, const Geometry& geometry)
 
   if (plan.isNative) {
     plan.unit = GraphicsLengthUnit::Unspecified;
+    plan.unitScale = 1.0; // Do not retain a candidate depth conversion after fallback.
     return plan;
   }
   if (plan.isDisparity) return plan; // Depth has baseline length units, not the disparity pixel unit.

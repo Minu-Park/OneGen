@@ -402,6 +402,7 @@ bool same_geometry(const std::optional<onegen::Frame::Scan3dGeometry>& left,
       && a.invalid_enabled == b.invalid_enabled && a.distance_unit == b.distance_unit
       && a.output_mode == b.output_mode && a.coordinate_system == b.coordinate_system
       && a.baseline_unit == b.baseline_unit
+      && a.reported_c_scale == b.reported_c_scale && a.reported_c_offset == b.reported_c_offset
       && a.calibrated_axes == b.calibrated_axes
       && same_double(a.focal_length, b.focal_length) && same_double(a.baseline, b.baseline)
       && same_double(a.principal_u, b.principal_u) && same_double(a.principal_v, b.principal_v);
@@ -451,6 +452,7 @@ void owned_parity_mono8_bayer_padded() {
     fixture.scan3d_geometry->distance_unit = "mm";
     fixture.scan3d_geometry->baseline = 0.1;
     fixture.scan3d_geometry->baseline_unit = "m";
+    fixture.scan3d_geometry->reported_c_scale = 2.5;
     fixture.components = {{1, "Intensity"}, {65281, "Phase"}};
 
     const auto owned = onegen::detail::grab_owned(fixture.context, 100);

@@ -1,6 +1,8 @@
 #include "OneGenGraphicsFrameAdapter.h"
 #include "GraphicsJpegSourceFixture.h"
 #include "Internal/CoordinateFormat.h"
+#include "Internal/NodeMap.h"
+#include "Internal/Scan3dGeometry.h"
 #include "Internal/PixelLayout.h"
 
 #include <algorithm>
@@ -2819,6 +2821,54 @@ void rectifiedAndRangeModes()
     const auto unsupported = convertOwned(reportFixture(standard), localSource);
     assert(unsupported.frame && unsupported.anomalies.count(OneGenAnomaly::UnsupportedUnit) == 1U);
     assert(unsupported.frame->ranges().front().payload.rangeField.domain == MeasurementValueDomain::Native);
+  }
+
+  // Real GenApi node reads must not discard reported stereo facts when C calibration is unavailable.
+  {
+    const std::string xml = R"(<RegisterDescription ModelName="PartialStereo" VendorName="OneGen" StandardNameSpace="None" SchemaMajorVersion="1" SchemaMinorVersion="1" SchemaSubMinorVersion="0" MajorVersion="1" MinorVersion="0" SubMinorVersion="0" ProductGuid="B6B08EB8-B16D-4C62-BDA7-3A9698C9B27C" VersionGuid="B6B08EB8-B16D-4C62-BDA7-3A9698C9B27C" xmlns="http://www.genicam.org/GenApi/Version_1_1">
+      <Category Name="Root"/>
+      <String Name="Scan3dOutputMode"><Value>DisparityC</Value></String>
+      <String Name="Scan3dDistanceUnit"><Value>Pixel</Value></String>
+      <Float Name="Scan3dFocalLength"><Value>100</Value></Float>
+      <Float Name="Scan3dBaseline"><Value>0.1</Value><Unit>m</Unit></Float>)";
+    const std::string calibration = R"(<Float Name="Scan3dCoordinateScale"><Value>0.5</Value></Float><Float Name="Scan3dCoordinateOffset"><Value>0</Value></Float>)";
+    const std::string noCSelector = R"(<Enumeration Name="Scan3dCoordinateSelector"><ImposedAccessMode>RO</ImposedAccessMode><EnumEntry Name="CoordinateA"><Value>0</Value></EnumEntry><Value>0</Value></Enumeration>)";
+    const std::string missingInvalid = R"(<Boolean Name="Scan3dInvalidDataFlag"><Value>1</Value></Boolean>)";
+    const std::string onlyScale = R"(<Float Name="Scan3dCoordinateScale"><Value>0.5</Value></Float>)";
+    const std::string onlyOffset = R"(<Float Name="Scan3dCoordinateOffset"><Value>0</Value></Float>)";
+    for (const auto& extra : {std::string{}, onlyScale, onlyOffset, calibration + noCSelector,
+                             calibration + missingInvalid}) {
+      onegen::NodeMap nodes;
+      onegen::load_string_nodemap(nodes, (xml + extra + "</RegisterDescription>").c_str());
+      auto input = disparity;
+      input.parts = {scalarPart(0x012000bf, 5, {0, 20, 20, 40})};
+      input.scan3d_geometry = onegen::read_scan3d_geometry(nodes, "");
+      assert(input.scan3d_geometry && !input.scan3d_geometry->calibrated_axes[2]);
+      const auto converted = convertOwned(reportFixture(input), localSource);
+      assert(converted.frame && converted.anomalies.count(OneGenAnomaly::InvalidCalibration) == 1U);
+      const auto& range = converted.frame->ranges().front().payload;
+      assert(range.rangeField.domain == MeasurementValueDomain::Native && range.rangeField.displayName == "Disparity (native)");
+      assert(range.lengthUnit == GraphicsLengthUnit::Unspecified && range.usesPixelGridXY());
+      assert(physicalValue(*converted.frame, range.z, 0, 0) == 0.0);
+      assert(physicalValue(*converted.frame, range.z, 1, 0) == 20.0);
+      const auto& original = sourceComponent(*converted.frame, 0);
+      assert(bytesEqual(original.payload.partBytes.front(), input.parts.front().payload));
+      const auto& attrs = original.descriptor.capture.attributes;
+      assert(attrs.find("GenICam.Scan3dOutputMode")->text == "DisparityC");
+      assert(attrs.find("GenICam.Scan3dDistanceUnit")->text == "Pixel");
+      assert(attrs.find("GenICam.Scan3dBaseline")->real == 0.1);
+      assert(attrs.find("GenICam.Scan3dBaseline")->unit == "m");
+      assert(attrs.find("GenICam.Scan3dFocalLength")->real == 100.0);
+      const auto* scale = attrs.find("GenICam.Scan3dCoordinateC.Scale");
+      const auto* offset = attrs.find("GenICam.Scan3dCoordinateC.Offset");
+      if (extra == onlyScale || extra == calibration + missingInvalid)
+        assert(scale && scale->real == 0.5);
+      else assert(!scale);
+      if (extra == onlyOffset || extra == calibration + missingInvalid)
+        assert(offset && offset->real == 0.0);
+      else assert(!offset);
+      assert(!attrs.find("GenICam.Scan3dCoordinateC.InvalidValue"));
+    }
   }
 
   onegen::Frame spherical;
