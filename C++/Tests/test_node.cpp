@@ -563,9 +563,10 @@ int main(int argc, char** argv) try {
   auto nativeGeometryMap = geometryMap("UncalibratedC", "");
   assert(onegen::read_scan3d_geometry(*nativeGeometryMap, "")->output_mode == "UncalibratedC");
   auto disparityMap = geometryMap("DisparityC", "",
-      R"(<Float Name="Scan3dFocalLength"><Value>12</Value></Float><Float Name="Scan3dBaseline"><Value>80</Value></Float>)");
+      R"(<Float Name="Scan3dFocalLength"><Value>12</Value></Float><Float Name="Scan3dBaseline"><Value>80</Value><Unit>mm</Unit></Float>)");
   const auto disparityGeometry = onegen::read_scan3d_geometry(*disparityMap, "");
-  assert(disparityGeometry && disparityGeometry->focal_length == 12 && disparityGeometry->baseline == 80);
+  assert(disparityGeometry && disparityGeometry->focal_length == 12 && disparityGeometry->baseline == 80
+      && disparityGeometry->baseline_unit == "mm");
   assert(disparityGeometry->calibrated_axes[2]);
   auto rectifiedAcMap = geometryMap("RectifiedAC", xyzSelector);
   const auto rectifiedAcGeometry = onegen::read_scan3d_geometry(*rectifiedAcMap, "");
@@ -593,7 +594,8 @@ int main(int argc, char** argv) try {
   assert(chunkGeometry->distance_unit == "Millimeter" && chunkGeometry->output_mode == "CalibratedC");
   auto stereoBaseline = *disparityGeometry;
   const auto stereoChunk = onegen::read_scan3d_geometry(chunkNodes, "Chunk", &stereoBaseline);
-  assert(stereoChunk && stereoChunk->focal_length == 12 && stereoChunk->baseline == 80);
+  assert(stereoChunk && stereoChunk->focal_length == 12 && stereoChunk->baseline == 80
+      && stereoChunk->baseline_unit == "mm");
   assert(stereoChunk->scale[2] == 2);
   baseline.output_mode = "RectifiedC";
   assert(!onegen::read_scan3d_geometry(chunkNodes, "Chunk", &baseline));

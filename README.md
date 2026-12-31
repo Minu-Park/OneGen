@@ -252,8 +252,7 @@ Playground derives the points from this Range and omits invalid ones. Separate
 A/B/C planes must have unique matching source/region IDs, dimensions and namespace.
 Auxiliary fields must match the selected range source/region. UncalibratedC is a
 native scalar preview with unspecified physical XY, not calibrated geometry.
-DisparityC reconstructs Z as baseline*focal/disparity when those nodes exist;
-principal-point projection is applied when U/V are present. RectifiedAC uses the
+DisparityC reconstructs Z as baseline*focal/disparity only from reported pixel disparities and usable stereo parameters. The baseline uses its declared length unit, or the SFNC metre convention for the standard node when no unit label is reported; derived depth and optional Cartesian X/Y are in millimetres, independent of the input disparity unit. Principal-point projection is applied when U/V are present. The original bytes and input Scan3d mode, unit, coordinate C scale/offset, and available stereo values remain capture facts (`GenICam.Scan3d*` attributes), not the derived Range calibration. A missing/unsupported disparity conversion or unsupported scalar coordinate mode stays a native scalar preview; unsupported multiaxis geometry stays original-only. RectifiedAC uses the
 same A/C samples and uniform B row reconstruction as CalibratedAC. Spherical and
 Cylindrical ABC/AC/RectifiedC samples are converted to Cartesian using radians after
 scale/offset. Without a known `Scan3dDistanceUnit` the length unit stays unspecified. Meter and inch distance units convert physical axes to millimetres
@@ -265,9 +264,7 @@ in the byte order of the host, and the source component and what refers to it ha
 attribute `byteOrderAssumed` (true). "Incomplete and assumed samples" of the Plugin SDK
 guide defines it, like `incomplete`, for all plugins and consumers. Packed formats have a fixed byte order, whatever
 the producer reports.
-Known encoder-dependent Linescan modes, Scan3d transform matrices, GenDC containers,
-multiple simultaneous range presentations and per-part calibration selector contexts
-are not implemented. They require their own metadata and presentation contracts;
+Known encoder-dependent Linescan modes are retained without inventing a physical Y coordinate from the row index; scalar parts may be previewed in their native domain and multiaxis parts remain original-only. Scan3d transform matrices, GenDC containers, multiple simultaneous range presentations and per-part calibration selector contexts are not implemented. They require their own metadata and presentation contracts;
 no vendor-specific acquisition bypass or invented physical calibration is used.
 
 OneGen intentionally does not emulate frame-grabber applet loaders, GoPxL REST/GDP,

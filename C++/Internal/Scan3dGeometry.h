@@ -42,11 +42,17 @@ inline std::optional<Frame::Scan3dGeometry> read_scan3d_geometry(
   };
   optional_float("Scan3dFocalLength", geometry.focal_length);
   optional_float("Scan3dBaseline", geometry.baseline);
+  if (std::isfinite(geometry.baseline)) {
+    try { geometry.baseline_unit = features.find(named("Scan3dBaseline")).unit(); } catch (...) {}
+  }
   optional_float("Scan3dPrincipalPointU", geometry.principal_u);
   optional_float("Scan3dPrincipalPointV", geometry.principal_v);
   if (baseline) {
     if (!std::isfinite(geometry.focal_length)) geometry.focal_length = baseline->focal_length;
-    if (!std::isfinite(geometry.baseline)) geometry.baseline = baseline->baseline;
+    if (!std::isfinite(geometry.baseline)) {
+      geometry.baseline = baseline->baseline;
+      geometry.baseline_unit = baseline->baseline_unit;
+    }
     if (!std::isfinite(geometry.principal_u)) geometry.principal_u = baseline->principal_u;
     if (!std::isfinite(geometry.principal_v)) geometry.principal_v = baseline->principal_v;
   }

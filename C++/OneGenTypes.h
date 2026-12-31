@@ -144,6 +144,8 @@ struct Frame {
     double baseline = std::numeric_limits<double>::quiet_NaN();
     double principal_u = std::numeric_limits<double>::quiet_NaN();
     double principal_v = std::numeric_limits<double>::quiet_NaN();
+    /** Explicit Float-node unit of Scan3dBaseline; absent means its SFNC-defined metre unit. */
+    std::string baseline_unit;
   };
   /** SFNC component identity copied before acquisition; duplicate IDs remain ambiguous. */
   struct ComponentIdentity { std::uint64_t id = 0; std::string name; };

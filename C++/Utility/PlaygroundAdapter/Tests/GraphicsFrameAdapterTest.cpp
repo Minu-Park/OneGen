@@ -2613,6 +2613,7 @@ void rectifiedAndRangeModes()
     const auto unsupported = convertOwned(reportFixture(rectifiedFrame), localSource);
     assert(unsupported.frame && unsupported.frame->hasRangeFrame());
     assert(unsupported.anomalies.count(OneGenAnomaly::UnsupportedGeometry) == 1U);
+    assert(unsupported.frame->ranges().front().payload.rangeField.domain == MeasurementValueDomain::Native);
   }
   rectifiedFrame.scan3d_geometry->coordinate_system = "Cartesian";
   rectifiedFrame.scan3d_geometry->output_mode = "DisparityC";
@@ -2717,10 +2718,10 @@ void rectifiedAndRangeModes()
   disparity.parts = {scalarPart(0x012000bf, 5, {2, 4, 2, 4})};
   disparity.scan3d_geometry.emplace();
   disparity.scan3d_geometry->output_mode = "DisparityC";
-  disparity.scan3d_geometry->distance_unit = "Millimeter";
+  disparity.scan3d_geometry->distance_unit = "Pixel";
   disparity.scan3d_geometry->scale = {1, 1, 1};
   disparity.scan3d_geometry->focal_length = 10;
-  disparity.scan3d_geometry->baseline = 5;
+  disparity.scan3d_geometry->baseline = 0.005;
   const auto disparityScene = convertOwned(reportFixture(disparity), localSource);
   assert(disparityScene.frame && disparityScene.frame->hasRangeFrame());
   assert(physicalValue(*disparityScene.frame, disparityScene.frame->ranges().front().payload.z, 0, 0) == 25.0);
@@ -2764,6 +2765,60 @@ void rectifiedAndRangeModes()
     assert(!physical(*zeroDisparity.frame, range.x, 1, 0).has_value());
     assert(!physical(*zeroDisparity.frame, range.y, 1, 0).has_value());
     assert(physicalValue(*zeroDisparity.frame, range.z, 0, 1) == 12.5);
+  }
+
+  // SFNC: stored 20 at scale 0.5 is 10 pixels; f=100 pixels and b=0.1 m -> 1000 mm.
+  {
+    auto standard = disparity;
+    standard.parts = {scalarPart(0x012000bf, 5, {20, 40, 20, 40})};
+    standard.scan3d_geometry->scale[2] = 0.5;
+    standard.scan3d_geometry->focal_length = 100;
+    standard.scan3d_geometry->baseline = 0.1;
+    const auto converted = convertOwned(reportFixture(standard), localSource);
+    assert(converted.frame && converted.anomalies.total() == 0U);
+    const auto& range = converted.frame->ranges().front().payload;
+    const auto& original = sourceComponent(*converted.frame, 0);
+    assert(range.lengthUnit == GraphicsLengthUnit::Millimeter);
+    assert(range.rangeField.displayName == "Depth");
+    assert(range.rangeField.domain == MeasurementValueDomain::Calibrated);
+    assert(physicalValue(*converted.frame, range.z, 0, 0) == 1000.0);
+    assert(physicalValue(*converted.frame, range.z, 1, 0) == 500.0);
+    assert(physicalValue(*converted.frame, range.x, 1, 0) == 5.0);
+    assert(bytesEqual(original.payload.partBytes.front(), standard.parts.front().payload));
+    const auto* unit = original.descriptor.capture.attributes.find("GenICam.Scan3dDistanceUnit");
+    const auto* baseline = original.descriptor.capture.attributes.find("GenICam.Scan3dBaseline");
+    assert(unit && unit->text == "Pixel" && baseline && baseline->real == 0.1);
+    for (const auto* mode : {"DisparityC", "RectifiedC_Linescan", "DisparityC_Linescan"}) {
+      auto unsupported = standard;
+      unsupported.scan3d_geometry->output_mode = mode;
+      if (std::string_view(mode) == "DisparityC")
+        unsupported.scan3d_geometry->focal_length = std::numeric_limits<double>::quiet_NaN();
+      const auto fallback = convertOwned(reportFixture(unsupported), localSource);
+      assert(fallback.frame && fallback.anomalies.total() > 0U);
+      const auto& native = fallback.frame->ranges().front().payload;
+      assert(native.rangeField.domain == MeasurementValueDomain::Native);
+      assert(native.lengthUnit == GraphicsLengthUnit::Unspecified && native.usesPixelGridXY());
+      assert(physicalValue(*fallback.frame, native.z, 0, 0) == 20.0);
+      assert(bytesEqual(sourceComponent(*fallback.frame, 0).payload.partBytes.front(), unsupported.parts.front().payload));
+    }
+    // A producer's explicit baseline node unit, not a disparity length alias.
+    standard.scan3d_geometry->baseline = 100;
+    standard.scan3d_geometry->baseline_unit = "mm";
+    const auto explicitUnit = convertOwned(reportFixture(standard), localSource);
+    assert(explicitUnit.frame && explicitUnit.anomalies.total() == 0U);
+    assert(physicalValue(*explicitUnit.frame, explicitUnit.frame->ranges().front().payload.z, 0, 0) == 1000.0);
+    const auto* declared = sourceComponent(*explicitUnit.frame, 0).descriptor.capture.attributes.find("GenICam.Scan3dBaseline");
+    assert(declared && declared->real == 100 && declared->unit == "mm");
+    standard.scan3d_geometry->baseline_unit = "cycles";
+    const auto unknownBaseline = convertOwned(reportFixture(standard), localSource);
+    assert(unknownBaseline.frame && unknownBaseline.anomalies.count(OneGenAnomaly::UnsupportedUnit) == 1U);
+    assert(unknownBaseline.frame->ranges().front().payload.rangeField.domain == MeasurementValueDomain::Native);
+    standard.scan3d_geometry->baseline_unit = "mm";
+    // A unit that is not a disparity pixel cannot truthfully reconstruct depth.
+    standard.scan3d_geometry->distance_unit = "Millimeter";
+    const auto unsupported = convertOwned(reportFixture(standard), localSource);
+    assert(unsupported.frame && unsupported.anomalies.count(OneGenAnomaly::UnsupportedUnit) == 1U);
+    assert(unsupported.frame->ranges().front().payload.rangeField.domain == MeasurementValueDomain::Native);
   }
 
   onegen::Frame spherical;
@@ -2940,6 +2995,15 @@ void rectifiedAndRangeModes()
       assert(refused.frame && !refused.frame->hasRangeFrame());
       assert(refused.anomalies.count(OneGenAnomaly::InvalidCalibration) == 1U);
     }
+  }
+  // Encoder-dependent line scan has no reported per-row encoder positions.
+  {
+    auto lineScan = packedAc;
+    lineScan.scan3d_geometry->output_mode = "CalibratedAC_Linescan";
+    const auto unsupported = convertOwned(reportFixture(lineScan), localSource);
+    assert(unsupported.frame && unsupported.anomalies.count(OneGenAnomaly::UnsupportedGeometry) == 1U);
+    assert(!unsupported.frame->hasRangeFrame());
+    assert(bytesEqual(sourceComponent(*unsupported.frame, 0).payload.partBytes.front(), lineScan.parts.front().payload));
   }
   packedAc.scan3d_geometry->scale = {0, 1, 1};
   {
@@ -3842,9 +3906,9 @@ void addedCases()
     disparitySource.payload.assign(8, 0);
     disparitySource.scan3d_geometry.emplace();
     disparitySource.scan3d_geometry->output_mode = "DisparityC";
-    disparitySource.scan3d_geometry->distance_unit = "Millimeter";
+    disparitySource.scan3d_geometry->distance_unit = "Pixel";
     disparitySource.scan3d_geometry->focal_length = 10;
-    disparitySource.scan3d_geometry->baseline = 5;
+    disparitySource.scan3d_geometry->baseline = 0.005;
     disparitySource = reportFixture(disparitySource);
     assert(!oneGenNeedsOnlyItsBytes(disparitySource, disparitySource.payload));
 
