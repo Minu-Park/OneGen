@@ -747,23 +747,31 @@ private:
     m_result.rejection += detail.str();
   }
 
+  // Resource identity does not depend on a frame's changing AOI geometry. The
+  // viewer group, in contrast, means the same grid and therefore includes it.
+  [[nodiscard]] std::string identityOf(const std::size_t index) const
+  {
+    const auto& facts = m_parts[index].reported;
+    if (!facts.source_id) return "part." + std::to_string(index);
+    return std::to_string(*facts.source_id) + ":"
+        + (facts.region_id ? std::to_string(*facts.region_id) : "unreported");
+  }
   [[nodiscard]] std::string groupOf(const std::size_t index) const
   {
-    const auto& part = m_parts[index];
     if (!m_isMultipart) return {};
+    const auto& part = m_parts[index];
     // An isolated part still has a stable local resource identity, not a claimed shared grid.
     if (!hasGridIdentity(part)) return "part." + std::to_string(index);
     const auto& facts = part.reported;
-    std::string group = std::to_string(*facts.source_id) + ":"
-        + (facts.region_id ? std::to_string(*facts.region_id) : "unreported");
+    std::string group = identityOf(index);
     if (facts.x_offset || facts.y_offset)
       group += ":x" + (facts.x_offset ? std::to_string(*facts.x_offset) : "unreported")
           + ":y" + (facts.y_offset ? std::to_string(*facts.y_offset) : "unreported");
-    return group;
+    return group + ":w" + std::to_string(part.width) + ":h" + std::to_string(part.height);
   }
   [[nodiscard]] std::string idOf(const char* const kind, const std::size_t index) const
   {
-    return m_isMultipart ? std::string(kind) + "." + groupOf(index) + "." + std::to_string(index) : std::string(kind);
+    return m_isMultipart ? std::string(kind) + "." + identityOf(index) + "." + std::to_string(index) : std::string(kind);
   }
   [[nodiscard]] GraphicsChannelRef channelOf(const Axis& axis) const { return m_sources[axis.part]->channel(axis.channel); }
 

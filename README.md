@@ -142,7 +142,8 @@ reported region ID (GenTL 1.6 defines a region as having one offset/size) or, wh
 unreported, equal reported X and Y AOI offsets. Reported offsets must agree when present; asymmetric
 offset reports are not silently matched. Unknown source or region does not stand for numeric zero.
 Without sufficient identity evidence, data remains independent; no single-source fallback is inferred
-just because all tags are absent. Source metadata retains the reports themselves.
+just because all tags are absent. Viewer group IDs include grid dimensions, unlike resource IDs
+which remain independent of changing AOI geometry. Source metadata retains the reports themselves.
 SFNC coordinate scale, offset, invalid-value, and distance-unit features are snapshotted before
 acquisition; missing calibration is never guessed into physical units, so the data is
 published as an uncalibrated pixel grid or as raw bytes and the anomaly is counted.
