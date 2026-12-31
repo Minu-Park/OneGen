@@ -229,7 +229,8 @@ contains additional bytes. Planar images retain every declared plane position, i
 A wholly empty multipart sibling retains its original ordinal and reported descriptor in `Frame::parts`;
 when other siblings make the frame publishable, the adapter records its actual reported GenTL facts as
 a frame attribute `GenTL.BUFFER_PART_INFO.missing.<index>` (semicolon-separated decimal fields; unreported
-fields omitted). No separate entirely empty GF source component or sample is fabricated. If the frame
+fields omitted). Its `retainedBytes=0` is the safe readable span, distinct from the
+optional producer-reported `DATA_SIZE`. No separate entirely empty GF source component or sample is fabricated. If the frame
 attribute count limit is reached, `GenTL.missingPartDescriptorsOmitted` counts further descriptors. An incomplete buffer keeps its declared height instead of shrinking to the complete rows, so the lost tail is invalid and counted as missing bytes. The declared height also stays when samples that share bytes follow each other across the rows and all of them arrived: a producer that divides their bytes by whole bytes for each row reports fewer rows than it delivered. A missing storage
 pointer is an SDK failure and still fails the acquisition. Chunk-only and other non-image payloads retain
 their raw bytes but are not interpreted as images by the graphics adapter.

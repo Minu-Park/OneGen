@@ -3192,6 +3192,7 @@ void anomaliesAndShortBuffers()
     auto truncated = good; truncated.payload = {9, 9, 9};
     auto unknown = good; unknown.data_format = 0x01100999; unknown.stride = 4; unknown.payload.assign(8, 7);
     auto absent = good; absent.payload.clear(); absent.source_id = 7; absent.purpose_id = 9;
+    absent.reported_layout.part_data_size = 4U;
     parts.parts = {good, truncated, unknown, absent};
     const auto fitted = convertOwned(reportFixture(parts), localSource);
     assert(fitted.frame && fitted.frame->images().size() == 2
@@ -3200,11 +3201,22 @@ void anomaliesAndShortBuffers()
     assert(fitted.rejection.find("part=3 ") != std::string::npos);
     const auto* missing = fitted.frame->metadata().attributes.find("GenTL.BUFFER_PART_INFO.missing.3");
     assert(missing && missing->type == GraphicsAttributeType::Text
-        && missing->text.find("receivedBytes=0") != std::string::npos
+        && missing->text.find("retainedBytes=0") != std::string::npos
+        && missing->text.find("DATA_SIZE=4") != std::string::npos
         && missing->text.find("SOURCE_ID=7") != std::string::npos
         && missing->text.find("DATA_PURPOSE_ID=9") != std::string::npos
         && missing->text.find("WIDTH=2") != std::string::npos
         && missing->text.find("HEIGHT=2") != std::string::npos);
+    // A declared zero size and unavailable size are retained separately from the safe span.
+    for (const auto size : {std::optional<std::uint64_t>{0U}, std::optional<std::uint64_t>{}}) {
+      auto different = reportFixture(parts);
+      different.parts[3].reported_layout.part_data_size = size;
+      const auto converted = convertOwned(different, localSource);
+      assert(converted.frame);
+      const auto* descriptor = converted.frame->metadata().attributes.find("GenTL.BUFFER_PART_INFO.missing.3");
+      assert(descriptor && descriptor->text.find("retainedBytes=0") != std::string::npos);
+      assert((descriptor->text.find("DATA_SIZE=0") != std::string::npos) == size.has_value());
+    }
     assert(fitted.rejection.find("part=1 ") == std::string::npos);
     assert(fitted.anomalies.count(OneGenAnomaly::MissingBytes) == 1U);
     assert(fitted.anomalies.count(OneGenAnomaly::UnknownFormat) == 1U);

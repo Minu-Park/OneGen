@@ -78,7 +78,7 @@ inline ImageSpan fitted_image_span(const Frame& frame, std::size_t filled) noexc
 {
   const auto offset = (std::min)(frame.buffer_info.image_offset, filled);
   auto end = frame.buffer_info.image_end
-      ? (std::max)(offset, (std::min)(frame.buffer_info.image_end, filled)) : filled;
+      ? (std::max)(offset, (std::min)(*frame.buffer_info.image_end, filled)) : filled;
   std::size_t bytes = 0;
   bool sized = false;
   if (frame.payload_type != GenTL::PAYLOAD_TYPE_JPEG && frame.stride && frame.height

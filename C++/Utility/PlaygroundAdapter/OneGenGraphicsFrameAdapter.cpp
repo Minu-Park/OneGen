@@ -737,10 +737,11 @@ private:
     }
     const auto& facts = m_parts[index].reported;
     std::ostringstream descriptor;
-    descriptor << "receivedBytes=0";
+    descriptor << "retainedBytes=0";
     const auto append = [&](const char* name, const std::optional<std::uint64_t>& value) {
       if (value) descriptor << ';' << name << '=' << *value;
     };
+    append("DATA_SIZE", facts.part_data_size);
     append("DATA_TYPE", facts.part_type);
     append("DATA_FORMAT", facts.format);
     append("DATA_FORMAT_NAMESPACE", facts.format_namespace);

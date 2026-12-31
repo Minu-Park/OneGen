@@ -1590,7 +1590,7 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
                   static_cast<std::size_t>(chunks[index].ChunkLength));
             const auto end = start == f.buffer_info.image_offset ? start + chunks[index].ChunkLength : start;
             auto& image_end = f.buffer_info.image_end;
-            image_end = image_end ? (std::min)(image_end, end) : end;
+            image_end = image_end ? (std::min)(*image_end, end) : end;
           }
           for (std::size_t index = 0; extraction != PinnedExtraction::InPlace && index < chunk_count; ++index) {
             const auto& chunk = chunks[index];
@@ -1665,7 +1665,8 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
         auto& facts = part.reported_layout;
         const auto* part_base = reinterpret_cast<const std::uint8_t*>(
             static_cast<uintptr_t>(info(GenTL::BUFFER_PART_INFO_BASE)));
-        const auto part_size = static_cast<std::size_t>(info(GenTL::BUFFER_PART_INFO_DATA_SIZE));
+        facts.part_data_size = reportedPart(GenTL::BUFFER_PART_INFO_DATA_SIZE);
+        const auto part_size = static_cast<std::size_t>(facts.part_data_size.value_or(0));
         facts.width = reportedPart(GenTL::BUFFER_PART_INFO_WIDTH);
         facts.part_type = reportedPart(GenTL::BUFFER_PART_INFO_DATA_TYPE);
         facts.format = reportedPart(GenTL::BUFFER_PART_INFO_DATA_FORMAT);
@@ -1723,7 +1724,7 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
   // Only a known end of the image tells whether all declared rows are there: the bytes of chunks and the padding
   // of rows would otherwise pass for further rows.
   const auto image_offset = f.buffer_info.image_offset;
-  const auto image_end = f.buffer_info.image_end ? (std::min)(f.buffer_info.image_end, filled)
+  const auto image_end = f.buffer_info.image_end ? (std::min)(*f.buffer_info.image_end, filled)
       : f.buffer_info.contains_chunk_data ? std::size_t{0} : filled;
   if (!padding && !f.buffer_info.incomplete && f.height < declared_height && image_end > image_offset
       && rounded_delivered_height(f.pixel_format, f.width, declared_height, f.height, image_end - image_offset))
@@ -1770,7 +1771,7 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
     // image end they settle on bounds the evidence as well: bytes past it may be metadata that
     // the filled count alone cannot tell apart from image rows.
     const auto earliest_image_end = f.buffer_info.image_end;
-    const auto limit = earliest_image_end ? (std::min)(earliest_image_end, filled) : filled;
+    const auto limit = earliest_image_end ? (std::min)(*earliest_image_end, filled) : filled;
     const bool fits_delivered = declared_known && offset <= limit
         && declared_bytes <= limit - offset;
     const bool described = !declared_overflow && image_descriptor_bytes && offset <= limit

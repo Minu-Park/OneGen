@@ -78,7 +78,7 @@ struct FakeBuffer {
   };
   struct Part {
     std::size_t offset = 0;
-    std::size_t size = 0;
+    std::optional<std::size_t> size = 0;
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     std::uint32_t delivered_height = 0;
@@ -308,7 +308,7 @@ GenTL::GC_ERROR GC_CALLTYPE fake_get_part_info(GenTL::DS_HANDLE, GenTL::BUFFER_H
           g_state->buffer.transport.data() + part.offset);
       return give_value(type, value, size, GenTL::INFO_DATATYPE_PTR, &address, sizeof(address));
     }
-    case GenTL::BUFFER_PART_INFO_DATA_SIZE: return put_size(part.size);
+    case GenTL::BUFFER_PART_INFO_DATA_SIZE: return part.size ? put_size(*part.size) : GenTL::GC_ERR_NOT_AVAILABLE;
     case GenTL::BUFFER_PART_INFO_WIDTH: return put_size(part.width);
     case GenTL::BUFFER_PART_INFO_HEIGHT: return put_size(part.height);
     case GenTL::BUFFER_PART_INFO_DELIVERED_IMAGEHEIGHT: return put_size(part.delivered_height);
@@ -383,6 +383,7 @@ bool same_buffer_info(const onegen::Frame::BufferInfo& left,
       && left.data_size == right.data_size && left.image_offset == right.image_offset
       && left.size_filled_present == right.size_filled_present
       && left.data_size_present == right.data_size_present
+      && left.image_end == right.image_end
       && left.y_padding == right.y_padding
       && left.delivered_image_height == right.delivered_image_height
       && left.incomplete == right.incomplete && left.image_present == right.image_present
@@ -1193,6 +1194,7 @@ void incomplete_multipart_preserves_missing_ordinal() {
   assert(fixture.state.queue_count == 1 && owned.parts.size() == 3);
   assert(owned.parts[0].payload.empty() && owned.parts[2].payload.empty());
   assert(owned.parts[0].reported_layout.purpose_id == 7 && owned.parts[2].reported_layout.purpose_id == 9);
+  assert(owned.parts[0].reported_layout.part_data_size == 4 && owned.parts[2].reported_layout.part_data_size == 4);
   assert(owned.parts[1].payload == std::vector<std::uint8_t>(input.transport.begin(), input.transport.begin() + 4));
   reset_fake(fixture, input);
   onegen::Frame scratch;
@@ -1203,6 +1205,16 @@ void incomplete_multipart_preserves_missing_ordinal() {
         assert(buffer.parts()[1].size == 4 && buffer.parts()[2].size == 0);
         assert(buffer.metadata().parts[0].reported_layout.purpose_id == 7);
       });
+  assert(fixture.state.queue_count == 1);
+
+  // A reported zero, no report and a positive report clipped to no readable bytes all differ.
+  input.parts[0].size = 0;
+  input.parts[2].size.reset();
+  reset_fake(fixture,input);
+  const auto report = onegen::detail::grab_owned(fixture.context,100);
+  assert(report.parts[0].reported_layout.part_data_size == 0);
+  assert(!report.parts[2].reported_layout.part_data_size);
+  assert(report.parts[0].payload.empty() && report.parts[2].payload.empty());
   assert(fixture.state.queue_count == 1);
 }
 
@@ -1844,6 +1856,23 @@ void missing_image_present_resolution() {
     onegen::detail::with_pinned_buffer(fixture.context, 100, onegen::detail::PinnedExtraction::InPlace,
         scratch, [&](onegen::detail::PinnedBuffer& buffer) {
           assert(onegen::single_payload(buffer.metadata(), buffer.transport()).size() == 4U);
+        });
+    assert(fixture.state.queue_count == 1);
+  }
+  {
+    // A zero-length image descriptor at transport offset zero remains a real boundary
+    // even when a following chunk starts at that same offset.
+    auto input = chunk_input();
+    input.incomplete = true; input.image_present = true; input.contains_chunk_data = true;
+    input.chunks = {{0,0,0},{17,0,10}};
+    check(input,false,true,0);
+    reset_fake(fixture,input);
+    onegen::Frame scratch;
+    onegen::detail::with_pinned_buffer(fixture.context,100,onegen::detail::PinnedExtraction::InPlace,
+        scratch, [&](onegen::detail::PinnedBuffer& buffer) {
+          assert(buffer.metadata().buffer_info.image_end.has_value() && *buffer.metadata().buffer_info.image_end == 0);
+          assert(buffer.metadata().chunks.empty() && buffer.transport().size()==10);
+          assert(onegen::single_payload(buffer.metadata(), buffer.transport()).empty());
         });
     assert(fixture.state.queue_count == 1);
   }

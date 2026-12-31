@@ -114,8 +114,8 @@ struct Frame {
     std::size_t image_offset = 0;
     std::size_t y_padding = 0;
     std::uint32_t delivered_image_height = 0;
-    /** Transport offset at which a chunk descriptor ends the image; zero when none does. */
-    std::size_t image_end = 0;
+    /** Transport offset at which a chunk descriptor ends the image, zero is a real boundary. */
+    std::optional<std::size_t> image_end;
     bool incomplete = false;
     /** Reported image presence; a missing producer answer is settled by acquisition from the delivered bytes. */
     bool image_present = false;
@@ -157,6 +157,8 @@ struct Frame {
     std::optional<std::uint64_t> x_offset, y_offset, x_padding, y_padding;
     std::optional<std::uint64_t> format, format_namespace, pixel_endianness;
     std::optional<std::uint64_t> part_type, source_id, region_id, purpose_id;
+    /** Producer-reported PART_INFO_DATA_SIZE, separate from the safely retained span. */
+    std::optional<std::uint64_t> part_data_size;
     bool operator==(const ReportedLayout&) const = default;
   };
   struct Part {
