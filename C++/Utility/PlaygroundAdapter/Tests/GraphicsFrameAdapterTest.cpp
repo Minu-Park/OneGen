@@ -2916,6 +2916,31 @@ void rectifiedAndRangeModes()
     for (const int row : {0, 1}) assert(physicalValue(*still.frame, range.y, 0, row) == 5.0);
     assert(physicalValue(*still.frame, range.x, 0, 1) == 3.0);
   }
+  {
+    auto polar = packedAc;
+    polar.scan3d_geometry->coordinate_system = "Cylindrical";
+    const auto still = convertOwned(reportFixture(polar), localSource);
+    assert(still.frame && still.frame->hasRangeFrame() && still.anomalies.total() == 0U);
+    const auto& range = still.frame->ranges().front().payload;
+    for (const int row : {0, 1}) assert(physicalValue(*still.frame, range.y, 0, row) == 5.0);
+    assert(physicalValue(*still.frame, range.x, 0, 0) == static_cast<float>(2.0 * std::cos(1.0)));
+    assert(physicalValue(*still.frame, range.z, 0, 0) == static_cast<float>(2.0 * std::sin(1.0)));
+
+    polar.scan3d_geometry->coordinate_system = "Spherical";
+    const auto sphere = convertOwned(reportFixture(polar), localSource);
+    assert(sphere.frame && sphere.frame->hasRangeFrame() && sphere.anomalies.total() == 0U);
+    assert(physicalValue(*sphere.frame, sphere.frame->ranges().front().payload.z, 0, 0)
+        == static_cast<float>(2.0 * std::cos(5.0)));
+
+    // The samples of A and C still need a scale.
+    for (const std::size_t axis : {0U, 2U}) {
+      auto unscaled = polar;
+      unscaled.scan3d_geometry->scale[axis] = 0.0;
+      const auto refused = convertOwned(reportFixture(unscaled), localSource);
+      assert(refused.frame && !refused.frame->hasRangeFrame());
+      assert(refused.anomalies.count(OneGenAnomaly::InvalidCalibration) == 1U);
+    }
+  }
   packedAc.scan3d_geometry->scale = {0, 1, 1};
   {
     const auto unscaled = convertOwned(reportFixture(packedAc), localSource);

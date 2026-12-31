@@ -327,8 +327,10 @@ struct RangePlan
     return axes[0] || isSpherical || isCylindrical
         || (isDisparity && std::isfinite(geometry->principal_u) && std::isfinite(geometry->principal_v));
   }
-  /** Rows of A and C without B: B is a linear function of the row. */
-  [[nodiscard]] bool hasRowAxis() const noexcept { return axes[0] && !axes[1] && !isComputed(); }
+  /** A and C without samples of B: B is a linear function of the row. */
+  [[nodiscard]] bool isProfile() const noexcept { return axes[0] && !axes[1]; }
+  /** The Range needs a field with the numbers of the rows. Calculated coordinates already contain them. */
+  [[nodiscard]] bool hasRowAxis() const noexcept { return isProfile() && !isComputed(); }
 };
 
 [[nodiscard]] std::string lower(std::string value)
@@ -391,11 +393,11 @@ struct RangePlan
 
   bool isCalibrated = true;
   // SFNC CalibratedC guarantees calibrated C only, even if A/B nodes exist.
-  // A scale of 0 would give every sample the same value, so it is no calibration. Only rows without samples can have it:
-  // the device did not move between them.
+  // A scale of 0 would give every sample the same value, so it is no calibration. Only the rows of a profile can have it,
+  // because the device can stand still between them.
   for (std::size_t axis = isScalar && !plan.isRectified ? 2U : 0U; axis < 3U; ++axis)
     isCalibrated = isCalibrated && geometry.calibrated_axes[axis] && std::isfinite(geometry.scale[axis])
-        && (geometry.scale[axis] != 0.0 || (axis == 1U && plan.hasRowAxis())) && std::isfinite(geometry.offset[axis]);
+        && (geometry.scale[axis] != 0.0 || (axis == 1U && plan.isProfile())) && std::isfinite(geometry.offset[axis]);
   if (!plan.isNative && !isCalibrated) {
     anomalies.add(Anomaly::InvalidCalibration);
     if (!isScalar) return std::nullopt;
