@@ -137,8 +137,13 @@ The actions `onegen.copy-module-settings` and `onegen.restore-module-settings` s
 GenTL 1.5 multipart buffers are retained without a vendor SDK. The Playground
 adapter assembles standard PFNC range data, including `Coord3D_ABC32f`,
 `Coord3D_C16` and `Coord3D_C32f`, with matching mono intensity and confidence
-parts. SFNC coordinate scale, offset, invalid-value, and distance-unit features
-are snapshotted before
+parts. Multipart assembly requires an actually reported matching source ID and either a matching
+reported region ID (GenTL 1.6 defines a region as having one offset/size) or, when both regions are
+unreported, equal reported X and Y AOI offsets. Reported offsets must agree when present; asymmetric
+offset reports are not silently matched. Unknown source or region does not stand for numeric zero.
+Without sufficient identity evidence, data remains independent; no single-source fallback is inferred
+just because all tags are absent. Source metadata retains the reports themselves.
+SFNC coordinate scale, offset, invalid-value, and distance-unit features are snapshotted before
 acquisition; missing calibration is never guessed into physical units, so the data is
 published as an uncalibrated pixel grid or as raw bytes and the anomaly is counted.
 
@@ -249,8 +254,8 @@ them at their defaults.
 CalibratedAC takes B from the row number and the declared row scale and offset.
 ABC data keeps explicit XYZ for both CalibratedABC_Grid and CalibratedABC_PointCloud;
 Playground derives the points from this Range and omits invalid ones. Separate
-A/B/C planes must have unique matching source/region IDs, dimensions and namespace.
-Auxiliary fields must match the selected range source/region. UncalibratedC is a
+A/B/C planes must be unique within the reported source/region or source/AOI grid, with matching dimensions and namespace.
+Auxiliary fields require the same reported grid evidence. UncalibratedC is a
 native scalar preview with unspecified physical XY, not calibrated geometry.
 DisparityC reconstructs Z as baseline*focal/disparity when those nodes exist;
 principal-point projection is applied when U/V are present. RectifiedAC uses the
