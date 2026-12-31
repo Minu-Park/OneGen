@@ -381,6 +381,8 @@ bool same_buffer_info(const onegen::Frame::BufferInfo& left,
                       const onegen::Frame::BufferInfo& right) {
   return left.capacity == right.capacity && left.size_filled == right.size_filled
       && left.data_size == right.data_size && left.image_offset == right.image_offset
+      && left.size_filled_present == right.size_filled_present
+      && left.data_size_present == right.data_size_present
       && left.y_padding == right.y_padding
       && left.delivered_image_height == right.delivered_image_height
       && left.incomplete == right.incomplete && left.image_present == right.image_present
@@ -663,7 +665,7 @@ void owned_parity_parts_and_chunks() {
 
     const auto owned = onegen::detail::grab_owned(fixture.context, 100);
     assert(fixture.state.queue_count == 1);
-    assert(owned.parts.size() == 1);
+    assert(owned.parts.size() == 2 && owned.parts[1].payload.empty());
     assert(owned.payload.empty());
     assert(owned.chunks.empty());
     assert(owned.parts[0].payload
@@ -1175,6 +1177,89 @@ void incomplete_buffer_parity() {
   assert(std::all_of(backing.begin(), backing.end(), [](std::uint8_t b) { return b == guard_byte; }));
 }
 
+void incomplete_multipart_preserves_missing_ordinal() {
+  Fixture fixture;
+  auto input = make_buffer(2, 2, 0, mono8);
+  input.incomplete = true;
+  input.capacity = 12;
+  input.data_size = 12;
+  input.size_filled = 4;
+  input.transport.resize(12, 0xcc);
+  input.parts = {{4, 4, 2, 2, 0, GenTL::PART_DATATYPE_2D_IMAGE, mono8, 4, 0, 0, 7, 0},
+                 {0, 4, 2, 2, 2, GenTL::PART_DATATYPE_2D_IMAGE, mono8, 4, 0, 0, 8, 0},
+                 {8, 4, 2, 2, 0, GenTL::PART_DATATYPE_2D_IMAGE, mono8, 4, 0, 0, 9, 0}};
+  reset_fake(fixture, input);
+  const auto owned = onegen::detail::grab_owned(fixture.context, 100);
+  assert(fixture.state.queue_count == 1 && owned.parts.size() == 3);
+  assert(owned.parts[0].payload.empty() && owned.parts[2].payload.empty());
+  assert(owned.parts[0].reported_layout.purpose_id == 7 && owned.parts[2].reported_layout.purpose_id == 9);
+  assert(owned.parts[1].payload == std::vector<std::uint8_t>(input.transport.begin(), input.transport.begin() + 4));
+  reset_fake(fixture, input);
+  onegen::Frame scratch;
+  onegen::detail::with_pinned_buffer(fixture.context, 100, onegen::detail::PinnedExtraction::InPlace,
+      scratch, [&](onegen::detail::PinnedBuffer& buffer) {
+        assert(buffer.parts().size() == 3);
+        assert(buffer.parts()[0].size == 0 && buffer.parts()[0].base == nullptr);
+        assert(buffer.parts()[1].size == 4 && buffer.parts()[2].size == 0);
+        assert(buffer.metadata().parts[0].reported_layout.purpose_id == 7);
+      });
+  assert(fixture.state.queue_count == 1);
+}
+
+void zero_filled_is_not_expected_size() {
+  Fixture fixture;
+  auto input = make_buffer(4, 4, 0, mono8);
+  input.incomplete = true;
+  input.size_filled = 0;
+  input.data_size = 16;
+  // The backing is still full of old samples. No route may expose those bytes.
+  reset_fake(fixture, input);
+  const auto owned = onegen::detail::grab_owned(fixture.context, 100);
+  assert(owned.payload.empty());
+  assert(owned.buffer_info.size_filled_present && owned.buffer_info.size_filled == 0);
+  assert(owned.buffer_info.data_size_present && owned.buffer_info.data_size == 16);
+  assert(fixture.state.queue_count == 1);
+
+  reset_fake(fixture, input);
+  std::vector<std::uint8_t> destination(16, guard_byte);
+  const auto direct = onegen::detail::acquire_into_or_owned(fixture.context, 100, {destination});
+  assert(direct.status == onegen::detail::DirectStatus::OwnedFallback);
+  assert(direct.frame.payload.empty() && direct.frame.buffer_info.size_filled_present);
+  assert(fixture.state.queue_count == 1);
+  assert(std::all_of(destination.begin(), destination.end(), [](auto b) { return b == guard_byte; }));
+
+  // Fixed acquisition invokes the visitor with an empty span, never its existing full allocation.
+  reset_fake(fixture, input);
+  onegen::Frame scratch;
+  bool visited = false;
+  onegen::detail::with_pinned_buffer(fixture.context, 100, onegen::detail::PinnedExtraction::InPlace,
+      scratch, [&](onegen::detail::PinnedBuffer& buffer) {
+        visited = true;
+        assert(buffer.transport().empty());
+        assert(onegen::single_payload(buffer.metadata(), buffer.transport()).empty());
+        assert(buffer.metadata().buffer_info.size_filled_present);
+      });
+  assert(visited && fixture.state.queue_count == 1);
+
+  // Missing SIZE_FILLED on an incomplete frame is not a known zero, nor is DATA_SIZE proof.
+  reset_fake(fixture, input);
+  BufferInfoOverride unavailable;
+  unavailable.result = GenTL::GC_ERR_NOT_AVAILABLE;
+  fixture.state.buffer_info_overrides[GenTL::BUFFER_INFO_SIZE_FILLED] = unavailable;
+  bool threw = false;
+  try { (void)onegen::detail::grab_owned(fixture.context, 100); }
+  catch (const onegen::Error&) { threw = true; }
+  assert(threw && fixture.state.queue_count == 1);
+
+  // The historical fallback on explicitly complete buffers still works without a count report.
+  input.incomplete = false;
+  reset_fake(fixture, input);
+  fixture.state.buffer_info_overrides[GenTL::BUFFER_INFO_SIZE_FILLED] = unavailable;
+  const auto complete = onegen::detail::grab_owned(fixture.context, 100);
+  assert(!complete.buffer_info.size_filled_present && complete.payload == input.transport);
+  assert(fixture.state.queue_count == 1);
+}
+
 // T15
 onegen::Frame pure_frame(std::uint64_t format, std::uint32_t width, std::uint32_t height,
                          std::size_t stride, std::size_t offset) {
@@ -1607,8 +1692,9 @@ void owned_repairs_descriptors() {
     reset_fake(fixture, std::move(input));
     const auto owned = onegen::detail::grab_owned(fixture.context, 100);
     assert(fixture.state.queue_count == 1);
-    assert(owned.parts.size() == 2);
+    assert(owned.parts.size() == 3);
     assert(owned.parts[1].payload == std::vector<std::uint8_t>(transport.begin() + 8, transport.end()));
+    assert(owned.parts[2].payload.empty() && owned.parts[2].reported_layout.purpose_id == 32);
     assert(owned.buffer_info.repaired == onegen::Frame::BufferInfo::PartClamped);
   }
   {
@@ -1700,7 +1786,7 @@ void missing_image_present_resolution() {
     auto input = chunk_input();
     input.size_filled = 0;
     input.data_size = 0;
-    check(input, true, false, 10);
+    check(input, true, false, 0);
   }
   {
     auto input = chunk_input();
@@ -1749,6 +1835,17 @@ void missing_image_present_resolution() {
     input.chunks.push_back({0, 0, 4});
     input.chunks.push_back({17, 4, 6});
     check(input, true, false, 10);
+    input.incomplete = true;
+    input.image_present = true;
+    check(input, false, true, 4);
+    // Fixed-buffer extraction does not copy the chunk list, but still knows the image boundary.
+    reset_fake(fixture, input);
+    onegen::Frame scratch;
+    onegen::detail::with_pinned_buffer(fixture.context, 100, onegen::detail::PinnedExtraction::InPlace,
+        scratch, [&](onegen::detail::PinnedBuffer& buffer) {
+          assert(onegen::single_payload(buffer.metadata(), buffer.transport()).size() == 4U);
+        });
+    assert(fixture.state.queue_count == 1);
   }
   {
     auto input = chunk_input();
@@ -2166,6 +2263,8 @@ int main(int argc, char** argv) {
   no_buffer_no_requeue();
   stop_while_pinned();
   incomplete_buffer_parity();
+  zero_filled_is_not_expected_size();
+  incomplete_multipart_preserves_missing_ordinal();
   write_frame_pure();
   direct_matches_owned();
   direct_fallbacks_match_owned();

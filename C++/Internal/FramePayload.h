@@ -77,7 +77,8 @@ inline ImageSpan single_image_span(const Frame& frame, const std::uint8_t* base,
 inline ImageSpan fitted_image_span(const Frame& frame, std::size_t filled) noexcept
 {
   const auto offset = (std::min)(frame.buffer_info.image_offset, filled);
-  auto end = filled;
+  auto end = frame.buffer_info.image_end
+      ? (std::max)(offset, (std::min)(frame.buffer_info.image_end, filled)) : filled;
   std::size_t bytes = 0;
   bool sized = false;
   if (frame.payload_type != GenTL::PAYLOAD_TYPE_JPEG && frame.stride && frame.height
@@ -94,20 +95,19 @@ inline ImageSpan fitted_image_span(const Frame& frame, std::size_t filled) noexc
     const auto start = (std::min)(static_cast<std::size_t>((std::min<std::uint64_t>)(chunk.offset, filled)), filled);
     const auto chunk_end = start + (std::min)(chunk.payload.size(), filled - start);
     if (start == offset) {
-      if (!sized && chunk_end < end) end = chunk_end;
-    } else if (start > offset && (!sized || start >= offset + (std::min)(bytes, filled - offset))) {
+      if (chunk_end < end) end = chunk_end;
+    } else if (start > offset) {
       if (start < end) end = start;
     }
   }
   if (sized) {
     // Rows that start inside a byte end before the size that whole bytes for each row give.
-    const auto image_end = frame.buffer_info.image_end;
-    const auto delivered = image_end > offset ? (std::min)(image_end, filled) : filled;
+    const auto delivered = end;
     const auto continuous = continuous_image_bytes(frame.pixel_format, frame.width, frame.height);
     const bool tight = continuous && !frame.buffer_info.incomplete
         && frame.stride == (std::uint64_t{frame.width} * pixel_layout(frame.pixel_format).bits_per_pixel + 7U) / 8U
         && delivered - offset >= continuous && delivered - offset < bytes;
-    end = offset + (std::min)(tight ? static_cast<std::size_t>(continuous) : bytes, filled - offset);
+    end = offset + (std::min)(tight ? static_cast<std::size_t>(continuous) : bytes, delivered - offset);
   }
   return {offset, end};
 }

@@ -1221,8 +1221,9 @@ void grab_owned_visit(void* user, PinnedBuffer& buffer) {
   if (!metadata.parts.empty()) {
     const auto parts = buffer.parts();
     for (std::size_t index = 0; index < parts.size() && index < metadata.parts.size(); ++index)
-      metadata.parts[index].payload.assign(parts[index].base,
-                                           parts[index].base + parts[index].size);
+      if (parts[index].size)
+        metadata.parts[index].payload.assign(parts[index].base,
+                                             parts[index].base + parts[index].size);
   } else {
     const auto transport = buffer.transport();
     copy_single_payload(metadata, transport.data(), transport.size());
@@ -1249,8 +1250,9 @@ void convert_owned(PinnedBuffer& buffer, Frame& frame) {
   if (!metadata.parts.empty()) {
     const auto parts = buffer.parts();
     for (std::size_t index = 0; index < parts.size() && index < metadata.parts.size(); ++index)
-      metadata.parts[index].payload.assign(parts[index].base,
-                                           parts[index].base + parts[index].size);
+      if (parts[index].size)
+        metadata.parts[index].payload.assign(parts[index].base,
+                                             parts[index].base + parts[index].size);
   } else {
     const auto transport = buffer.transport();
     copy_single_payload(metadata, transport.data(), transport.size());
@@ -1387,8 +1389,12 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
   const auto u64 = [&](GenTL::BUFFER_INFO_CMD cmd) { return reported(cmd).value_or(0); };
   auto& layoutFacts = f.reported_layout;
   f.buffer_info.capacity = static_cast<std::size_t>(u64(GenTL::BUFFER_INFO_SIZE));
-  f.buffer_info.size_filled = static_cast<std::size_t>(u64(GenTL::BUFFER_INFO_SIZE_FILLED));
-  f.buffer_info.data_size = static_cast<std::size_t>(u64(GenTL::BUFFER_INFO_DATA_SIZE));
+  const auto reported_filled = reported(GenTL::BUFFER_INFO_SIZE_FILLED);
+  const auto reported_data_size = reported(GenTL::BUFFER_INFO_DATA_SIZE);
+  f.buffer_info.size_filled_present = reported_filled.has_value();
+  f.buffer_info.data_size_present = reported_data_size.has_value();
+  f.buffer_info.size_filled = static_cast<std::size_t>(reported_filled.value_or(0));
+  f.buffer_info.data_size = static_cast<std::size_t>(reported_data_size.value_or(0));
   f.buffer_info.image_offset = static_cast<std::size_t>(u64(GenTL::BUFFER_INFO_IMAGEOFFSET));
   layoutFacts.y_padding = reported(GenTL::BUFFER_INFO_YPADDING);
   layoutFacts.delivered_height = reported(GenTL::BUFFER_INFO_DELIVERED_IMAGEHEIGHT);
@@ -1407,13 +1413,16 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
   auto* base = reinterpret_cast<const std::uint8_t*>(static_cast<uintptr_t>(u64(GenTL::BUFFER_INFO_BASE)));
   const auto capacity = f.buffer_info.capacity;
   size_t filled = f.buffer_info.size_filled;
-  if (filled == 0) filled = f.buffer_info.data_size;
-  // Only a reported delivered count is evidence about delivered bytes; the capacity fallback
-  // below merely names the announced storage.
-  const bool delivered_known = filled != 0;
-  if (filled == 0 && (f.buffer_info.contains_chunk_data || f.buffer_info.incomplete))
+  // SIZE_FILLED is actually delivered bytes, whereas DATA_SIZE names the intended
+  // extent. A successful zero report is authoritative, never a fallback request.
+  // Only on complete buffers may the historical DATA_SIZE/capacity fallback be used.
+  if (!reported_filled && f.buffer_info.incomplete)
+    throw Error("grab: delivered byte count is unavailable for incomplete data");
+  if (!reported_filled) filled = f.buffer_info.data_size;
+  const bool delivered_known = reported_filled.has_value() || filled != 0;
+  if (!reported_filled && filled == 0 && f.buffer_info.contains_chunk_data)
     throw Error("grab: delivered byte count is unavailable for chunk or incomplete data");
-  if (filled == 0) filled = capacity;
+  if (!reported_filled && filled == 0) filled = capacity;
   if (!base && filled) throw Error("grab: buffer payload exceeds announced storage");
   // Announced data beyond the buffer is cut at the buffer end; the bytes that exist are kept.
   if (filled > capacity || u64(GenTL::BUFFER_INFO_DATA_LARGER_THAN_BUFFER)) {
@@ -1638,8 +1647,11 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
     if (context.gentl->DSGetNumBufferParts && context.gentl->DSGetBufferPartInfo
         && context.gentl->DSGetNumBufferParts(context.stream, data.BufferHandle, &part_count)
             == GenTL::GC_ERR_SUCCESS) {
-      if (part_count > filled) {
-        part_count = static_cast<std::uint32_t>((std::min<std::size_t>)(filled, (std::numeric_limits<std::uint32_t>::max)()));
+      // A declared empty sibling still has an ordinal. Bound descriptor enumeration
+      // independently of the delivered count (which can legitimately be zero).
+      constexpr std::uint32_t max_parts = 4096;
+      if (part_count > max_parts) {
+        part_count = max_parts;
         f.buffer_info.repaired |= Frame::BufferInfo::PartsLimited;
       }
       f.parts.reserve(part_count);
@@ -1678,7 +1690,7 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
         const auto padding = static_cast<std::size_t>(facts.x_padding.value_or(0));
         const auto delivered_rows = static_cast<std::uint32_t>(facts.delivered_height.value_or(0));
         part.height = static_cast<std::uint32_t>(facts.height.value_or(0));
-        if (delivered_rows
+        if (delivered_rows && !f.buffer_info.incomplete
             && (padding
                 || !rounded_delivered_height(part.data_format, part.width, part.height, delivered_rows, part_size)))
           part.height = delivered_rows;
@@ -1700,10 +1712,10 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
           readable_size = starts_inside ? filled - (part_address - base_address) : 0U;
           f.buffer_info.repaired |= Frame::BufferInfo::PartClamped;
         }
-        if (readable_size) {
-          f.parts.push_back(std::move(part));
-          part_spans.push_back({part_base, readable_size});
-        }
+        // Keep declared zero-byte parts in order, without retaining an invalid pointer.
+        // They describe missing siblings, not samples that may be read from stale storage.
+        f.parts.push_back(std::move(part));
+        part_spans.push_back({readable_size ? part_base : nullptr, readable_size});
       }
     }
   }

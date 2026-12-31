@@ -89,6 +89,8 @@ inline void copy_frame_metadata_reusing_capacity(Frame& dst, const Frame& src) {
   dst.buffer_info.capacity = src.buffer_info.capacity;
   dst.buffer_info.size_filled = src.buffer_info.size_filled;
   dst.buffer_info.data_size = src.buffer_info.data_size;
+  dst.buffer_info.size_filled_present = src.buffer_info.size_filled_present;
+  dst.buffer_info.data_size_present = src.buffer_info.data_size_present;
   dst.buffer_info.image_offset = src.buffer_info.image_offset;
   dst.buffer_info.y_padding = src.buffer_info.y_padding;
   dst.buffer_info.delivered_image_height = src.buffer_info.delivered_image_height;

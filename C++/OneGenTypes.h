@@ -108,6 +108,9 @@ struct Frame {
     std::size_t capacity = 0;
     std::size_t size_filled = 0;
     std::size_t data_size = 0;
+    // Successful reports include zero; false means the producer did not answer.
+    bool size_filled_present = false;
+    bool data_size_present = false;
     std::size_t image_offset = 0;
     std::size_t y_padding = 0;
     std::uint32_t delivered_image_height = 0;
@@ -122,7 +125,7 @@ struct Frame {
       DataLargerThanBuffer = 1U << 0, ///< Announced data exceeded the buffer; only the buffer bytes are kept.
       ChunkSkipped = 1U << 1,         ///< A chunk descriptor pointed outside the delivered data.
       PartClamped = 1U << 2,          ///< A part reached past the delivered data and was cut to what exists.
-      PartsLimited = 1U << 3,         ///< The part count exceeded the delivered bytes and was limited.
+      PartsLimited = 1U << 3,         ///< The reported part count exceeded the descriptor enumeration bound.
     };
     std::uint32_t repaired = 0;
     std::string diagnostic;
