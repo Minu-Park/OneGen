@@ -1606,20 +1606,7 @@ void visit_pinned_buffer(const AcquisitionContext& context, std::uint64_t timeou
                                    static_cast<std::int64_t>(generic_chunks.size()));
               if (auto geometry = read_scan3d_geometry(*context.features, "Chunk",
                       f.scan3d_geometry ? &*f.scan3d_geometry : nullptr)) {
-                if (f.scan3d_geometry
-                    && geometry->distance_unit == f.scan3d_geometry->distance_unit
-                    && geometry->output_mode == f.scan3d_geometry->output_mode
-                    && geometry->coordinate_system == f.scan3d_geometry->coordinate_system) {
-                  for (std::size_t axis = 0; axis < 3; ++axis) {
-                    if (!geometry->calibrated_axes[axis] && f.scan3d_geometry->calibrated_axes[axis]) {
-                      geometry->scale[axis] = f.scan3d_geometry->scale[axis];
-                      geometry->offset[axis] = f.scan3d_geometry->offset[axis];
-                      geometry->invalid_enabled[axis] = f.scan3d_geometry->invalid_enabled[axis];
-                      geometry->invalid_value[axis] = f.scan3d_geometry->invalid_value[axis];
-                      geometry->calibrated_axes[axis] = true;
-                    }
-                  }
-                }
+                if (f.scan3d_geometry) merge_scan3d_baseline_axes(*geometry, *f.scan3d_geometry);
                 f.scan3d_geometry = std::move(geometry);
               }
               // Readable only when this buffer carries the chunk, and only while it is attached.

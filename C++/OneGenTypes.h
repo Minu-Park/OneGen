@@ -149,6 +149,8 @@ struct Frame {
     /** Independent observed C parameters; they may exist without usable calibration. */
     std::optional<double> reported_c_scale;
     std::optional<double> reported_c_offset;
+    std::optional<bool> reported_c_invalid_enabled;
+    std::optional<double> reported_c_invalid_value;
   };
   /** SFNC component identity copied before acquisition; duplicate IDs remain ambiguous. */
   struct ComponentIdentity { std::uint64_t id = 0; std::string name; };

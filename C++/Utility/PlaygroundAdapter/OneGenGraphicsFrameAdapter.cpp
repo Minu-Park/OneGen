@@ -368,7 +368,11 @@ void stampScan3dFacts(GraphicsCaptureInfo& capture, const Geometry& geometry)
     attrs.setReal("GenICam.Scan3dCoordinateC.Offset", *geometry.reported_c_offset);
   else if (geometry.calibrated_axes[2] && std::isfinite(geometry.offset[2]))
     attrs.setReal("GenICam.Scan3dCoordinateC.Offset", geometry.offset[2]);
-  if (geometry.invalid_enabled[2] && std::isfinite(geometry.invalid_value[2]))
+  if (geometry.reported_c_invalid_enabled)
+    attrs.setBoolean("GenICam.Scan3dCoordinateC.InvalidFlag", *geometry.reported_c_invalid_enabled);
+  if (geometry.reported_c_invalid_value && std::isfinite(*geometry.reported_c_invalid_value))
+    attrs.setReal("GenICam.Scan3dCoordinateC.InvalidValue", *geometry.reported_c_invalid_value);
+  else if (geometry.invalid_enabled[2] && std::isfinite(geometry.invalid_value[2]))
     attrs.setReal("GenICam.Scan3dCoordinateC.InvalidValue", geometry.invalid_value[2]);
   if (std::isfinite(geometry.focal_length)) attrs.setReal("GenICam.Scan3dFocalLength", geometry.focal_length, "Pixel");
   if (std::isfinite(geometry.baseline)) {

@@ -7,6 +7,36 @@
 
 namespace onegen {
 
+/** Fill a chunk's missing calibration axes from a compatible acquisition snapshot. */
+inline void merge_scan3d_baseline_axes(Frame::Scan3dGeometry& geometry, const Frame::Scan3dGeometry& baseline)
+{
+  if (geometry.distance_unit != baseline.distance_unit || geometry.output_mode != baseline.output_mode
+      || geometry.coordinate_system != baseline.coordinate_system) return;
+  for (std::size_t axis = 0; axis < 3; ++axis) {
+    if (!geometry.calibrated_axes[axis] && baseline.calibrated_axes[axis]) {
+      // A new partial C report must never be hidden behind an old compatible-mode
+      // snapshot. Only fill a missing axis when every observed value agrees.
+      if (axis == 2) {
+        const auto agrees = [](double left, double right) {
+          return left == right || (std::isnan(left) && std::isnan(right));
+        };
+        if ((geometry.reported_c_scale && !agrees(*geometry.reported_c_scale, baseline.scale[axis]))
+            || (geometry.reported_c_offset && !agrees(*geometry.reported_c_offset, baseline.offset[axis]))
+            || (geometry.reported_c_invalid_enabled
+                && *geometry.reported_c_invalid_enabled != baseline.invalid_enabled[axis])
+            || (geometry.reported_c_invalid_enabled.value_or(false) && !geometry.reported_c_invalid_value)
+            || (baseline.invalid_enabled[axis] && geometry.reported_c_invalid_value
+                && !agrees(*geometry.reported_c_invalid_value, baseline.invalid_value[axis]))) continue;
+      }
+      geometry.scale[axis] = baseline.scale[axis];
+      geometry.offset[axis] = baseline.offset[axis];
+      geometry.invalid_enabled[axis] = baseline.invalid_enabled[axis];
+      geometry.invalid_value[axis] = baseline.invalid_value[axis];
+      geometry.calibrated_axes[axis] = true;
+    }
+  }
+}
+
 /** Read SFNC calibration without inventing axes; restore a writable coordinate selector. */
 inline std::optional<Frame::Scan3dGeometry> read_scan3d_geometry(
     NodeMap& features, std::string_view prefix,
@@ -66,12 +96,13 @@ inline std::optional<Frame::Scan3dGeometry> read_scan3d_geometry(
   // still returns absent, leaving the caller's baseline snapshot unchanged.
   const auto partial = [&]() -> std::optional<Frame::Scan3dGeometry> {
     if (!reportedFacts && !geometry.reported_c_scale && !geometry.reported_c_offset
+        && !geometry.reported_c_invalid_enabled && !geometry.reported_c_invalid_value
         && !geometry.calibrated_axes[0] && !geometry.calibrated_axes[1]
         && !geometry.calibrated_axes[2]) return std::nullopt;
     return std::move(geometry);
   };
   const bool uncalibrated = geometry.output_mode == "UncalibratedC";
-  if (!uncalibrated && !scale.is_readable() && !offset.is_readable()) return partial();
+  if (!uncalibrated && !scale.valid() && !offset.valid() && !flag.valid() && !invalid.valid()) return partial();
   const bool c_only = geometry.output_mode == "CalibratedC" || uncalibrated
       || geometry.output_mode == "DisparityC";
   std::string previous;
@@ -94,6 +125,7 @@ inline std::optional<Frame::Scan3dGeometry> read_scan3d_geometry(
       } else if (selector.valid() && changed) {
         selector.set_enum(axes[axis]);
       }
+      bool haveTransform = uncalibrated;
       if (!uncalibrated) {
         const auto readValue = [](const Node& node) -> std::optional<double> {
           if (!node.is_readable()) return std::nullopt;
@@ -109,31 +141,44 @@ inline std::optional<Frame::Scan3dGeometry> read_scan3d_geometry(
           geometry.reported_c_scale = reportedScale;
           geometry.reported_c_offset = reportedOffset;
         }
-        if (!reportedScale || !reportedOffset || geometry.distance_unit.empty()) continue;
-        geometry.scale[axis] = *reportedScale;
-        geometry.offset[axis] = *reportedOffset;
+        if (reportedScale && reportedOffset && !geometry.distance_unit.empty()) {
+          geometry.scale[axis] = *reportedScale;
+          geometry.offset[axis] = *reportedOffset;
+          haveTransform = true;
+        }
       }
-      // Keep an invalid marker only after its value is known. A reported flag
-      // with an unavailable value must not turn the default zero into a marker.
-      bool invalidEnabled = false;
-      double invalidValue = 0.0;
-      if (flag.valid()) {
-        if (!flag.is_readable()) continue;
-        invalidEnabled = flag.kind() == NodeKind::Boolean
-            ? flag.get_bool() : flag.get_int() != 0;
-      } else if (baseline) {
-        invalidEnabled = baseline->invalid_enabled[axis];
-        invalidValue = baseline->invalid_value[axis];
+      // Validity is independent of the physical transform. Capture each report
+      // even when the other is missing, but only apply an enabled known marker.
+      std::optional<bool> reportedFlag;
+      std::optional<double> reportedMarker;
+      if (flag.is_readable()) {
+        try {
+          reportedFlag = flag.kind() == NodeKind::Boolean ? flag.get_bool() : flag.get_int() != 0;
+        } catch (...) {}
       }
-      if (invalidEnabled && (flag.valid() || !baseline)) {
-        if (!invalid.is_readable()) continue;
-        invalidValue = invalid.kind() == NodeKind::Float
-            ? invalid.get_float() : static_cast<double>(invalid.get_int());
+      if (invalid.is_readable()) {
+        try {
+          reportedMarker = invalid.kind() == NodeKind::Float
+              ? invalid.get_float() : static_cast<double>(invalid.get_int());
+        } catch (...) {}
       }
-      geometry.invalid_enabled[axis] = invalidEnabled;
-      geometry.invalid_value[axis] = invalidValue;
-      geometry.calibrated_axes[axis] = !uncalibrated;
-      if (axis == 2) c_read = true;
+      if (axis == 2) {
+        geometry.reported_c_invalid_enabled = reportedFlag;
+        geometry.reported_c_invalid_value = reportedMarker;
+      }
+      const bool haveFlag = reportedFlag.has_value() || !flag.valid();
+      const bool invalidEnabled = reportedFlag.value_or(!flag.valid() && baseline
+                                                          && baseline->invalid_enabled[axis]);
+      const auto marker = reportedMarker ? reportedMarker
+          : (!flag.valid() && baseline && baseline->invalid_enabled[axis]
+                 ? std::optional<double>(baseline->invalid_value[axis]) : std::nullopt);
+      const bool haveInvalidRule = haveFlag && (!invalidEnabled || marker.has_value());
+      if (haveInvalidRule && invalidEnabled) {
+        geometry.invalid_enabled[axis] = true;
+        geometry.invalid_value[axis] = *marker;
+      }
+      geometry.calibrated_axes[axis] = haveTransform && haveInvalidRule && !uncalibrated;
+      if (axis == 2) c_read = haveTransform && haveInvalidRule;
     } catch (...) { /* Other axes can remain independently usable. */ }
   }
   if (changed) {
