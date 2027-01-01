@@ -14,20 +14,18 @@ inline void merge_scan3d_baseline_axes(Frame::Scan3dGeometry& geometry, const Fr
       || geometry.coordinate_system != baseline.coordinate_system) return;
   for (std::size_t axis = 0; axis < 3; ++axis) {
     if (!geometry.calibrated_axes[axis] && baseline.calibrated_axes[axis]) {
-      // A new partial C report must never be hidden behind an old compatible-mode
-      // snapshot. Only fill a missing axis when every observed value agrees.
-      if (axis == 2) {
-        const auto agrees = [](double left, double right) {
-          return left == right || (std::isnan(left) && std::isnan(right));
-        };
-        if ((geometry.reported_c_scale && !agrees(*geometry.reported_c_scale, baseline.scale[axis]))
-            || (geometry.reported_c_offset && !agrees(*geometry.reported_c_offset, baseline.offset[axis]))
-            || (geometry.reported_c_invalid_enabled
-                && *geometry.reported_c_invalid_enabled != baseline.invalid_enabled[axis])
-            || (geometry.reported_c_invalid_enabled.value_or(false) && !geometry.reported_c_invalid_value)
-            || (baseline.invalid_enabled[axis] && geometry.reported_c_invalid_value
-                && !agrees(*geometry.reported_c_invalid_value, baseline.invalid_value[axis]))) continue;
-      }
+      // A partial capture report must never be hidden behind an old compatible-mode
+      // snapshot. Fill a missing axis only when all observed values agree.
+      const auto report = geometry.axis_report(axis);
+      const auto agrees = [](double left, double right) {
+        return left == right || (std::isnan(left) && std::isnan(right));
+      };
+      if ((report.scale && !agrees(*report.scale, baseline.scale[axis]))
+          || (report.offset && !agrees(*report.offset, baseline.offset[axis]))
+          || (report.invalid_enabled && *report.invalid_enabled != baseline.invalid_enabled[axis])
+          || (report.invalid_enabled.value_or(false) && !report.invalid_value)
+          || (baseline.invalid_enabled[axis] && report.invalid_value
+              && !agrees(*report.invalid_value, baseline.invalid_value[axis]))) continue;
       geometry.scale[axis] = baseline.scale[axis];
       geometry.offset[axis] = baseline.offset[axis];
       geometry.invalid_enabled[axis] = baseline.invalid_enabled[axis];
@@ -95,8 +93,8 @@ inline std::optional<Frame::Scan3dGeometry> read_scan3d_geometry(
   // no calibrated_axes bit is set for a failed read. A chunk with no new facts
   // still returns absent, leaving the caller's baseline snapshot unchanged.
   const auto partial = [&]() -> std::optional<Frame::Scan3dGeometry> {
-    if (!reportedFacts && !geometry.reported_c_scale && !geometry.reported_c_offset
-        && !geometry.reported_c_invalid_enabled && !geometry.reported_c_invalid_value
+    if (!reportedFacts && !geometry.axis_report(0).present() && !geometry.axis_report(1).present()
+        && !geometry.axis_report(2).present()
         && !geometry.calibrated_axes[0] && !geometry.calibrated_axes[1]
         && !geometry.calibrated_axes[2]) return std::nullopt;
     return std::move(geometry);
@@ -140,6 +138,9 @@ inline std::optional<Frame::Scan3dGeometry> read_scan3d_geometry(
         if (axis == 2) {
           geometry.reported_c_scale = reportedScale;
           geometry.reported_c_offset = reportedOffset;
+        } else {
+          geometry.reported_ab[axis].scale = reportedScale;
+          geometry.reported_ab[axis].offset = reportedOffset;
         }
         if (reportedScale && reportedOffset && !geometry.distance_unit.empty()) {
           geometry.scale[axis] = *reportedScale;
@@ -165,6 +166,9 @@ inline std::optional<Frame::Scan3dGeometry> read_scan3d_geometry(
       if (axis == 2) {
         geometry.reported_c_invalid_enabled = reportedFlag;
         geometry.reported_c_invalid_value = reportedMarker;
+      } else {
+        geometry.reported_ab[axis].invalid_enabled = reportedFlag;
+        geometry.reported_ab[axis].invalid_value = reportedMarker;
       }
       const bool haveFlag = reportedFlag.has_value() || !flag.valid();
       const bool invalidEnabled = reportedFlag.value_or(!flag.valid() && baseline

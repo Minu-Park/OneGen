@@ -154,6 +154,21 @@ struct Frame {
     std::optional<double> reported_c_offset;
     std::optional<bool> reported_c_invalid_enabled;
     std::optional<double> reported_c_invalid_value;
+    // Observations for A/B are independent of the completed physical transform,
+    // just like the existing per-C provenance fields above.
+    struct AxisReport {
+      std::optional<double> scale, offset;
+      std::optional<bool> invalid_enabled;
+      std::optional<double> invalid_value;
+      [[nodiscard]] bool present() const noexcept {
+        return scale || offset || invalid_enabled || invalid_value;
+      }
+    };
+    std::array<AxisReport, 2> reported_ab;
+    [[nodiscard]] AxisReport axis_report(std::size_t axis) const {
+      return axis == 2 ? AxisReport{reported_c_scale, reported_c_offset,
+          reported_c_invalid_enabled, reported_c_invalid_value} : reported_ab[axis];
+    }
   };
   /** SFNC component identity copied before acquisition; duplicate IDs remain ambiguous. */
   struct ComponentIdentity { std::uint64_t id = 0; std::string name; };

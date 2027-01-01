@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve independently reported A/B Scan3d calibration facts and refuse conflicting partial capture transforms instead of reinstating stale metric grid axes from the acquisition snapshot.
+
 - Associate Range intensity and confidence by unambiguous reported component purpose, preserving independently delivered scalar images instead of overwriting auxiliary fields in multipart arrival order.
 
 - Preserve a reported zero delivered count instead of reading intended buffer size as current samples, and bound a short image by its reported chunk boundary. Keep missing RGB planar slots and declared multipart sibling facts without fabricating bytes.

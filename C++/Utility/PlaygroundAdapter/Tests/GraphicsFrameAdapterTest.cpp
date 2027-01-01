@@ -3215,6 +3215,71 @@ void rectifiedAndRangeModes()
     }
   }
 
+  // SFNC 2.8 §§24.63–66 independently optional transform/validity chunks.
+  // C agrees with its acquisition snapshot, but new A/B facts must not be
+  // replaced with stale XY calibration for the current RectifiedC image.
+  {
+    onegen::Frame input;
+    input.parts = {scalarPart(0x012000bf, 5, {0, 1, 2, 3})};
+    onegen::Frame::Scan3dGeometry baseline;
+    baseline.output_mode = "RectifiedC";
+    baseline.coordinate_system = "Cartesian";
+    baseline.distance_unit = "Millimeter";
+    baseline.scale = {0.1, 0.1, 0.2};
+    baseline.offset = {0,0,0.3};
+    baseline.invalid_enabled[2] = true; baseline.invalid_value[2] = 5;
+    const std::string xml = R"(<RegisterDescription ModelName="PartialRectifiedChunk" VendorName="OneGen" StandardNameSpace="None" SchemaMajorVersion="1" SchemaMinorVersion="1" SchemaSubMinorVersion="0" MajorVersion="1" MinorVersion="0" SubMinorVersion="0" ProductGuid="B6B08EB8-B16D-4C62-BDA7-3A9698C9B27C" VersionGuid="B6B08EB8-B16D-4C62-BDA7-3A9698C9B27C" xmlns="http://www.genicam.org/GenApi/Version_1_1">
+      <Category Name="Root"/>)";
+    const std::string allAxes = R"(<Enumeration Name="ChunkScan3dCoordinateSelector"><EnumEntry Name="CoordinateA"><Value>0</Value></EnumEntry><EnumEntry Name="CoordinateB"><Value>1</Value></EnumEntry><EnumEntry Name="CoordinateC"><Value>2</Value></EnumEntry><Value>0</Value></Enumeration>)";
+    const std::string aOnly = R"(<Enumeration Name="ChunkScan3dCoordinateSelector"><ImposedAccessMode>RO</ImposedAccessMode><EnumEntry Name="CoordinateA"><Value>0</Value></EnumEntry><Value>0</Value></Enumeration>)";
+    const std::string scale = R"(<Float Name="ChunkScan3dCoordinateScale"><Value>0.2</Value></Float>)";
+    const std::string offset = R"(<Float Name="ChunkScan3dCoordinateOffset"><Value>0.3</Value></Float>)";
+    const std::string validity = R"(<Boolean Name="ChunkScan3dInvalidDataFlag"><Value>1</Value></Boolean><Float Name="ChunkScan3dInvalidDataValue"><Value>5</Value></Float>)";
+    const auto check = [&](const auto& snapshot, const std::string& selector, const std::string& facts,
+                           bool compatible, bool onlyA) {
+      onegen::NodeMap nodes;
+      onegen::load_string_nodemap(nodes, (xml + selector + facts + "</RegisterDescription>").c_str());
+      input.scan3d_geometry = onegen::read_scan3d_geometry(nodes, "Chunk", &snapshot);
+      assert(input.scan3d_geometry && !input.scan3d_geometry->calibrated_axes[0]);
+      onegen::merge_scan3d_baseline_axes(*input.scan3d_geometry, snapshot);
+      const auto& merged = *input.scan3d_geometry;
+      assert(merged.calibrated_axes[0] == compatible);
+      assert(merged.calibrated_axes[1] == (compatible || onlyA));
+      assert(merged.calibrated_axes[2]);
+      assert(nodes.find("ChunkScan3dCoordinateSelector").get_enum() == "CoordinateA");
+      const auto converted = convertOwned(reportFixture(input), localSource);
+      assert(converted.frame && converted.frame->hasRangeFrame());
+      const auto& range = converted.frame->ranges().front().payload;
+      assert(range.usesPixelGridXY() != compatible);
+      assert(range.lengthUnit == (compatible ? GraphicsLengthUnit::Millimeter : GraphicsLengthUnit::Unspecified));
+      if (compatible) assert(range.xScale == snapshot.scale[0] && range.yScale == snapshot.scale[1]);
+      else assert(range.rangeField.domain == MeasurementValueDomain::Native);
+      const auto& original = sourceComponent(*converted.frame, 0);
+      assert(bytesEqual(original.payload.partBytes.front(), input.parts.front().payload));
+      for (const std::string axis : {"A", "B"}) {
+        const auto prefix = "GenICam.Scan3dCoordinate" + axis + ".";
+        const auto& attrs = original.descriptor.capture.attributes;
+        if (onlyA && axis == "B") {
+          assert(!attrs.find(prefix + "Scale"));
+          continue;
+        }
+        if (facts == scale) assert(attrs.find(prefix + "Scale")->real == 0.2);
+        else if (facts == offset) assert(attrs.find(prefix + "Offset")->real == 0.3);
+        else {
+          assert(attrs.find(prefix + "InvalidFlag")->integer == 1);
+          assert(attrs.find(prefix + "InvalidValue")->real == 5);
+        }
+      }
+    };
+    check(baseline, allAxes, scale, false, false);
+    check(baseline, allAxes, offset, false, false);
+    check(baseline, allAxes, validity, false, false);
+    check(baseline, aOnly, scale, false, true); // no independent C observations
+    auto compatible = baseline;
+    compatible.scale = {0.2,0.2,0.2};
+    check(compatible, allAxes, scale, true, false);
+  }
+
   onegen::Frame spherical;
   spherical.scan3d_geometry.emplace();
   spherical.scan3d_geometry->output_mode = "CalibratedABC_Grid";
