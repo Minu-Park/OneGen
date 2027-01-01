@@ -401,6 +401,12 @@ bool same_geometry(const std::optional<onegen::Frame::Scan3dGeometry>& left,
   if (!left) return true;
   const auto& a = *left;
   const auto& b = *right;
+  for (std::size_t axis = 0; axis < 2; ++axis) {
+    const auto& ar = a.reported_ab[axis];
+    const auto& br = b.reported_ab[axis];
+    if (ar.scale != br.scale || ar.offset != br.offset || ar.invalid_enabled != br.invalid_enabled
+        || ar.invalid_value != br.invalid_value) return false;
+  }
   return a.scale == b.scale && a.offset == b.offset && a.invalid_value == b.invalid_value
       && a.invalid_enabled == b.invalid_enabled && a.distance_unit == b.distance_unit
       && a.output_mode == b.output_mode && a.coordinate_system == b.coordinate_system
@@ -457,6 +463,8 @@ void owned_parity_mono8_bayer_padded() {
     fixture.scan3d_geometry->distance_unit = "mm";
     fixture.scan3d_geometry->baseline = 0.1;
     fixture.scan3d_geometry->baseline_unit = "m";
+    fixture.scan3d_geometry->reported_ab[0] = {1.5, 0.25, false, 0.0};
+    fixture.scan3d_geometry->reported_ab[1] = {2.0, std::nullopt, true, 7.0};
     fixture.scan3d_geometry->reported_c_scale = 2.5;
     fixture.scan3d_geometry->reported_c_invalid_enabled = false;
     fixture.scan3d_geometry->reported_c_invalid_value = 0.0;

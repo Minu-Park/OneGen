@@ -150,8 +150,10 @@ compatibility; different or ambiguous component purposes remain independent. Con
 only when unambiguous. Reported ComponentSelector identities and SFNC component IDs determine
 purpose, not arrival order or the Mono format itself.
 SFNC coordinate scale, offset, invalid-value, and distance-unit features are snapshotted before
-acquisition; missing calibration is never guessed into physical units, so the data is
-published as an uncalibrated pixel grid or as raw bytes and the anomaly is counted.
+acquisition; independently reported capture scale, offset and validity facts for each A/B/C axis are
+retained, and a conflicting partial chunk is never replaced by the earlier snapshot. Missing
+calibration is never guessed into physical units, so the data is published as an uncalibrated
+pixel grid or as raw bytes and the anomaly is counted.
 
 GenDC parsing, vendor motion/trigger recipes, and proprietary pixel formats are
 not GenTL services and still require a documented standard payload or an explicit

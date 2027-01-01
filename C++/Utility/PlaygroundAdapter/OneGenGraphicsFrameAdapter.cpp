@@ -379,6 +379,16 @@ void stampScan3dFacts(GraphicsCaptureInfo& capture, const Geometry& geometry)
   if (!geometry.output_mode.empty()) attrs.setText("GenICam.Scan3dOutputMode", geometry.output_mode);
   if (!geometry.coordinate_system.empty()) attrs.setText("GenICam.Scan3dCoordinateSystem", geometry.coordinate_system);
   if (!geometry.distance_unit.empty()) attrs.setText("GenICam.Scan3dDistanceUnit", geometry.distance_unit);
+  // A/B keys describe only independent observed facts, even when a physical
+  // transform could not be completed. Do not report fitted defaults as facts.
+  for (std::size_t axis = 0; axis < 2; ++axis) {
+    const auto& report = geometry.reported_ab[axis];
+    const std::string prefix = axis == 0 ? "GenICam.Scan3dCoordinateA." : "GenICam.Scan3dCoordinateB.";
+    if (report.scale && std::isfinite(*report.scale)) attrs.setReal(prefix + "Scale", *report.scale);
+    if (report.offset && std::isfinite(*report.offset)) attrs.setReal(prefix + "Offset", *report.offset);
+    if (report.invalid_enabled) attrs.setBoolean(prefix + "InvalidFlag", *report.invalid_enabled);
+    if (report.invalid_value && std::isfinite(*report.invalid_value)) attrs.setReal(prefix + "InvalidValue", *report.invalid_value);
+  }
   // Actual independent C reports win even when the complete transform is unusable.
   // Caller-supplied usable calibration still describes its known C values.
   if (geometry.reported_c_scale && std::isfinite(*geometry.reported_c_scale))
