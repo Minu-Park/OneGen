@@ -2094,6 +2094,11 @@ void multipartAuxiliaryUsesReportedPurpose()
   f.parts = {range, reflectance, mono, confidence}; check(f,20,42);
   f.parts = {range, mono, infrared}; check(f,20,{});
   f.parts = {range, reflectance}; check(f,90,{});
+  auto rgb = mono;
+  rgb.data_format = 0x02180014; rgb.stride = 6; rgb.purpose_id = 7;
+  rgb.payload = {1,2,3,4,5,6,7,8,9,10,11,12};
+  f.parts = {range, reflectance, rgb}; check(f,90,{});
+  f.parts = {range, rgb, reflectance}; check(f,90,{});
   f.parts = {range, infrared}; check(f,{},{});
   f.parts = {range, mono, mono}; check(f,{},{});
   auto otherConfidence = confidence; otherConfidence.payload = {17,17,17,17};
@@ -2118,6 +2123,17 @@ void multipartAuxiliaryUsesReportedPurpose()
   const auto result = convertOwned(missing, allocator);
   assert(result.frame && !result.frame->ranges().front().payload.intensity);
   assert(result.frame->images().size() == 1U);
+  // No established channel layout is not evidence of a nonscalar image.
+  auto unknown = mono;
+  unknown.data_format = 0x0108ffff; unknown.purpose_id = 0;
+  f.parts = {range, reflectance, unknown};
+  for (bool received : {true, false}) {
+    if (!received) f.parts.back().payload.clear();
+    const auto uncertain = convertOwned(reportFixture(f), allocator);
+    assert(uncertain.frame && !uncertain.frame->ranges().front().payload.intensity);
+    assert(uncertain.frame->images().size() == 1U);
+    if (received) assert(bytesEqual(sourceComponent(*uncertain.frame, 2).payload.partBytes.front(), unknown.payload));
+  }
 }
 
 void multipartRangesAndIncompleteCases()

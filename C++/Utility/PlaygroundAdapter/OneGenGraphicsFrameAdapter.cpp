@@ -1017,7 +1017,9 @@ private:
         }
         continue;
       }
-      if (!singleChannel || role == Role::Mono) {
+      // A known multichannel image cannot be a scalar auxiliary. An unknown
+      // or unreceived layout, however, does not establish that exclusion.
+      if (component.channels.channels.empty() || role == Role::Mono) {
         ++scalarCount;
         if (readable && role == Role::Mono
             && (purpose == AuxiliaryPurpose::Reflectance || purpose == AuxiliaryPurpose::Unspecified))
