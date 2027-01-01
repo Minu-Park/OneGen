@@ -63,6 +63,51 @@ selecting another SDK in an existing build directory, update `PlaygroundPluginSD
 configure a fresh build directory.
 
 
+### Pinned published SDK validation (standalone repository)
+
+After the SDK is published, run the independent consumer entry point from a
+OneGen checkout, with Python 3.11+, CMake/Ninja, and the native Release toolchain
+(MSVC x64 on Windows or Apple Clang arm64 on macOS):
+
+```sh
+python3 -B .github/scripts/check_published_sdk.py --qt-prefix "<Qt-prefix>"
+```
+
+It pins `v1.0.0-sdk` on `Minu-Park/Basler-Playground` in source (no `latest`,
+Playground checkout, credentials, or draft fallback). It checks the exact
+stable public release, downloads `sdk-artifacts.json` and its exact ZIP,
+verifies the SHA-256 before fresh extraction, checks the installed content
+index and clean Release build identity, and uses only that extracted SDK for
+CMake. It runs the full core and SDK owner-test roster (including plugin
+capture/device tests) and stages `build/published-sdk/plugin/packages/Release/plugins/onegen/current`.
+The staged `sdkCoreVersion` and `minimumCoreVersion` must both be the SDK
+version; the staged build identity must match the verified extracted SDK. A
+future 1.x SDK upgrade is a reviewed change to the pinned `SDK_VERSION`, not
+an implicit newer download. Choose a fresh `--build-dir` for subsequent runs.
+
+A locally prepared candidate can use the same verifier and build entry point
+by providing the directory containing the release-format manifest and archive:
+
+```sh
+python3 -B .github/scripts/check_published_sdk.py --local-release-dir "<candidate-files>" --build-dir build/local-sdk-candidate --qt-prefix "<Qt-prefix>"
+```
+
+This is explicitly local candidate evidence, not public-release acceptance;
+the override is unavailable in hosted CI. The independent
+`OneGen Published SDK Validation` workflow is manual-only until the exact SDK
+is published and the owner separately approves activation. The macOS job is
+release-consumer validation, not a new routine Core PR merge gate. OneGen Core
+CI runs the new offline verifier fixtures without downloading the SDK; its
+existing core build/tests and Playground integrated pinned-consumer lane stay
+unchanged. Linux remains a development test, not a released Playground binary.
+
+This entry point stages a package for validation; it does not publish tags,
+GitHub releases, catalog entries, or runtime archives. GenICam runtime and
+license files come from the existing pinned EMVA distribution; authorization
+for redistributing any third-party vendor CTI/runtime is separate. External
+producer trees must be installed by their owner and are not bundled by OneGen.
+
+
 ## Runtime
 
 The adapter retains the original readable transport bytes and reported GenTL

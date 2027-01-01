@@ -42,6 +42,15 @@ jobs:
         if: runner.os == 'Linux'
         run: git diff --check
 
+      # Offline manifest/identity fixtures only; do not download the SDK here.
+      - name: Check published SDK verifier fixtures (Linux)
+        if: runner.os == 'Linux'
+        run: python3 -B .github/scripts/test_published_sdk.py
+
+      - name: Check published SDK verifier fixtures (Windows)
+        if: runner.os == 'Windows'
+        run: python -B .github/scripts/test_published_sdk.py
+
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
