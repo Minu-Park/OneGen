@@ -2046,6 +2046,96 @@ void multipartGridIdentityUsesReportedFacts()
   assert(result.frame && result.frame->images().front().descriptor.displayName=="Image");
 }
 
+void multipartAuxiliaryUsesReportedPurpose()
+{
+  onegen::Frame f;
+  f.scan3d_geometry.emplace();
+  f.scan3d_geometry->output_mode = "CalibratedC";
+  f.scan3d_geometry->distance_unit = "Millimeter";
+  onegen::Frame::Part range;
+  range.width = 2; range.height = 2; range.stride = 4;
+  range.data_type = 5; range.data_format = 0x011000b8;
+  range.payload = {1,0,2,0,3,0,4,0}; range.purpose_id = 4;
+  auto mono = range;
+  mono.data_type = 1; mono.data_format = 0x01080001; mono.stride = 2;
+  mono.payload = {20,20,20,20}; mono.purpose_id = 1;
+  auto reflectance = mono;
+  reflectance.purpose_id = 5; reflectance.payload = {90,90,90,90};
+  auto infrared = mono;
+  infrared.purpose_id = 2; infrared.payload = {80,80,80,80};
+  auto confidence = mono;
+  confidence.data_type = 9; confidence.data_format = 0x010800c6;
+  confidence.purpose_id = 6; confidence.payload = {42,42,42,42};
+  f.components = {{1,"Intensity"},{5,"Reflectance"},{2,"Infrared"},{6,"Confidence"}};
+  const auto check = [&](onegen::Frame frame, std::optional<double> value,
+                         std::optional<double> confidenceValue, bool absent = false) {
+    frame = reportFixture(std::move(frame));
+    if (absent) frame.parts.back().reported_layout.purpose_id.reset();
+    RecordingContextSource allocator;
+    const auto result = convertOwned(frame, allocator);
+    assert(result.frame && result.frame->hasRangeFrame());
+    const auto& output = result.frame->ranges().front().payload;
+    assert(static_cast<bool>(output.intensity) == value.has_value());
+    assert(static_cast<bool>(output.confidence) == confidenceValue.has_value());
+    if (value) assert(physicalValue(*result.frame, output.intensity, 0, 0) == *value);
+    if (confidenceValue) assert(physicalValue(*result.frame, output.confidence, 0, 0) == *confidenceValue);
+    assert(result.frame->sourceComponents().size() == frame.parts.size());
+    for (std::size_t i = 0; i < frame.parts.size(); ++i) {
+      assert(bytesEqual(sourceComponent(*result.frame, i).payload.partBytes.front(), frame.parts[i].payload));
+      assert(sourceComponent(*result.frame, i).payload.layout.source.purposeId == frame.parts[i].reported_layout.purpose_id);
+      if (frame.parts[i].data_type == 1 && frame.parts[i].reported_layout.purpose_id != 6U) {
+        const auto sourceId = sourceComponent(*result.frame, i).descriptor.id;
+        assert(std::any_of(result.frame->images().begin(), result.frame->images().end(),
+            [&](const auto& image) { return image.payload.channels.front().componentId == sourceId; }));
+      }
+    }
+  };
+  f.parts = {range, mono, reflectance, confidence}; check(f,20,42);
+  f.parts = {range, reflectance, mono, confidence}; check(f,20,42);
+  f.parts = {range, mono, infrared}; check(f,20,{});
+  f.parts = {range, reflectance}; check(f,90,{});
+  auto rgb = mono;
+  rgb.data_format = 0x02180014; rgb.stride = 6; rgb.purpose_id = 7;
+  rgb.payload = {1,2,3,4,5,6,7,8,9,10,11,12};
+  f.parts = {range, reflectance, rgb}; check(f,90,{});
+  f.parts = {range, rgb, reflectance}; check(f,90,{});
+  f.parts = {range, infrared}; check(f,{},{});
+  f.parts = {range, mono, mono}; check(f,{},{});
+  auto otherConfidence = confidence; otherConfidence.payload = {17,17,17,17};
+  f.parts = {range, confidence, otherConfidence}; check(f,{},{});
+  f.parts = {range, otherConfidence, confidence}; check(f,{},{});
+  auto monoConfidence = mono; monoConfidence.purpose_id = 6;
+  f.parts = {range, monoConfidence, mono}; check(f,20,20);
+  auto contradictory = confidence; contradictory.purpose_id = 1;
+  f.parts = {range, contradictory, reflectance}; check(f,{},{});
+  f.parts = {range, mono, reflectance}; check(f,20,{},true);
+  f.parts = {range, mono}; check(f,20,{},true);
+  f.parts = {range, infrared, mono}; check(f,{},{},true);
+  f.parts = {range, mono, reflectance}; f.components.clear(); check(f,20,{});
+  f.components = {{1,"Infrared"},{5,"Intensity"}};
+  check(f,90,{}); // explicit older/custom producer mapping, independent of numeric convention
+  f.components = {{1,"Intensity"},{1,"Ambiguous"},{5,"Reflectance"}};
+  check(f,{},{});
+  f.components = {{1,"Intensity"},{5,"Reflectance"}};
+  f.parts[1].payload.clear();
+  auto missing = reportFixture(f);
+  RecordingContextSource allocator;
+  const auto result = convertOwned(missing, allocator);
+  assert(result.frame && !result.frame->ranges().front().payload.intensity);
+  assert(result.frame->images().size() == 1U);
+  // No established channel layout is not evidence of a nonscalar image.
+  auto unknown = mono;
+  unknown.data_format = 0x0108ffff; unknown.purpose_id = 0;
+  f.parts = {range, reflectance, unknown};
+  for (bool received : {true, false}) {
+    if (!received) f.parts.back().payload.clear();
+    const auto uncertain = convertOwned(reportFixture(f), allocator);
+    assert(uncertain.frame && !uncertain.frame->ranges().front().payload.intensity);
+    assert(uncertain.frame->images().size() == 1U);
+    if (received) assert(bytesEqual(sourceComponent(*uncertain.frame, 2).payload.partBytes.front(), unknown.payload));
+  }
+}
+
 void multipartRangesAndIncompleteCases()
 {
   onegen::Frame multipart;
@@ -4503,6 +4593,7 @@ int main(int argc, char** argv)
   multipleImagesAndFormats();
   strideByteOrderAndPayloadCases();
   multipartGridIdentityUsesReportedFacts();
+  multipartAuxiliaryUsesReportedPurpose();
   multipartRangesAndIncompleteCases();
   coordinateLayouts();
   rectifiedAndRangeModes();

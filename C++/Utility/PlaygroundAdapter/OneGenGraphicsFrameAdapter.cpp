@@ -956,22 +956,90 @@ private:
     descriptor.derivedFromSources.push_back({id, 0U});
   }
 
-  /** Intensity and confidence of the same grid. The intensity is also an image of its own, the confidence is not. */
+  enum class AuxiliaryPurpose { Unspecified, Intensity, Reflectance, Confidence, Other };
+
+  AuxiliaryPurpose auxiliaryPurpose(const PartView& part) const
+  {
+    if (!part.reported.purpose_id) return AuxiliaryPurpose::Unspecified;
+    const auto id = *part.reported.purpose_id;
+    // The producer's ComponentSelector/ComponentIDValue snapshot identifies even
+    // nonstandard producers. Do not fall back to numeric meanings on an ambiguous map.
+    const onegen::Frame::ComponentIdentity* match = nullptr;
+    for (const auto& component : m_source.components) {
+      if (component.id != id) continue;
+      if (match) return AuxiliaryPurpose::Other;
+      match = &component;
+    }
+    if (match) {
+      if (match->name == "Intensity") return AuxiliaryPurpose::Intensity;
+      if (match->name == "Reflectance") return AuxiliaryPurpose::Reflectance;
+      if (match->name == "Confidence") return AuxiliaryPurpose::Confidence;
+      return AuxiliaryPurpose::Other;
+    }
+    // SFNC 2.8 section 4.18 defines fixed ComponentIDValue IDs. Zero is reserved
+    // Undefined, not Intensity. The compatibility fallback below is only for a
+    // single unambiguous scalar auxiliary on an independently proven grid.
+    switch (id) {
+    case 0: return AuxiliaryPurpose::Unspecified;
+    case 1: return AuxiliaryPurpose::Intensity;
+    case 5: return AuxiliaryPurpose::Reflectance;
+    case 6: return AuxiliaryPurpose::Confidence;
+    default: return AuxiliaryPurpose::Other;
+    }
+  }
+
+  /** Select a unique auxiliary, not the last scalar encountered in transport order. */
   void addAuxiliary(const GraphicsFrameBuilder::Range& range, const std::size_t rangePart)
   {
     if (!m_isMultipart) return;
+    std::optional<std::size_t> intensity, confidence, fallback;
+    std::size_t intensityCount = 0, confidenceCount = 0, scalarCount = 0;
     for (std::size_t index = 0; index < m_parts.size(); ++index) {
       const auto& part = m_parts[index];
       const auto& component = m_components[index];
-      if ((part.dataType != kPartConfidence && part.dataType != kPart2dImage) || !isSameGrid(part, m_parts[rangePart])
-          || !component.isReadable() || component.channels.channels.size() != 1U) continue;
-      const auto& channel = component.channels.channels.front();
-      if (channel.role != Role::Mono && channel.role != Role::Confidence) continue;
-      const bool isConfidence = part.dataType == kPartConfidence || channel.role == Role::Confidence;
-      (isConfidence ? range->confidence : range->intensity).samples = m_sources[index]->channel(0U);
-      (isConfidence ? range->confidenceField : range->intensityField).bitsPerSample = channel.bits;
-      noteAssumptions(range.capture(), index);
-      if (isConfidence) m_isShown[index] = true;
+      if ((part.dataType != kPartConfidence && part.dataType != kPart2dImage)
+          || !isSameGrid(part, m_parts[rangePart])) continue;
+      const auto purpose = auxiliaryPurpose(part);
+      const bool singleChannel = component.channels.channels.size() == 1U;
+      const bool readable = component.isReadable() && singleChannel && m_sources[index].has_value();
+      const auto role = singleChannel ? std::optional<Role>{component.channels.channels.front().role} : std::nullopt;
+      const bool confidenceStorage = part.dataType == kPartConfidence || role == Role::Confidence;
+      // Even a declared but unreceived or contradictory Intensity part prevents
+      // a different purpose from masquerading as that field.
+      if (purpose == AuxiliaryPurpose::Intensity) {
+        ++intensityCount;
+        if (!confidenceStorage && readable && role == Role::Mono) intensity = index;
+      }
+      if (confidenceStorage || purpose == AuxiliaryPurpose::Confidence) {
+        if (purpose == AuxiliaryPurpose::Confidence || purpose == AuxiliaryPurpose::Unspecified) {
+          ++confidenceCount;
+          if (readable && (role == Role::Mono || role == Role::Confidence)) confidence = index;
+        }
+        continue;
+      }
+      // A known multichannel image cannot be a scalar auxiliary. An unknown
+      // or unreceived layout, however, does not establish that exclusion.
+      if (component.channels.channels.empty() || role == Role::Mono) {
+        ++scalarCount;
+        if (readable && role == Role::Mono
+            && (purpose == AuxiliaryPurpose::Reflectance || purpose == AuxiliaryPurpose::Unspecified))
+          fallback = index;
+      }
+    }
+    // SFNC 2.8 section 4.16 explicitly illustrates Range+Confidence+Reflectance.
+    // Retain the existing scalar display compatibility for that single auxiliary
+    // or a lone unspecified Mono part, but never displace explicit Intensity.
+    if (intensityCount == 0 && scalarCount == 1 && fallback) intensity = fallback;
+    if (intensity && intensityCount <= 1) {
+      range->intensity.samples = m_sources[*intensity]->channel(0U);
+      range->intensityField.bitsPerSample = m_components[*intensity].channels.channels.front().bits;
+      noteAssumptions(range.capture(), *intensity);
+    }
+    if (confidence && confidenceCount == 1) {
+      range->confidence.samples = m_sources[*confidence]->channel(0U);
+      range->confidenceField.bitsPerSample = m_components[*confidence].channels.channels.front().bits;
+      noteAssumptions(range.capture(), *confidence);
+      m_isShown[*confidence] = true;
     }
   }
 
