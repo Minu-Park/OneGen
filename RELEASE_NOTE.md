@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Associate Range intensity and confidence by unambiguous reported component purpose, preserving independently delivered scalar images instead of overwriting auxiliary fields in multipart arrival order.
+
 - Preserve a reported zero delivered count instead of reading intended buffer size as current samples, and bound a short image by its reported chunk boundary. Keep missing RGB planar slots and declared multipart sibling facts without fabricating bytes.
 
 - Treat a scale of 0 of a Scan3d axis as no calibration, like a scale that is not a number. A Range of C alone keeps its codes without a unit. Before, all heights became one value. The rows of a `CalibratedAC` or `RectifiedAC` profile can still have a B scale of 0, because the device can stand still between them.

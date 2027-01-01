@@ -144,6 +144,11 @@ offset reports are not silently matched. Unknown source or region does not stand
 Without sufficient identity evidence, data remains independent; no single-source fallback is inferred
 just because all tags are absent. Viewer group IDs include grid dimensions, unlike resource IDs
 which remain independent of changing AOI geometry. Source metadata retains the reports themselves.
+A unique explicitly reported Intensity component takes precedence over other scalar parts on that grid.
+A sole Reflectance or unspecified-purpose Mono auxiliary retains the existing intensity display
+compatibility; different or ambiguous component purposes remain independent. Confidence is paired
+only when unambiguous. Reported ComponentSelector identities and SFNC component IDs determine
+purpose, not arrival order or the Mono format itself.
 SFNC coordinate scale, offset, invalid-value, and distance-unit features are snapshotted before
 acquisition; missing calibration is never guessed into physical units, so the data is
 published as an uncalibrated pixel grid or as raw bytes and the anomaly is counted.
